@@ -197,7 +197,7 @@ function writeAssayJson(write: WriteRel, assay: FixtureAssay, workspacePath: str
           positions: String(sample.position),
         })),
     analysis: {
-      ...(transfection ? { maxOnsetMinutes: 120, skipSegment: false } : {}),
+      ...(transfection ? { skipSegment: false } : {}),
       channels: {
         segmentation: FIXTURE_LAYOUT.segmentationChannel,
         signal: [FIXTURE_LAYOUT.signalChannel],

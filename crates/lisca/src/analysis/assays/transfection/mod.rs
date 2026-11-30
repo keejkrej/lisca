@@ -6,7 +6,6 @@ use crate::analysis::sample::{parse_interval_minutes, SampleMapping};
 use crate::protocol::AssayJsonFile;
 
 pub const DEFAULT_PLOT_COLUMNS: usize = 3;
-pub const DEFAULT_MAX_ONSET_MINUTES: f64 = lisca_transfection::DEFAULT_MAX_ONSET_MINUTES;
 pub const DEFAULT_INTERVAL_MINUTES: f64 = lisca_transfection::DEFAULT_INTERVAL_MINUTES;
 
 fn to_sidecar_mapping(mapping: &SampleMapping) -> lisca_transfection::SampleMapping {
@@ -69,17 +68,6 @@ pub fn default_traces_jobs() -> usize {
 
 pub fn default_fit_jobs() -> usize {
     lisca_transfection::default_fit_jobs()
-}
-
-pub fn max_onset_minutes(assay_json: &AssayJsonFile) -> f64 {
-    if !matches!(assay_json.type_, crate::protocol::AssayType::Transfection) {
-        return 0.0;
-    }
-    assay_json
-        .analysis
-        .as_ref()
-        .and_then(|analysis| analysis.max_onset_minutes)
-        .unwrap_or(DEFAULT_MAX_ONSET_MINUTES)
 }
 
 pub fn skip_segment(assay_json: &AssayJsonFile) -> bool {
@@ -161,13 +149,8 @@ pub fn run_auc(workspace: &Path, interval: f64) -> Result<Vec<PathBuf>, String> 
     lisca_transfection::run_auc(workspace, interval)
 }
 
-pub fn run_fit(
-    workspace: &Path,
-    interval: f64,
-    max_onset_minutes: f64,
-    jobs: usize,
-) -> Result<Vec<PathBuf>, String> {
-    lisca_transfection::run_fit(workspace, interval, max_onset_minutes, jobs)
+pub fn run_fit(workspace: &Path, interval: f64, jobs: usize) -> Result<Vec<PathBuf>, String> {
+    lisca_transfection::run_fit(workspace, interval, jobs)
 }
 
 pub fn run_plot_traces(
@@ -213,10 +196,12 @@ pub fn run_sync(workspace: &Path, assay_json: &AssayJsonFile) -> Result<(), Stri
 
 pub fn run_sync_with_mode(
     workspace: &Path,
-    _assay_json: &AssayJsonFile,
+    assay_json: &AssayJsonFile,
     full_frame: bool,
 ) -> Result<(), String> {
-    let sidecar_assay = lisca_transfection::load_assay_for_workspace(workspace, None)?;
+    let sidecar_assay = serde_json::to_value(assay_json)
+        .and_then(serde_json::from_value)
+        .map_err(|error| format!("invalid transfection assay: {error}"))?;
     lisca_transfection::run_pipeline_with_mode(workspace, &sidecar_assay, full_frame)
 }
 

@@ -70,7 +70,7 @@ describe("MetadataFields misc", () => {
   it("shows skip segmentation for transfection and killing without a smart segmentation radio group", async () => {
     const { container } = await mountWizard();
     expect(container.textContent).toContain("Misc");
-    expect(container.textContent).toContain("Max onset time t0");
+    expect(container.querySelector('input[name="max-onset-minutes"]')).toBeNull();
     expect(findCheckboxByLabel(container, "Skip segmentation")).toBeTruthy();
     expect(container.textContent).not.toContain("Segmentation method");
     expect(container.querySelector('input[type="radio"]')).toBeNull();
@@ -88,8 +88,7 @@ describe("MetadataFields misc", () => {
     await waitForCondition(
       () =>
         container.textContent?.includes("Misc") &&
-        Boolean(findCheckboxByLabel(container, "Skip segmentation")) &&
-        !container.textContent?.includes("Max onset time t0"),
+        Boolean(findCheckboxByLabel(container, "Skip segmentation")),
     );
   });
 });

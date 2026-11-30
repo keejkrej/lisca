@@ -44,3 +44,4 @@ Why a shipped choice looks the way it does. Agents write these during the change
 | [0031](0031-ui-sdk-owned-controls.md)                           | superseded | LiSCA owns controls built with UI SDK                                           |
 | [0032](0032-label-free-setup-outside-analysis.md)               | accepted   | Studio keeps label-free inference setup out of Analysis                         |
 | [0033](0033-effect-ui-frontend.md)                              | accepted   | LiSCA frontends use Effect UI and Effect UI Kit instead of SolidJS and UI SDK   |
+| [0034](0034-transfection-fit-without-measured-protein-lifetime.md) | accepted | Fit transfection traces without estimating protein lifetime |

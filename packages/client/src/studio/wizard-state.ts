@@ -24,7 +24,7 @@ export type BasicInfoSnapshotState = {
   segmentationChannel: string;
   /** Assay-wide signal channels, comma-separated. Sample rows may override them. */
   signalChannel: string;
-  /** Assay-dependent analysis options (e.g. transfection maxOnsetMinutes). */
+  /** Assay-dependent analysis options (e.g. skip segmentation). */
   analysis: AssayAnalysisConfig | null;
   /** 1 once samples[].positions are 0-based source indices. Null = legacy encoding. */
   positionIndexVersion: number | null;

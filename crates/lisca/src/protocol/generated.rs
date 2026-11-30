@@ -1014,10 +1014,6 @@ impl ::std::convert::TryFrom<::std::string::String> for AppId {
 #[doc = "    \"channels\": {"]
 #[doc = "      \"$ref\": \"#/definitions/AssayChannels\""]
 #[doc = "    },"]
-#[doc = "    \"maxOnsetMinutes\": {"]
-#[doc = "      \"type\": \"number\","]
-#[doc = "      \"format\": \"double\""]
-#[doc = "    },"]
 #[doc = "    \"sampleChannels\": {"]
 #[doc = "      \"type\": \"array\","]
 #[doc = "      \"items\": {"]
@@ -1044,12 +1040,6 @@ impl ::std::convert::TryFrom<::std::string::String> for AppId {
 pub struct AssayAnalysisConfig {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub channels: ::std::option::Option<AssayChannels>,
-    #[serde(
-        rename = "maxOnsetMinutes",
-        default,
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub max_onset_minutes: ::std::option::Option<f64>,
     #[serde(
         rename = "sampleChannels",
         default,
@@ -1079,7 +1069,6 @@ impl ::std::default::Default for AssayAnalysisConfig {
     fn default() -> Self {
         Self {
             channels: Default::default(),
-            max_onset_minutes: Default::default(),
             sample_channels: Default::default(),
             skip_segment: Default::default(),
             min_gradient: Default::default(),
@@ -7943,7 +7932,6 @@ pub mod builder {
             ::std::option::Option<super::AssayChannels>,
             ::std::string::String,
         >,
-        max_onset_minutes: ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
         sample_channels: ::std::result::Result<
             ::std::vec::Vec<super::AssaySampleChannels>,
             ::std::string::String,
@@ -7956,7 +7944,6 @@ pub mod builder {
         fn default() -> Self {
             Self {
                 channels: Ok(Default::default()),
-                max_onset_minutes: Ok(Default::default()),
                 sample_channels: Ok(Default::default()),
                 skip_segment: Ok(Default::default()),
                 min_gradient: Ok(Default::default()),
@@ -7973,16 +7960,6 @@ pub mod builder {
             self.channels = value
                 .try_into()
                 .map_err(|e| format!("error converting supplied value for channels: {e}"));
-            self
-        }
-        pub fn max_onset_minutes<T>(mut self, value: T) -> Self
-        where
-            T: ::std::convert::TryInto<::std::option::Option<f64>>,
-            T::Error: ::std::fmt::Display,
-        {
-            self.max_onset_minutes = value
-                .try_into()
-                .map_err(|e| format!("error converting supplied value for max_onset_minutes: {e}"));
             self
         }
         pub fn sample_channels<T>(mut self, value: T) -> Self
@@ -8033,7 +8010,6 @@ pub mod builder {
         ) -> ::std::result::Result<Self, super::error::ConversionError> {
             Ok(Self {
                 channels: value.channels?,
-                max_onset_minutes: value.max_onset_minutes?,
                 sample_channels: value.sample_channels?,
                 skip_segment: value.skip_segment?,
                 min_gradient: value.min_gradient?,
@@ -8045,7 +8021,6 @@ pub mod builder {
         fn from(value: super::AssayAnalysisConfig) -> Self {
             Self {
                 channels: Ok(value.channels),
-                max_onset_minutes: Ok(value.max_onset_minutes),
                 sample_channels: Ok(value.sample_channels),
                 skip_segment: Ok(value.skip_segment),
                 min_gradient: Ok(value.min_gradient),

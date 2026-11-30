@@ -150,7 +150,6 @@ fn build_transfection_task(
     };
     let interval = lisca::analysis::assays::transfection::interval_minutes(&assay)
         .unwrap_or(lisca::analysis::assays::transfection::DEFAULT_INTERVAL_MINUTES);
-    let max_onset = lisca::analysis::assays::transfection::max_onset_minutes(&assay);
     // `analysis.skipSegment` measures every pixel of the ROI. That area is the
     // crop size, so it stays constant across time. The masked path segments first.
     let full_frame = transfection::skip_segment(&assay);
@@ -254,13 +253,8 @@ fn build_transfection_task(
         "analysis/transfection/fit",
         vec![auc_id],
         Arc::new(move || {
-            transfection::run_fit(
-                &fit_workspace,
-                interval,
-                max_onset,
-                transfection::default_fit_jobs(),
-            )
-            .map(|_| ())
+            transfection::run_fit(&fit_workspace, interval, transfection::default_fit_jobs())
+                .map(|_| ())
         }),
     );
     let fit_id = fit.step_id().to_string();

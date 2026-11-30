@@ -20,7 +20,6 @@ import {
   ASSAY_CHOICE_LABEL,
   analysisConfigForAssay,
   assayUsesBindingDetect,
-  assayUsesMaxOnsetMinutes,
   assayUsesSkipSegment,
   buildStudioAssayJson as buildStudioAssayJsonCore,
   dataSourceKindFromAssayData,
@@ -160,7 +159,7 @@ export type StudioWizardState = {
   segmentationChannel: string;
   /** Assay-wide signal channels, comma-separated. Sample cards may override them. */
   signalChannel: string;
-  /** Assay-dependent analysis params (max onset for transfection; segmentation for transfection and killing). */
+  /** Assay-dependent analysis options. */
   analysis: AssayAnalysisConfig | null;
   /** 1 once samples[].positions are 0-based source indices. Null = legacy encoding. */
   positionIndexVersion: number | null;
@@ -519,11 +518,7 @@ export const studioWizardActions = {
     patch: Partial<AssayAnalysisConfig>,
   ) {
     patchStudioWizard(set, (current) => {
-      if (
-        !assayUsesMaxOnsetMinutes(current.assayId) &&
-        !assayUsesSkipSegment(current.assayId) &&
-        !assayUsesBindingDetect(current.assayId)
-      ) {
+      if (!assayUsesSkipSegment(current.assayId) && !assayUsesBindingDetect(current.assayId)) {
         return { ...current, analysis: null };
       }
       return {

@@ -59,6 +59,19 @@ describe("studio assay.json samples", () => {
     expect(parseStudioAssayJson(JSON.stringify(json))).toEqual(json);
   });
 
+  test("drops retired max onset from legacy transfection assays without changing channel settings", () => {
+    const json = build([row("a", "Control", "0", "1")], { skipSegment: true });
+    const legacy = {
+      ...json,
+      type: ASSAY_TYPE.TRANSFECTION,
+      analysis: { ...json.analysis, maxOnsetMinutes: 0 },
+    };
+    expect(parseStudioAssayJson(JSON.stringify(legacy))).toEqual({
+      ...json,
+      type: ASSAY_TYPE.TRANSFECTION,
+    });
+  });
+
   test("writes positionIndexVersion only for index-encoded assays", () => {
     expect(build([row("a", "Control", "0", "1")]).positionIndexVersion).toBeUndefined();
     const versioned = buildStudioAssayJson({

@@ -2751,10 +2751,6 @@
     "AssayAnalysisConfig": {
       "type": "object",
       "properties": {
-        "maxOnsetMinutes": {
-          "type": "number",
-          "format": "double"
-        },
         "skipSegment": {
           "type": "boolean"
         },
