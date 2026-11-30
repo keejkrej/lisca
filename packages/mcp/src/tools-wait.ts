@@ -9,6 +9,7 @@ const DEFAULT_POLL_MS = 1_500;
 
 const TASK_TERMINAL = new Set(["completed", "failed", "cancelled"]);
 const ANALYSIS_TERMINAL = new Set(["completed", "error"]);
+const CROP_TERMINAL = new Set(["completed", "cancelled", "error"]);
 
 interface TaskDetail {
   task?: { status?: string; steps?: { id?: string; name?: string; status?: string }[] };
@@ -147,7 +148,7 @@ export function waitLiscaTools(): LiscaTool[] {
             }
             const status = (progress as AnalysisProgress)?.status;
             return {
-              done: typeof status === "string" && TASK_TERMINAL.has(status),
+              done: typeof status === "string" && CROP_TERMINAL.has(status),
               value: progress,
             };
           }, args);

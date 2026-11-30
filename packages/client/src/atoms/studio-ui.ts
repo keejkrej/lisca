@@ -1,4 +1,4 @@
-import type {
+﻿import type {
   AssayAnalysisConfig,
   StudioAssayId as AssayId,
   StudioAssayJson,
@@ -14,7 +14,7 @@ import {
   POSITION_INDEX_VERSION,
 } from "@lisca/contracts/assay";
 import { liscaSessionStorage, readStorageJson, writeStorageJson } from "@lisca/utils";
-import { Atom } from "effect/unstable/reactivity";
+import { Atom } from "effect/reactivity";
 
 import {
   ASSAY_CHOICE_LABEL,
@@ -25,7 +25,6 @@ import {
   buildStudioAssayJson as buildStudioAssayJsonCore,
   dataSourceKindFromAssayData,
   defaultIntervalMinutesForAssay,
-  defaultMaxOnsetMinutesForAssay,
   inferDataSourceKind,
   parseStudioAssayJson as parseStudioAssayJsonCore,
 } from "../studio/studio-assay-json";
@@ -60,8 +59,16 @@ const INTERVAL_UNIT_SET = new Set<IntervalUnit>(["second", "minute", "hour"]);
 const ENABLED_ASSAY_IDS = new Set<EnabledStudioAssayId>(ENABLED_STUDIO_ASSAY_IDS);
 const DEFAULT_ASSAY_ID: AssayId = ASSAY_TYPE.TRANSFECTION;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+function nextSampleId(samples: readonly BasicInfoSampleRow[]): string {
+  let maxIndex = -1;
+  for (const row of samples) {
+    const match = /^sample:(\d+)$/.exec(row.id);
+    if (match) {
+      const parsed = Number.parseInt(match[1]!, 10);
+      if (parsed > maxIndex) maxIndex = parsed;
+    }
+  }
+  return `sample:${Math.max(maxIndex + 1, samples.length)}`;
 }
 
 function emptySampleRow(id: string): BasicInfoSampleRow {
@@ -113,9 +120,9 @@ export function buildStudioAssayJson({
   intervalValue: number | null;
   intervalUnit: IntervalUnit;
   samples: BasicInfoSampleRow[];
-  analysis?: AssayAnalysisConfig | null;
+  analysis?: AssayAnalysisConfig | null | undefined;
   channelDefaults: { segmentation: string; signal: string };
-  positionIndexVersion?: number | null;
+  positionIndexVersion?: number | null | undefined;
 }): StudioAssayJson {
   return buildStudioAssayJsonCore({
     assayId,
@@ -487,7 +494,7 @@ export const studioWizardActions = {
       ),
     });
   },
-  /** Start a blank assay of `assayId`, dropping the current document (like File → New). */
+  /** Start a blank assay of `assayId`, dropping the current document (like File â†’ New). */
   newAssay(set: (update: StateUpdater<StudioWizardState>) => void, assayId: AssayId | null) {
     patchStudioWizard(set, () => createBlankWizardData(assayId));
   },
@@ -544,7 +551,7 @@ export const studioWizardActions = {
   },
   addSample(set: (update: StateUpdater<StudioWizardState>) => void) {
     patchStudioWizard(set, (current) => {
-      const id = `sample:${current.samples.length}`;
+      const id = nextSampleId(current.samples);
       return {
         ...current,
         samples: [...current.samples, emptySampleRow(id)],

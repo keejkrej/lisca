@@ -11,10 +11,10 @@ export type { LiscaAppId };
 
 export type WorkSession = {
   id: string;
-  workspacePath?: string;
-  assayJsonPath?: string;
-  source?: AlignerSource | null;
-  label?: string;
+  workspacePath?: string | undefined;
+  assayJsonPath?: string | undefined;
+  source?: AlignerSource | null | undefined;
+  label?: string | undefined;
   lastOpenedAt: string;
   snapshot?: unknown;
 };
@@ -38,7 +38,8 @@ function pathLabel(path: string): string {
 }
 
 export function studioAssayJsonPathForSaveTo(saveTo: string): string {
-  return `${saveTo.replace(/\/$/, "")}/assay.json`;
+  const sep = saveTo.includes("\\") && !saveTo.includes("/") ? "\\" : "/";
+  return `${saveTo.replace(/[/\\]+$/, "")}${sep}assay.json`;
 }
 
 export function isValidWorkSession(appId: LiscaAppId, session: WorkSession): boolean {
@@ -87,8 +88,8 @@ export function touchWorkSession(
   entry: {
     workspacePath?: string;
     assayJsonPath?: string;
-    source?: AlignerSource | null;
-    label?: string;
+    source?: AlignerSource | null | undefined;
+    label?: string | undefined;
     snapshot?: unknown;
   },
 ): WorkSession | null {
