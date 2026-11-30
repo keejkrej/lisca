@@ -94,15 +94,12 @@ export const AssaySampleChannelsSchema = Schema.Struct({
 
 /**
  * Assay-dependent analysis options on assay.json.
- * `maxOnsetMinutes` (onset time t0 search cap) is transfection-only.
  * `skipSegment` applies to assays that segment a channel (transfection and killing).
  * `minGradient` / `boxSize` are LNP-binding Picasso detection knobs; other
  * assays ignore them. The Signal channel is `channels.signal` (first index).
  * `channels` / `sampleChannels` resolve segmentation and signal (intensity) channel indices.
  */
 export const AssayAnalysisConfigSchema = Schema.Struct({
-  /** Cap on onset time t0 search (minutes). Default 120; 0 fixes onset at 0. */
-  maxOnsetMinutes: Schema.optional(F64),
   /** When true, skip segmentation and use full-ROI (10th-percentile bg) traces. */
   skipSegment: Schema.optional(Schema.Boolean),
   channels: Schema.optional(AssayChannelsSchema),

@@ -1,15 +1,15 @@
-//! Build a tiny transfection workspace (4×4 ROI, 4 frames, 2 channels).
+//! Build a tiny transfection workspace (4×4 ROI, 9 frames, 2 channels).
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use tiff::encoder::{colortype, TiffEncoder};
 
-use super::transfection_reference::{masked_roi_metrics, synthetic_kinetic_trace, FitResult};
+use super::transfection_reference::masked_roi_metrics;
 
 const WIDTH: usize = 4;
 const HEIGHT: usize = 4;
-const TIME_COUNT: u32 = 4;
+const TIME_COUNT: u32 = 9;
 const CHANNEL_COUNT: u32 = 2;
 const Z_COUNT: u32 = 1;
 const POSITION: u32 = 1;
@@ -17,6 +17,17 @@ const ROI_ID: u32 = 1;
 const SIGNAL_CHANNEL: u32 = 1;
 const SEGMENTATION_CHANNEL: u32 = 0;
 pub const INTERVAL_MINUTES: f64 = 10.0;
+pub const ONSET_MINUTES: f64 = INTERVAL_MINUTES;
+pub const BASELINE: f64 = 8.0;
+pub const AMPLITUDE: f64 = 512.0;
+
+pub fn foreground_pixel(frame_index: u32) -> u8 {
+    // After onset at frame 1, the distance to the plateau halves each frame.
+    // The 8-bit pixels represent this fixture exactly.
+    let frames_after_onset = frame_index.saturating_sub(1);
+    let corrected = BASELINE + AMPLITUDE * (1.0 - 0.5_f64.powi(frames_after_onset as i32));
+    (corrected / 4.0 + 10.0) as u8
+}
 
 pub struct SyntheticWorkspace {
     pub root: PathBuf,
@@ -33,17 +44,9 @@ impl SyntheticWorkspace {
         fs::create_dir_all(root.join("analysis")).expect("analysis dir");
         fs::create_dir_all(root.join("results")).expect("results dir");
 
-        let kinetic_truth = FitResult {
-            baseline_intensity: 10.0,
-            protein_degradation_rate: 0.1,
-            mrna_degradation_rate: 0.5,
-            onset_time: 0.0,
-            expression_amplitude: 100.0,
-        };
-
         write_assay_json(&root);
         write_index_json(&root);
-        write_roi_stack(&root, &kinetic_truth);
+        write_roi_stack(&root);
         write_mask_stack(&root);
 
         Self { root }
@@ -121,16 +124,7 @@ fn center_mask() -> Vec<bool> {
 }
 
 fn quantized_frame_metrics(frame_index: u32) -> (u32, f64, f64, f64) {
-    let frame_indices: Vec<f64> = (0..TIME_COUNT).map(f64::from).collect();
-    let kinetic_truth = FitResult {
-        baseline_intensity: 10.0,
-        protein_degradation_rate: 0.1,
-        mrna_degradation_rate: 0.5,
-        onset_time: 0.0,
-        expression_amplitude: 100.0,
-    };
-    let corrected = synthetic_kinetic_trace(&frame_indices, INTERVAL_MINUTES, kinetic_truth);
-    let foreground = (corrected[frame_index as usize] / 4.0 + 10.0) as u8;
+    let foreground = foreground_pixel(frame_index);
     let mut frame = vec![10.0; WIDTH * HEIGHT];
     for y in 1..3 {
         for x in 1..3 {
@@ -141,13 +135,11 @@ fn quantized_frame_metrics(frame_index: u32) -> (u32, f64, f64, f64) {
     (area, intensity, background, corrected_value)
 }
 
-fn write_roi_stack(root: &Path, kinetic_truth: &FitResult) {
+fn write_roi_stack(root: &Path) {
     let path = root
         .join("roi")
         .join(format!("Pos{POSITION}"))
         .join("roi_001.tif");
-    let frame_indices: Vec<f64> = (0..TIME_COUNT).map(f64::from).collect();
-    let corrected = synthetic_kinetic_trace(&frame_indices, INTERVAL_MINUTES, *kinetic_truth);
     let mut pages = Vec::new();
     for frame_index in 0..TIME_COUNT {
         for channel in 0..CHANNEL_COUNT {
@@ -158,7 +150,7 @@ fn write_roi_stack(root: &Path, kinetic_truth: &FitResult) {
                         page[index] = if value { 200 } else { 20 };
                     }
                 } else if channel == SIGNAL_CHANNEL {
-                    let foreground = (corrected[frame_index as usize] / 4.0 + 10.0) as u8;
+                    let foreground = foreground_pixel(frame_index);
                     for y in 1..3 {
                         for x in 1..3 {
                             page[y * WIDTH + x] = foreground;

@@ -93,7 +93,7 @@ Rust, generated types). Unsupported ids fail explicitly — see `PRODUCT.md`.
 Cargo (this workspace):
 
 ```toml
-lisca-transfection = { git = "https://github.com/keejkrej/lisca-transfection-assay", rev = "0d2bfe9205d735918587a83f8a538172de90dbe5" }
+lisca-transfection = { git = "https://github.com/keejkrej/lisca-transfection-assay", rev = "8b439d0f4e6e90abce9386eba4dda0e3809bf294" }
 lisca-killing = { git = "https://github.com/keejkrej/lisca-killing-assay", rev = "0d1d750e04ed5ec3fa1cbedb8ad9320b8103c3e4" }
 picasso = { git = "https://github.com/keejkrej/picasso-rs", rev = "bc1ba5e580fb012f861860030fef4fac748ec2f6" }
 ```
@@ -101,7 +101,7 @@ picasso = { git = "https://github.com/keejkrej/picasso-rs", rev = "bc1ba5e580fb0
 Python extra (`python/pyproject.toml`, `analysis` extra):
 
 ```toml
-transfection = { git = "https://github.com/keejkrej/lisca-transfection-assay", rev = "0d2bfe9205d735918587a83f8a538172de90dbe5" }
+transfection = { git = "https://github.com/keejkrej/lisca-transfection-assay", rev = "8b439d0f4e6e90abce9386eba4dda0e3809bf294" }
 ```
 
 Keep transfection Cargo and Python on the **same SHA**. Lock files (`Cargo.lock`,
@@ -155,7 +155,7 @@ crates); do not silently rewrite the sidecar to match this workspace.
   `sample`; the pack lives under `results/<sample>/`).
   Column contract: [`schema.md`](./schema.md).
 - Stage order for full pipelines (`transfection pipeline` / `lisca-analyze pipeline`).
-- Flag defaults that change science (`--interval`, `--max-onset-minutes`,
+- Flag and setting defaults that change science (`--interval`,
   `analysis.skipSegment`, segmentation radius/sigma).
 
 ### Scientific parity
@@ -167,7 +167,7 @@ the sidecar** ([`docs/parity.md`](https://github.com/keejkrej/lisca-transfection
 | ---------------------------------------------- | ------------------------------------------------- | --------------------------------------------- |
 | Masked intensity / background / corrected      | `1e-6`                                            | sidecar + this repo’s synthetic wrapper tests |
 | Trapezoidal AUC                                | `1e-6`                                            | sidecar + AUC stage                           |
-| Kinetic fit params (Rust reference kernel)     | `1e-5`                                            | sidecar synthetic fit test                    |
+| Kinetic fit params (noiseless analytic trace)  | `1e-5`                                            | sidecar + this repo’s synthetic wrapper tests |
 | Kinetic fit vs Python CLI (real/synthetic e2e) | `2e-2` (aim much tighter after kernel bugs fixed) | sidecar CLI test + real workspace             |
 
 Use relative error `|a−b| / max(|a|,|b|,ε)`. Report p50/p90/p99/max and
@@ -209,8 +209,15 @@ Stage names mirror `transfection`:
 | `pipeline` (`analyze`, `all`)           | full Studio order from `assay.json`                                                                                                                                                         |
 
 Common flags: `--assay` (default `<workspace>/assay.json`), `--interval`,
-`--max-onset-minutes`, segment `--force` / radius / sigma. Parallel stages
+segment `--force` / radius / sigma. Parallel stages
 always use available CPU cores (no `--jobs` on Python or `lisca-analyze`).
+
+For fit parity, compare the default region-based fit against a Python sidecar
+checkout matching the Rust sidecar pin. Compare `success` first, then compare
+parameters on successful fits. The default fitter searches continuously for
+onset within the detected local window and writes `protein_lifetime = 0` for
+successful fits. Do not compare it against legacy pooled fits using the
+tolerances above; the models and fit regions differ.
 
 Details and examples: [`analysis.md`](./analysis.md) § Parity CLI.
 

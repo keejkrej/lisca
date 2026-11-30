@@ -65,6 +65,6 @@ default-groups = ["dev"]
 override-dependencies = ["lisca"]
 
 [tool.uv.sources]
-transfection = { git = "https://github.com/keejkrej/lisca-transfection-assay", rev = "0d2bfe9205d735918587a83f8a538172de90dbe5" }
+transfection = { git = "https://github.com/keejkrej/lisca-transfection-assay", rev = "8b439d0f4e6e90abce9386eba4dda0e3809bf294" }
 # Transfection git-depends on this package; analysis extra must use the workspace member.
 lisca = { workspace = true }

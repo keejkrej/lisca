@@ -18,10 +18,11 @@ use lisca::analysis::sample::build_sample_mapping;
 use lisca::protocol::AssayJsonFile;
 use tempfile::tempdir;
 
-use support::transfection_fixture::{SyntheticWorkspace, INTERVAL_MINUTES};
+use support::transfection_fixture::{
+    foreground_pixel, SyntheticWorkspace, AMPLITUDE, BASELINE, INTERVAL_MINUTES, ONSET_MINUTES,
+};
 use support::transfection_reference::{
-    approx_eq, fit_trace_table, integrate_trace, masked_roi_metrics, FitResult, AUC_REL_TOL,
-    FIT_CLI_REL_TOL, FIT_REL_TOL,
+    approx_eq, integrate_trace, masked_roi_metrics, AUC_REL_TOL, FIT_CLI_REL_TOL, FIT_REL_TOL,
 };
 
 fn read_assay_json(workspace: &Path) -> AssayJsonFile {
@@ -127,7 +128,7 @@ fn full_frame_traces_measure_every_crop_pixel_without_masks() {
     let csv_path = fixture.root.join("analysis").join("Pos1").join("ch1.csv");
     assert!(csv_path.is_file(), "expected {}", csv_path.display());
     let (_, rows) = read_results_csv(&csv_path);
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), fixture.expected_trace_rows().len());
     // The fixture crops are 4x4, so a mask-free measurement covers 16 pixels.
     // The masked path would report 4 (the center 2x2 mask area).
     for row in rows {
@@ -166,57 +167,104 @@ fn auc_stage_matches_reference_trapz() {
 }
 
 #[test]
-fn fit_stage_matches_transfection_reference_fit() {
+fn pipeline_ignores_retired_onset_setting() {
+    let temp = tempdir().expect("tempdir");
+    let fixture = SyntheticWorkspace::build(temp.path());
+    let assay_path = fixture.root.join("assay.json");
+    let mut payload: serde_json::Value =
+        serde_json::from_slice(&fs::read(&assay_path).expect("read assay")).expect("parse assay");
+    payload["analysis"]["maxOnsetMinutes"] = serde_json::json!("obsolete");
+    payload["analysis"]["skipSegment"] = serde_json::json!(true);
+    fs::write(&assay_path, payload.to_string()).expect("write assay with legacy field");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_lisca-analyze"))
+        .arg("pipeline")
+        .arg(&fixture.root)
+        .output()
+        .expect("run pipeline");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(fixture.root.join("analysis/Pos1/fit.csv").is_file());
+}
+
+#[test]
+fn fit_recovers_off_frame_onset_after_the_retired_cap() {
+    let temp = tempdir().expect("tempdir");
+    let pos = temp.path().join("analysis/Pos1");
+    fs::create_dir_all(&pos).expect("position directory");
+    let onset = 164.0;
+    let mrna_rate = 0.034;
+    let mut csv = csv::Writer::from_path(pos.join("ch1.csv")).expect("trace CSV");
+    csv.write_record(["roi", "t", "corrected"]).expect("header");
+    for frame in [15, 16, 18, 20, 23, 26, 28, 31, 35, 38] {
+        let elapsed = (f64::from(frame) * INTERVAL_MINUTES - onset).max(0.0);
+        let value = BASELINE + AMPLITUDE * (1.0 - (-mrna_rate * elapsed).exp());
+        csv.serialize((1, frame, value)).expect("trace row");
+    }
+    csv.flush().expect("flush trace");
+
+    run_fit(temp.path(), INTERVAL_MINUTES, 1).expect("fit");
+    let (_, rows) = read_results_csv(&pos.join("fit.csv"));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["success"], "true");
+    assert!(approx_eq(
+        parse_f64(&rows[0]["onset_time"]),
+        onset,
+        FIT_REL_TOL
+    ));
+}
+
+#[test]
+fn fit_cli_no_longer_exposes_onset_override() {
+    let cli = env!("CARGO_BIN_EXE_lisca-analyze");
+    let help = Command::new(cli).arg("--help").output().expect("run help");
+    assert!(help.status.success());
+    assert!(!String::from_utf8_lossy(&help.stderr).contains("--max-onset-minutes"));
+
+    for args in [
+        ["fit", "--max-onset-minutes", "0"],
+        ["fit", "--max-onset-minutes=0", "."],
+    ] {
+        let output = Command::new(cli).args(args).output().expect("run fit");
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--max-onset-minutes was removed"));
+    }
+}
+
+#[test]
+fn fit_stage_recovers_known_saturating_trace() {
     let temp = tempdir().expect("tempdir");
     let fixture = SyntheticWorkspace::build(temp.path());
     let assay = read_assay_json(&fixture.root);
     let mapping = build_sample_mapping(&assay).expect("mapping");
     run_traces(&fixture.root, &mapping, 1).expect("traces");
 
-    run_fit(&fixture.root, INTERVAL_MINUTES, 0.0, 1).expect("fit");
+    run_fit(&fixture.root, INTERVAL_MINUTES, 1).expect("fit");
     let csv_path = fixture.root.join("analysis").join("Pos1").join("fit.csv");
     let (_, rows) = read_results_csv(&csv_path);
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
     assert_eq!(row["success"], "true");
 
-    let trace_path = fixture.root.join("analysis").join("Pos1").join("ch1.csv");
-    let (_, ts_rows) = read_results_csv(&trace_path);
-    let mut trace_times = Vec::new();
-    let mut trace_values = Vec::new();
-    for ts_row in ts_rows {
-        trace_times.push(parse_f64(&ts_row["t"]));
-        trace_values.push(parse_f64(&ts_row["corrected"]));
+    assert_eq!(parse_f64(&row["protein_lifetime"]), 0.0);
+    for (column, expected) in [
+        ("baseline_intensity", BASELINE),
+        ("onset_time", ONSET_MINUTES),
+        ("mrna_lifetime", INTERVAL_MINUTES),
+        (
+            "expression_rate",
+            AMPLITUDE * std::f64::consts::LN_2 / INTERVAL_MINUTES,
+        ),
+    ] {
+        let actual = parse_f64(&row[column]);
+        assert!(
+            approx_eq(actual, expected, FIT_REL_TOL),
+            "{column}: {actual} vs {expected}"
+        );
     }
-    let reference =
-        fit_trace_table(&trace_times, &trace_values, INTERVAL_MINUTES).expect("reference fit");
-
-    assert!(approx_eq(
-        parse_f64(&row["baseline_intensity"]),
-        reference.baseline_intensity,
-        FIT_REL_TOL
-    ));
-    assert!(approx_eq(
-        parse_f64(&row["protein_lifetime"]),
-        std::f64::consts::LN_2 / reference.protein_degradation_rate,
-        FIT_REL_TOL
-    ));
-    assert!(approx_eq(
-        parse_f64(&row["mrna_lifetime"]),
-        std::f64::consts::LN_2 / reference.mrna_degradation_rate,
-        FIT_REL_TOL
-    ));
-    assert!(approx_eq(
-        parse_f64(&row["onset_time"]),
-        reference.onset_time,
-        FIT_REL_TOL
-    ));
-    assert!(approx_eq(
-        parse_f64(&row["expression_rate"]),
-        reference.expression_amplitude
-            * (reference.mrna_degradation_rate - reference.protein_degradation_rate),
-        FIT_REL_TOL
-    ));
 }
 
 /// Optional end-to-end check against the sibling transfection Python CLI.
@@ -270,7 +318,7 @@ fn transfection_csvs_match_transfection_cli() {
     let transfection_fit_golden = fs::read_to_string(&transfection_fit).expect("transfection fit");
 
     fs::remove_file(&transfection_fit).ok();
-    run_fit(&fixture.root, INTERVAL_MINUTES, 0.0, 1).expect("lisca fit");
+    run_fit(&fixture.root, INTERVAL_MINUTES, 1).expect("lisca fit");
     let lisca_fit = fs::read_to_string(&transfection_fit).expect("lisca fit");
     compare_fit_csvs(&lisca_fit, &transfection_fit_golden);
 }
@@ -362,6 +410,9 @@ fn compare_csv_numeric(path: &Path, reference_path: &Path, columns: &[&str], rel
     let (_, reference_rows) = read_results_csv(reference_path);
     assert_eq!(actual_rows.len(), reference_rows.len());
     for (actual, reference) in actual_rows.iter().zip(reference_rows) {
+        assert_eq!(actual["roi"], reference["roi"]);
+        assert!(actual["success"].eq_ignore_ascii_case("true"));
+        assert!(reference["success"].eq_ignore_ascii_case("true"));
         for column in columns {
             let actual_value = parse_f64(actual.get(*column).expect("column"));
             let reference_value = parse_f64(reference.get(*column).expect("column"));
@@ -384,22 +435,7 @@ fn center_mask() -> Vec<bool> {
 }
 
 fn synthetic_frame(frame_index: u32) -> Vec<f64> {
-    let foreground = {
-        let frame_indices: Vec<f64> = (0..4).map(f64::from).collect();
-        let kinetic_truth = FitResult {
-            baseline_intensity: 10.0,
-            protein_degradation_rate: 0.1,
-            mrna_degradation_rate: 0.5,
-            onset_time: 0.0,
-            expression_amplitude: 100.0,
-        };
-        let corrected = support::transfection_reference::synthetic_kinetic_trace(
-            &frame_indices,
-            INTERVAL_MINUTES,
-            kinetic_truth,
-        );
-        (corrected[frame_index as usize] / 4.0 + 10.0) as u8
-    };
+    let foreground = foreground_pixel(frame_index);
     let mut frame = vec![10.0; 16];
     for y in 1..3 {
         for x in 1..3 {

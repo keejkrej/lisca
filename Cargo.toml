@@ -58,7 +58,7 @@ lisca-server = { path = "crates/lisca-server" }
 # Transfection analysis (Otsu segment, traces, AUC, fit, plots).
 # ndarray 0.16 / imageproc 0.25 in that crate; this workspace stays on 0.17 / 0.27.
 # Call workspace-path APIs so ndarray types are not unified across the boundary.
-lisca-transfection = { git = "https://github.com/keejkrej/lisca-transfection-assay", rev = "0d2bfe9205d735918587a83f8a538172de90dbe5" }
+lisca-transfection = { git = "https://github.com/keejkrej/lisca-transfection-assay", rev = "8b439d0f4e6e90abce9386eba4dda0e3809bf294" }
 # Death-reporter fluorescence, viability, fluorescent engagement, and the
 # killing classifier (predict, clean, kill curve, figures).
 lisca-killing = { git = "https://github.com/keejkrej/lisca-killing-assay", rev = "28a8d88252874782aa1b28c2c438d03f1009e99b" }

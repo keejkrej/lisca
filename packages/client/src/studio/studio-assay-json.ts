@@ -13,12 +13,10 @@ import type {
 import {
   ASSAY_DEFAULT_INTERVAL_MINUTES,
   assayUsesBindingDetect,
-  assayUsesMaxOnsetMinutes,
   assayUsesSkipSegment,
   BINDING_DEFAULT_BOX_SIZE,
   BINDING_DEFAULT_MIN_GRADIENT,
   DEFAULT_FOLDER_SOURCE_TEMPLATE,
-  TRANSFECTION_DEFAULT_MAX_ONSET_MINUTES,
 } from "@lisca/contracts/assay";
 import type { AssaySampleRow } from "@lisca/contracts";
 import * as Result from "effect/Result";
@@ -35,11 +33,9 @@ export const ASSAY_CHOICE_LABEL: Record<StudioAssayType, string> = {
 export {
   ASSAY_DEFAULT_INTERVAL_MINUTES,
   assayUsesBindingDetect,
-  assayUsesMaxOnsetMinutes,
   assayUsesSkipSegment,
   BINDING_DEFAULT_BOX_SIZE,
   BINDING_DEFAULT_MIN_GRADIENT,
-  TRANSFECTION_DEFAULT_MAX_ONSET_MINUTES,
 };
 
 export function defaultIntervalMinutesForAssay(assayId: StudioAssayType | null): number | null {
@@ -47,19 +43,11 @@ export function defaultIntervalMinutesForAssay(assayId: StudioAssayType | null):
   return ASSAY_DEFAULT_INTERVAL_MINUTES[assayId] ?? null;
 }
 
-export function defaultMaxOnsetMinutesForAssay(assayId: StudioAssayType | null): number | null {
-  if (!assayUsesMaxOnsetMinutes(assayId)) return null;
-  return TRANSFECTION_DEFAULT_MAX_ONSET_MINUTES;
-}
-
 export function analysisConfigForAssay(
   assayId: StudioAssayType | null,
   analysis: AssayAnalysisConfig | null | undefined,
 ): AssayAnalysisConfig | undefined {
   // Schema types are readonly, so each field is set in a fresh object.
-  const onset = assayUsesMaxOnsetMinutes(assayId)
-    ? { maxOnsetMinutes: analysis?.maxOnsetMinutes ?? TRANSFECTION_DEFAULT_MAX_ONSET_MINUTES }
-    : {};
   const segment = assayUsesSkipSegment(assayId)
     ? {
         skipSegment: analysis?.skipSegment ?? false,
@@ -76,7 +64,6 @@ export function analysisConfigForAssay(
   const sampleChannels = analysis?.sampleChannels;
 
   if (
-    Object.keys(onset).length === 0 &&
     Object.keys(segment).length === 0 &&
     Object.keys(binding).length === 0 &&
     channels == null &&
@@ -86,7 +73,6 @@ export function analysisConfigForAssay(
   }
 
   return {
-    ...onset,
     ...segment,
     ...binding,
     ...(channels != null ? { channels } : {}),

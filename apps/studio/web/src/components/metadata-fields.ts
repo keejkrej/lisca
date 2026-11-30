@@ -1,11 +1,9 @@
 import { UiSchema, View } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { recentSourceByPath, recentSourcePickerItems } from "@lisca/client/session/recent-memory";
-import { defaultMaxOnsetMinutesForAssay } from "@lisca/client/studio-assay-json";
 import { forgetStudioSource, forgetStudioWorkspace } from "@lisca/client/studio/wizard-memory";
 import type { AlignerSource, FolderSource } from "@lisca/contracts";
 import {
-  ASSAY_TYPE,
   assayUsesBindingDetect,
   assayUsesSkipSegment,
   BINDING_DEFAULT_BOX_SIZE,
@@ -124,8 +122,6 @@ const MetadataFieldsMsg = UiSchema.TaggedEnum({
   TypedInterval: { value: Schema.String },
   SetUnitSelectOpen: { open: Schema.Boolean },
   SelectIntervalUnit: { unit: Schema.Literals(["second", "minute", "hour"]) },
-  TypedMaxOnset: { value: Schema.String },
-  BlurMaxOnset: {},
   TypedMinGradient: { value: Schema.String },
   BlurMinGradient: {},
   TypedBoxSize: { value: Schema.String },
@@ -150,7 +146,6 @@ const MetadataFieldsComponent = Html.component({
     folderSourcePath: Schema.NullOr(Schema.String),
     recentVersion: Schema.Number,
     unitSelectOpen: Schema.Boolean,
-    maxOnsetDraft: Schema.NullOr(Schema.String),
     minGradientDraft: Schema.NullOr(Schema.String),
     boxSizeDraft: Schema.NullOr(Schema.String),
     revision: Schema.Number,
@@ -168,7 +163,6 @@ const MetadataFieldsComponent = Html.component({
     folderSourcePath: null,
     recentVersion: 0,
     unitSelectOpen: false,
-    maxOnsetDraft: null,
     minGradientDraft: null,
     boxSizeDraft: null,
     revision: 0,
@@ -191,21 +185,6 @@ const MetadataFieldsComponent = Html.component({
       studioStoreActions.patchWizard({ intervalUnit: unit });
       return $.evolve({ unitSelectOpen: false, revision: (n) => n + 1 });
     },
-    TypedMaxOnset: ($, { value }) => {
-      if (value.trim() === "") {
-        studioStoreActions.setAnalysis({
-          maxOnsetMinutes: defaultMaxOnsetMinutesForAssay(ASSAY_TYPE.TRANSFECTION) ?? 120,
-        });
-        return $.evolve({ maxOnsetDraft: "", revision: (n) => n + 1 });
-      }
-      const parsed = Number(value);
-      if (!Number.isNaN(parsed) && parsed >= 0) {
-        studioStoreActions.setAnalysis({ maxOnsetMinutes: parsed });
-        return $.evolve({ maxOnsetDraft: null, revision: (n) => n + 1 });
-      }
-      return $.evolve({ maxOnsetDraft: value });
-    },
-    BlurMaxOnset: ($) => $.evolve({ maxOnsetDraft: null }),
     TypedMinGradient: ($, { value }) => {
       if (value.trim() === "") {
         studioStoreActions.setAnalysis({ minGradient: BINDING_DEFAULT_MIN_GRADIENT });
@@ -348,9 +327,6 @@ const MetadataFieldsComponent = Html.component({
             )
           : undefined;
 
-    const maxOnsetValue =
-      model.maxOnsetDraft ??
-      (wizard.analysis?.maxOnsetMinutes != null ? String(wizard.analysis.maxOnsetMinutes) : "");
     const minGradientValue =
       model.minGradientDraft ??
       String(wizard.analysis?.minGradient ?? BINDING_DEFAULT_MIN_GRADIENT);
@@ -446,34 +422,6 @@ const MetadataFieldsComponent = Html.component({
             ),
           ),
         ),
-        wizard.assayId === ASSAY_TYPE.TRANSFECTION
-          ? Field(h, { class: "w-full gap-2" }).children(
-              FieldLabel(h, { class: "text-sm font-medium leading-[18px]" })
-                .attr("id", "studio-max-onset-label")
-                .children("Max onset time t0"),
-              InputGroup(h).children(
-                InputGroupInput(h, {
-                  class: "h-8 px-3 font-mono text-[13px]",
-                  name: "max-onset-minutes",
-                  type: "number",
-                  value: maxOnsetValue,
-                  onInput: (value) => MetadataFieldsMsg.TypedMaxOnset({ value }),
-                })
-                  .attr("autocomplete", "off")
-                  .attr("aria-labelledby", "studio-max-onset-label")
-                  .attr("min", "0")
-                  .attr("step", "1")
-                  .attr(
-                    "title",
-                    "Cap on onset time t0 after acquisition start. 0 fixes onset at 0.",
-                  )
-                  .on("blur", MetadataFieldsMsg.BlurMaxOnset()),
-                InputGroupAddon(h, { align: "inline-end" }).children(
-                  InputGroupText(h, { class: "text-[13px]" }).children("min"),
-                ),
-              ),
-            )
-          : undefined,
         assayUsesBindingDetect(wizard.assayId)
           ? [
               Field(h, { class: "w-full gap-2" })

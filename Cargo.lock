@@ -2678,7 +2678,7 @@ dependencies = [
 [[package]]
 name = "lisca-transfection"
 version = "0.1.0"
-source = "git+https://github.com/keejkrej/lisca-transfection-assay?rev=0d2bfe9205d735918587a83f8a538172de90dbe5#0d2bfe9205d735918587a83f8a538172de90dbe5"
+source = "git+https://github.com/keejkrej/lisca-transfection-assay?rev=8b439d0f4e6e90abce9386eba4dda0e3809bf294#8b439d0f4e6e90abce9386eba4dda0e3809bf294"
 dependencies = [
  "csv",
  "image 0.25.10",

@@ -26,7 +26,7 @@ use lisca::analysis::assays::killing::{
     death_reporter as killing, engagement as killing_engagement,
 };
 use lisca::analysis::assays::transfection::{
-    default_fit_jobs, default_jobs, default_traces_jobs, interval_minutes, max_onset_minutes,
+    default_fit_jobs, default_jobs, default_traces_jobs, interval_minutes,
     publish_sample_tables_xlsx, publish_sample_traces_xlsx, run_auc, run_fit, run_plot_auc,
     run_plot_fit, run_plot_traces, run_segment, run_sync_with_mode, run_traces_with_mode,
     skip_segment, SegmentBackend, SegmentOptions,
@@ -118,8 +118,6 @@ Commands (transfection stage names):
 Transfection stage options (not accepted by killing-death-reporter, killing-engagement, or lnp-binding):
   --assay PATH            assay.json (default: <workspace>/assay.json)
   --interval MINUTES      frame interval (default: assay.json interval.value/unit)
-  --max-onset-minutes N   fit onset time t0 search cap (default: assay analysis.maxOnsetMinutes
-                          or 120; 0 = onset time t0 fixed at 0)
   (traces/pipeline whole-ROI mode is controlled by assay.json
    analysis.skipSegment, not a CLI flag)
   --variation-radius N    segment local-variation radius (default: 2)
@@ -202,16 +200,16 @@ fn cmd_auc(args: &[String]) -> Result<(), String> {
 
 fn cmd_fit(args: &[String]) -> Result<(), String> {
     reject_removed_jobs_flag(args)?;
+    reject_removed_onset_flag(args)?;
     let workspace = require_workspace(args)?;
     let interval = resolve_interval(&workspace, args)?;
-    let max_onset = resolve_max_onset(&workspace, args)?;
     let jobs = default_fit_jobs();
     eprintln!(
-        "fit workspace={} interval={interval} max_onset_minutes={max_onset} jobs={jobs}",
+        "fit workspace={} interval={interval} jobs={jobs}",
         workspace.display()
     );
     timed("fit", || {
-        run_fit(&workspace, interval, max_onset, jobs)?;
+        run_fit(&workspace, interval, jobs)?;
         Ok(())
     })
 }
@@ -275,13 +273,13 @@ fn cmd_plot_fit(args: &[String]) -> Result<(), String> {
 
 fn cmd_pipeline(args: &[String]) -> Result<(), String> {
     reject_removed_jobs_flag(args)?;
+    reject_removed_onset_flag(args)?;
     let workspace = require_workspace(args)?;
     let assay = load_assay_json(&workspace)?;
     let interval = interval_minutes(&assay)?;
-    let max_onset = max_onset_minutes(&assay);
     let full_frame = skip_segment(&assay);
     eprintln!(
-        "pipeline workspace={} assayType={:?} interval={interval} max_onset_minutes={max_onset} full_frame={full_frame}",
+        "pipeline workspace={} assayType={:?} interval={interval} full_frame={full_frame}",
         workspace.display(),
         assay.type_
     );
@@ -356,6 +354,17 @@ fn reject_removed_jobs_flag(args: &[String]) -> Result<(), String> {
         return Err(
             "--jobs was removed; parallel stages always use available CPU cores".to_string(),
         );
+    }
+    Ok(())
+}
+
+fn reject_removed_onset_flag(args: &[String]) -> Result<(), String> {
+    if args
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--max-onset-minutes" || arg.starts_with("--max-onset-minutes="))
+    {
+        return Err("--max-onset-minutes was removed".to_string());
     }
     Ok(())
 }
@@ -447,17 +456,6 @@ fn resolve_interval(workspace: &Path, args: &[String]) -> Result<f64, String> {
     let assay = load_assay_json(workspace)?;
     // Transfection assay defaults to 10 min when interval.value is missing.
     interval_minutes(&assay)
-}
-
-fn resolve_max_onset(workspace: &Path, args: &[String]) -> Result<f64, String> {
-    if let Some(value) = flag_f64(args, "--max-onset-minutes")? {
-        if value < 0.0 {
-            return Err("--max-onset-minutes must be >= 0".to_string());
-        }
-        return Ok(value);
-    }
-    let assay = load_assay_json(workspace)?;
-    Ok(max_onset_minutes(&assay))
 }
 
 fn load_assay_json(workspace: &Path) -> Result<AssayJsonFile, String> {
