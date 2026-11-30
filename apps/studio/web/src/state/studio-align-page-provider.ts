@@ -63,6 +63,8 @@ export function createStudioAlignPageController(options?: {
       frame: state.frame,
       onExcludedPatternsChange: (patterns: AlignGridPatternCoord[]) =>
         state.setExcludedPatternsForCurrentPosition(patterns),
+      onDraggingChange: notify,
+      onSelectingChange: notify,
     };
   });
 

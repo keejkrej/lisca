@@ -25,7 +25,6 @@ import {
   buildStudioAssayJson as buildStudioAssayJsonCore,
   dataSourceKindFromAssayData,
   defaultIntervalMinutesForAssay,
-  defaultMaxOnsetMinutesForAssay,
   inferDataSourceKind,
   parseStudioAssayJson as parseStudioAssayJsonCore,
 } from "../studio/studio-assay-json";
@@ -60,8 +59,16 @@ const INTERVAL_UNIT_SET = new Set<IntervalUnit>(["second", "minute", "hour"]);
 const ENABLED_ASSAY_IDS = new Set<EnabledStudioAssayId>(ENABLED_STUDIO_ASSAY_IDS);
 const DEFAULT_ASSAY_ID: AssayId = ASSAY_TYPE.TRANSFECTION;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+function nextSampleId(samples: readonly BasicInfoSampleRow[]): string {
+  let maxIndex = -1;
+  for (const row of samples) {
+    const match = /^sample:(\d+)$/.exec(row.id);
+    if (match) {
+      const parsed = Number.parseInt(match[1]!, 10);
+      if (parsed > maxIndex) maxIndex = parsed;
+    }
+  }
+  return `sample:${Math.max(maxIndex + 1, samples.length)}`;
 }
 
 function emptySampleRow(id: string): BasicInfoSampleRow {
@@ -544,7 +551,7 @@ export const studioWizardActions = {
   },
   addSample(set: (update: StateUpdater<StudioWizardState>) => void) {
     patchStudioWizard(set, (current) => {
-      const id = `sample:${current.samples.length}`;
+      const id = nextSampleId(current.samples);
       return {
         ...current,
         samples: [...current.samples, emptySampleRow(id)],

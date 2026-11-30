@@ -11,7 +11,7 @@ import {
   toolCanRunWithoutLabel,
   type FrameResult,
 } from "@lisca/utils";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import type { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import type {
@@ -398,6 +398,7 @@ export type AnnotateSessionControllerOptions<State extends AnnotatorUiState = An
   guardDirtySelection: DirtySelectionGuard;
   initialTimeIndex?: AnnotateTimePreference | undefined;
   transact?: (<T>(options: CanvasResourceTransactionOptions<T>) => () => void) | undefined;
+  transactContrast?: (<T>(options: CanvasResourceTransactionOptions<T>) => () => void) | undefined;
   transientStatusMs?: number | undefined;
 };
 
@@ -416,7 +417,8 @@ export function createAnnotateSessionController<State extends AnnotatorUiState>(
 ): AnnotateSessionController {
   const { registry, workspace } = deps;
   const loadSelectionResources = deps.transact ?? createCanvasResourceTransaction();
-  const loadContrastResources = deps.transact ?? createCanvasResourceTransaction();
+  const loadContrastResources = deps.transactContrast ?? createCanvasResourceTransaction();
+  const pendingAtomUnsubs = new Set<() => void>();
 
   let filePickerOpen = false;
   let selectionChanging = false;
@@ -710,13 +712,17 @@ export function createAnnotateSessionController<State extends AnnotatorUiState>(
       const unsub = registry.subscribe(atom, (result) => {
         if (settled || result._tag === "Initial" || result.waiting) return;
         settled = true;
+        pendingAtomUnsubs.delete(unsub);
         unsub();
         if (result._tag === "Success") {
           resolve(result.value);
         } else {
-          reject(result.cause);
+          reject(Cause.squash(result.cause));
         }
       });
+      if (!settled) {
+        pendingAtomUnsubs.add(unsub);
+      }
       registry.set(atom, arg);
     });
 
@@ -928,6 +934,10 @@ export function createAnnotateSessionController<State extends AnnotatorUiState>(
       unsubscribeUi();
       unsubscribeSaveLabels();
       unsubscribeHistory();
+      for (const unsub of pendingAtomUnsubs) {
+        unsub();
+      }
+      pendingAtomUnsubs.clear();
       listeners.clear();
     },
   };

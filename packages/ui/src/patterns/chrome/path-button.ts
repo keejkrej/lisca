@@ -23,19 +23,24 @@ const CopyPathCommand = Command.make(
   "LiscaCopyStagePath",
   { args: { value: Schema.String } },
   ({ value }) =>
-    Effect.tryPromise({
-      try: async () => {
-        await navigator.clipboard?.writeText(value);
-      },
-      catch: () => undefined,
-    }).pipe(
-      Effect.as(StagePathMessage.CopiedPath()),
-      Effect.catch(() => Effect.succeed(Component.noop)),
-    ),
+    Effect.gen(function* () {
+      if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+        return Component.noop;
+      }
+      return yield* Effect.tryPromise({
+        try: () => navigator.clipboard.writeText(value),
+        catch: () => undefined,
+      }).pipe(
+        Effect.as(StagePathMessage.CopiedPath()),
+        Effect.catch(() => Effect.succeed(Component.noop)),
+      );
+    }),
 );
 
-const ResetCopiedCommand = Command.make("LiscaResetStagePathCopied", { args: {} }, () =>
-  Effect.sleep("1200 millis").pipe(Effect.as(StagePathMessage.ResetCopied())),
+const ResetCopiedCommand = Command.make(
+  "LiscaResetStagePathCopied",
+  { args: {}, mode: "switch" },
+  () => Effect.sleep("1200 millis").pipe(Effect.as(StagePathMessage.ResetCopied())),
 );
 
 const StagePathButtonComponent = Html.component({
@@ -105,7 +110,7 @@ const StagePathButtonComponent = Html.component({
           tooltip.open
             ? tooltip
                 .positioner(h.div)
-                .class("z-50")
+                .class("z-50 border-0 bg-transparent p-0 overflow-visible")
                 .children(
                   tooltip
                     .popup(h.div)

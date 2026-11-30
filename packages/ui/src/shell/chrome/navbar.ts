@@ -17,19 +17,44 @@ import { ConnectionStatus } from "./connection-status";
 import { ShellHelpDialog, type QuickGuideTopicId } from "./help-dialog";
 import { ShellSettingsDialog } from "./settings-dialog";
 
+const NavbarAppearanceSchema = Schema.Literals(["default", "stage"]);
+const QuickGuideTopicSchema = Schema.Literals([
+  "align",
+  "annotate",
+  "metadata",
+  "analysis",
+  "aligner",
+  "annotator",
+  "assay",
+]);
+
 const NavbarStateMessage = UiSchema.TaggedEnum({
-  SetAgentActive: { active: Schema.Boolean },
+  AgentSessionsChanged: { sessions: Schema.Array(ShellWorkspaceControlSessionSchema) },
   RequestedPickWorkspace: {},
   RequestedPickSource: {},
 });
 
 const NavbarStateEvents = UiSchema.TaggedEnum({
   AgentSessionsChanged: { sessions: Schema.Array(ShellWorkspaceControlSessionSchema) },
+  PickWorkspace: {},
+  PickSource: {},
 });
 
-const ShellNavbarState = Html.component({
-  name: "LiscaShellNavbarState",
-  props: Schema.Struct({}),
+const ShellNavbarComponent = Html.component({
+  name: "LiscaShellNavbar",
+  props: Schema.Struct({
+    title: Schema.optional(Schema.String),
+    label: Schema.optional(Schema.String),
+    appearance: NavbarAppearanceSchema,
+    showSourceButton: Schema.Boolean,
+    showToolsMenu: Schema.Boolean,
+    hasPickWorkspaceOverride: Schema.Boolean,
+    hasPickSourceOverride: Schema.Boolean,
+    hasInferenceSlot: Schema.Boolean,
+    helpTopic: Schema.optional(QuickGuideTopicSchema),
+    agentActiveOverride: Schema.optional(Schema.Boolean),
+  }),
+  slots: ["workspaceTrailing", "endLeading", "inference"],
   model: Schema.Struct({
     agentActive: Schema.Boolean,
   }),
@@ -42,23 +67,108 @@ const ShellNavbarState = Html.component({
 }).make({
   init: () => ({ agentActive: false }),
   update: {
-    SetAgentActive: ($, { active }) => $.evolve({ agentActive: active }),
+    AgentSessionsChanged: ($, { sessions }) =>
+      $.evolve({ agentActive: sessions.length > 0 }).emit(
+        NavbarStateEvents.AgentSessionsChanged({ sessions }),
+      ),
     RequestedPickWorkspace: ($) =>
-      $.send(ShellWorkspaceProvider, ShellWorkspaceReceives.PickWorkspace()),
-    RequestedPickSource: ($) => $.send(ShellWorkspaceProvider, ShellWorkspaceReceives.PickSource()),
+      $.props.hasPickWorkspaceOverride
+        ? $.emit(NavbarStateEvents.PickWorkspace())
+        : $.send(ShellWorkspaceProvider, ShellWorkspaceReceives.PickWorkspace()),
+    RequestedPickSource: ($) =>
+      $.props.hasPickSourceOverride
+        ? $.emit(NavbarStateEvents.PickSource())
+        : $.send(ShellWorkspaceProvider, ShellWorkspaceReceives.PickSource()),
   },
-  parts: (p, model) => ({
-    agentActive: model.agentActive,
-    workspacePath: p.reads.workspace.workspacePath,
-    sourcePath: p.reads.workspace.sourcePath,
-    serverState: p.reads.server.state,
-    pickWorkspaceButton: p.part("button", (b) =>
-      b.on("click", NavbarStateMessage.RequestedPickWorkspace()),
-    ),
-    pickSourceButton: p.part("button", (b) =>
-      b.on("click", NavbarStateMessage.RequestedPickSource()),
-    ),
-  }),
+  view: (h, model) => {
+    const label = h.props.label ?? h.props.title;
+    const agentActive = h.props.agentActiveOverride ?? model.agentActive;
+    const workspacePath = h.reads.workspace.workspacePath;
+    const sourcePath = h.reads.workspace.sourcePath;
+    const serverState = h.reads.server.state;
+    const isStage = h.props.appearance === "stage";
+
+    return h.header.class(cn("relative h-full", !isStage && "px-6")).children(
+      h.props.title ? h.h1.class("sr-only").children(h.props.title) : undefined,
+      !agentActive
+        ? [
+            h.div
+              .class(
+                cn(
+                  "h-full items-center gap-4",
+                  isStage ? "flex justify-between" : "grid grid-cols-[1fr_auto_1fr]",
+                ),
+              )
+              .children(
+                h.div
+                  .class("flex min-w-0 max-w-[56rem] flex-wrap items-center justify-start gap-3")
+                  .children(
+                    PathButton(h, {
+                      key: "workspace-path",
+                      appearance: h.props.appearance,
+                      label: "Workspace",
+                      value: workspacePath,
+                      icon: Icon(h, "folder", { class: "size-4 shrink-0 opacity-80" }),
+                      onPress: NavbarStateMessage.RequestedPickWorkspace(),
+                    }),
+                    h.slots.workspaceTrailing,
+                    h.props.showSourceButton
+                      ? PathButton(h, {
+                          key: "source-path",
+                          appearance: h.props.appearance,
+                          label: "Source",
+                          value: sourcePath,
+                          icon: Icon(h, "hard-drive", { class: "size-4 shrink-0 opacity-80" }),
+                          preserveExtension: isStage,
+                          disabled: !workspacePath,
+                          onPress: workspacePath
+                            ? NavbarStateMessage.RequestedPickSource()
+                            : undefined,
+                        })
+                      : undefined,
+                  ),
+                !isStage ? h.div : undefined,
+                h.div
+                  .class("flex min-w-0 items-center justify-end justify-self-end gap-1 sm:gap-2")
+                  .children(
+                    ConnectionStatus(h, {
+                      key: "connection-status",
+                      props: { state: serverState },
+                    }),
+                    h.props.showToolsMenu ? h.slots.endLeading : undefined,
+                    h.props.helpTopic
+                      ? ShellHelpDialog(h, {
+                          key: "help-dialog",
+                          props: { topic: h.props.helpTopic },
+                        })
+                      : undefined,
+                    ShellSettingsDialog(h, {
+                      key: "settings-dialog",
+                      inferenceSlot: h.props.hasInferenceSlot ? h.slots.inference : undefined,
+                      productName: h.props.title,
+                    }),
+                    ShellThemeToggle(h, { key: "theme-toggle", props: {} }),
+                  ),
+              ),
+            label
+              ? h.span
+                  .attr("aria-hidden", "true")
+                  .class(
+                    "pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-xs font-semibold tracking-[0.2em] text-foreground",
+                  )
+                  .children(label)
+              : undefined,
+          ]
+        : undefined,
+      ShellAgentActivity(h, {
+        key: "agent-activity",
+        props: {},
+        onEmit: {
+          SessionsChanged: ({ sessions }) => NavbarStateMessage.AgentSessionsChanged({ sessions }),
+        },
+      }),
+    );
+  },
 });
 
 export type ShellNavbarOptions<M, R = never> = {
@@ -99,102 +209,34 @@ export type ShellNavbarProps<M = never, R = never> = ShellNavbarOptions<M, R>;
  * Requires `ShellServerProvider` and `ShellWorkspaceProvider` above in the tree.
  */
 function ShellNavbarRoot<M, R = never>(h: Html.H<M>, options: ShellNavbarOptions<M, R> = {}) {
-  const label = options.label ?? options.title;
+  const slots: {
+    workspaceTrailing?: View.Input<M, R>;
+    endLeading?: View.Input<M, R>;
+    inference?: View.Input<M, R>;
+  } = {};
+  if (options.workspaceTrailing !== undefined) slots.workspaceTrailing = options.workspaceTrailing;
+  if (options.endLeading !== undefined) slots.endLeading = options.endLeading;
+  if (options.inferenceSlot !== undefined) slots.inference = options.inferenceSlot;
 
-  return ShellNavbarState(h, {
+  return ShellNavbarComponent(h, {
     ...(options.key !== undefined ? { key: options.key } : {}),
-    props: {},
+    props: {
+      ...(options.title !== undefined ? { title: options.title } : {}),
+      ...(options.label !== undefined ? { label: options.label } : {}),
+      appearance: options.appearance ?? "default",
+      showSourceButton: options.showSourceButton !== false,
+      showToolsMenu: options.showToolsMenu !== false,
+      hasPickWorkspaceOverride: options.onPickWorkspace !== undefined,
+      hasPickSourceOverride: options.onPickSource !== undefined,
+      hasInferenceSlot: options.inferenceSlot !== undefined,
+      ...(options.helpTopic !== undefined ? { helpTopic: options.helpTopic } : {}),
+      ...(options.agentActive !== undefined ? { agentActiveOverride: options.agentActive } : {}),
+    },
+    slots,
     onEmit: {
       AgentSessionsChanged: ({ sessions }) => options.onAgentSessionsChange?.(sessions),
-    },
-    view: (nav) => {
-      const agentActive = options.agentActive ?? nav.agentActive;
-      return h.header
-        .class(cn("relative h-full", options.appearance !== "stage" && "px-6"))
-        .children(
-          options.title ? h.h1.class("sr-only").children(options.title) : undefined,
-          !agentActive
-            ? [
-                h.div
-                  .class(
-                    cn(
-                      "h-full items-center gap-4",
-                      options.appearance === "stage"
-                        ? "flex justify-between"
-                        : "grid grid-cols-[1fr_auto_1fr]",
-                    ),
-                  )
-                  .children(
-                    h.div
-                      .class(
-                        "flex min-w-0 max-w-[56rem] flex-wrap items-center justify-start gap-3",
-                      )
-                      .children(
-                        PathButton(h, {
-                          key: "workspace-path",
-                          appearance: options.appearance,
-                          label: "Workspace",
-                          value: nav.workspacePath,
-                          icon: Icon(h, "folder", { class: "size-4 shrink-0 opacity-80" }),
-                          onPress: options.onPickWorkspace,
-                        }),
-                        options.workspaceTrailing,
-                        options.showSourceButton !== false
-                          ? PathButton(h, {
-                              key: "source-path",
-                              appearance: options.appearance,
-                              label: "Source",
-                              value: nav.sourcePath,
-                              icon: Icon(h, "hard-drive", { class: "size-4 shrink-0 opacity-80" }),
-                              preserveExtension: options.appearance === "stage",
-                              disabled: !nav.workspacePath,
-                              onPress: nav.workspacePath ? options.onPickSource : undefined,
-                            })
-                          : undefined,
-                      ),
-                    options.appearance !== "stage" ? h.div : undefined,
-                    h.div
-                      .class(
-                        "flex min-w-0 items-center justify-end justify-self-end gap-1 sm:gap-2",
-                      )
-                      .children(
-                        ConnectionStatus(h, {
-                          key: "connection-status",
-                          props: { state: nav.serverState },
-                        }),
-                        options.showToolsMenu !== false ? options.endLeading : undefined,
-                        options.helpTopic
-                          ? ShellHelpDialog(h, {
-                              key: "help-dialog",
-                              props: { topic: options.helpTopic },
-                            })
-                          : undefined,
-                        ShellSettingsDialog(h, {
-                          key: "settings-dialog",
-                          inferenceSlot: options.inferenceSlot,
-                          productName: options.title,
-                        }),
-                        ShellThemeToggle(h, { key: "theme-toggle", props: {} }),
-                      ),
-                  ),
-                label
-                  ? h.span
-                      .attr("aria-hidden", "true")
-                      .class(
-                        "pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-xs font-semibold tracking-[0.2em] text-foreground",
-                      )
-                      .children(label)
-                  : undefined,
-              ]
-            : undefined,
-          ShellAgentActivity(h, {
-            key: "agent-activity",
-            props: {},
-            onEmit: {
-              SessionsChanged: ({ sessions }) => options.onAgentSessionsChange?.(sessions),
-            },
-          }),
-        );
+      PickWorkspace: () => options.onPickWorkspace,
+      PickSource: () => options.onPickSource,
     },
   });
 }

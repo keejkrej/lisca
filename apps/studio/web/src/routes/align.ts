@@ -33,7 +33,7 @@ const AlignPageMessage = UiSchema.TaggedEnum({
   Navigate: { to: Schema.String },
   ChangePosition: { pos: Schema.Number },
   SetSelection: { patch: Schema.Any },
-  SetContrast: { contrast: Schema.Any },
+  SetContrast: { contrast: Schema.Any, lock: Schema.Boolean },
   SetContrastLocked: { locked: Schema.Boolean },
   DetectGrid: { shape: Schema.optional(Schema.Any) },
   SetGrid: { grid: Schema.Any },
@@ -95,10 +95,10 @@ export const AlignPage = Html.component({
         .setSelection(patch as Partial<FrameRequest>);
       return $.evolve({ version: (v) => v + 1 });
     },
-    SetContrast: ($, { contrast }) => {
-      getOrCreateStudioAlignPageController($.model.instanceId)
-        .getState()
-        .setContrast(contrast as ContrastWindow | null);
+    SetContrast: ($, { contrast, lock }) => {
+      const state = getOrCreateStudioAlignPageController($.model.instanceId).getState();
+      if (lock) state.setContrastLocked(true);
+      state.setContrast(contrast as ContrastWindow | null);
       return $.evolve({ version: (v) => v + 1 });
     },
     SetContrastLocked: ($, { locked }) => {
@@ -257,6 +257,7 @@ export const AlignPage = Html.component({
           const unsubscribe = active.subscribe(() => {
             Queue.offerUnsafe(queue, AlignPageMessage.Updated());
           });
+          Queue.offerUnsafe(queue, AlignPageMessage.Updated());
           return Effect.addFinalizer(() =>
             Effect.sync(() => {
               unsubscribe();
@@ -303,8 +304,8 @@ export const AlignPage = Html.component({
       varExcludeActive: ctx.excludeActive(),
       onChangePosition: (pos: number) => AlignPageMessage.ChangePosition({ pos }),
       onSelectionChange: (patch: Partial<FrameRequest>) => AlignPageMessage.SetSelection({ patch }),
-      onContrastChange: (contrast: ContrastWindow | null) =>
-        AlignPageMessage.SetContrast({ contrast }),
+      onContrastChange: (contrast: ContrastWindow | null, meta?: { readonly lock?: boolean }) =>
+        AlignPageMessage.SetContrast({ contrast, lock: Boolean(meta?.lock) }),
       onContrastLockedChange: (locked: boolean) => AlignPageMessage.SetContrastLocked({ locked }),
       onDetectGrid: (shape?: AlignGridShape) =>
         AlignPageMessage.DetectGrid(shape !== undefined ? { shape } : {}),

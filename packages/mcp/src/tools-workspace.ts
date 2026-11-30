@@ -272,7 +272,10 @@ function listPngs(workspaceRoot: string, folder: string): { path: string; bytes:
       if (entry.isDirectory()) {
         walk(full);
       } else if (entry.name.toLowerCase().endsWith(".png")) {
-        plots.push({ path: path.relative(workspaceRoot, full), bytes: statSync(full).size });
+        plots.push({
+          path: path.relative(workspaceRoot, full).replace(/\\/g, "/"),
+          bytes: statSync(full).size,
+        });
       }
     }
   };

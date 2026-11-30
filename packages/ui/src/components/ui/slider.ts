@@ -28,7 +28,7 @@ export type SliderOptions<M, R = never> = {
 
 export function Slider<M, R = never>(h: Html.H<M>, options: SliderOptions<M, R>) {
   const safeMin = options.min ?? 0;
-  const safeMax = Math.max(options.max ?? 100, safeMin + 1);
+  const safeMax = Math.max(options.max ?? 100, safeMin);
   const clampedValue = Math.min(Math.max(options.value, safeMin), safeMax);
 
   return KitSlider(h, {

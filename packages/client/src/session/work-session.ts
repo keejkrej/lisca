@@ -38,7 +38,8 @@ function pathLabel(path: string): string {
 }
 
 export function studioAssayJsonPathForSaveTo(saveTo: string): string {
-  return `${saveTo.replace(/\/$/, "")}/assay.json`;
+  const sep = saveTo.includes("\\") && !saveTo.includes("/") ? "\\" : "/";
+  return `${saveTo.replace(/[/\\]+$/, "")}${sep}assay.json`;
 }
 
 export function isValidWorkSession(appId: LiscaAppId, session: WorkSession): boolean {

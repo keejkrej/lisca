@@ -56,7 +56,9 @@ const FocusSiblingInput = Mount.make(
             if ((event.target as HTMLElement | null)?.closest("button")) {
               return;
             }
-            el.parentElement?.querySelector("input")?.focus();
+            el.parentElement
+              ?.querySelector<HTMLElement>('[data-slot="input-group-control"], input, textarea')
+              ?.focus();
           };
           el.addEventListener("click", onClick);
           return onClick;

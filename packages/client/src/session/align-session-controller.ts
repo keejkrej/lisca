@@ -258,6 +258,7 @@ export function createAlignSessionController(
   let detectReport: string | null = null;
   let detectLowConfidence = false;
   let stopCropProgress: () => void = () => {};
+  let cropRunGeneration = 0;
 
   let abortSelectionLoad: (() => void) | null = null;
   let abortContrastLoad: (() => void) | null = null;
@@ -698,8 +699,10 @@ export function createAlignSessionController(
       .toString(36)
       .slice(2)}`;
     actions.setError(setUi, null);
+    cropRunGeneration += 1;
+    const runGeneration = cropRunGeneration;
     stopCropProgress();
-    stopCropProgress = await runCropRoi({
+    const stopHandle = await runCropRoi({
       client: backend.client,
       request: {
         requestId,
@@ -720,6 +723,11 @@ export function createAlignSessionController(
       },
       toErrorMessage: backend.toErrorMessage,
     });
+    if (disposed || runGeneration !== cropRunGeneration) {
+      stopHandle();
+      return;
+    }
+    stopCropProgress = stopHandle;
   };
 
   const checkCropOverwrite = async (
@@ -821,7 +829,14 @@ export function createAlignSessionController(
   const cancelCrop = async () => {
     const requestId = cropRequestIdForCancellation(getUi().cropProgress);
     if (!requestId) return;
-    actions.setCropProgress(setUi, await runClientEffect(backend.client.cancelCropRoi(requestId)));
+    try {
+      actions.setCropProgress(
+        setUi,
+        await runClientEffect(backend.client.cancelCropRoi(requestId)),
+      );
+    } catch (cause) {
+      actions.setError(setUi, backend.toErrorMessage(cause, "Crop cancel failed"));
+    }
   };
 
   const writeLattice = (next: { grid?: AlignGridState; drift?: AlignDrift | null }) => {
@@ -833,6 +848,7 @@ export function createAlignSessionController(
     const source = currentUi.source;
     if (!source || !currentUi.frame || detecting) return;
     const selection = effectiveSelection(currentUi);
+    const activeSourceKey = sourceKey(source);
     detecting = true;
     detectReport = null;
     detectLowConfidence = false;
@@ -847,8 +863,18 @@ export function createAlignSessionController(
           ...(shape ? { shape } : {}),
         }),
       );
+      if (disposed) return;
+      const latestUi = getUi();
+      const latestSelection = effectiveSelection(latestUi);
+      if (
+        !latestUi.source ||
+        sourceKey(latestUi.source) !== activeSourceKey ||
+        !sameFrameRequest(latestSelection, selection)
+      ) {
+        return;
+      }
       writeLattice({
-        grid: applyDetectedAlignGrid(currentUi.grid, currentUi.drift, selection.time, result.grid),
+        grid: applyDetectedAlignGrid(latestUi.grid, latestUi.drift, selection.time, result.grid),
       });
       setExcludedPatternsForCurrentPosition([]);
       const report = detectGridReport(result);
@@ -856,6 +882,7 @@ export function createAlignSessionController(
       detectLowConfidence = report.lowConfidence;
       actions.setStatus(setUi, report.text);
     } catch (cause) {
+      if (disposed) return;
       detectReport = null;
       detectLowConfidence = false;
       actions.setError(

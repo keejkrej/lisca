@@ -79,11 +79,12 @@ export async function mountStudioShellTest(
   renderBody: (h: Html.H<never>) => View.Content<never, any>,
   options?: {
     readonly url?: string | undefined;
+    readonly history?: ReturnType<typeof Router.memoryHistory> | undefined;
     readonly layer?: Layer.Layer<any, never, never> | undefined;
     readonly probe?: (() => Promise<unknown>) | undefined;
   },
 ): Promise<MountedTest<{}, never>> {
-  const url = options?.url ?? "/assay";
+  const url = options?.history ? options.history.current().url : (options?.url ?? "/assay");
   const initialRoute = studioRouteForPath(url.split("?")[0] ?? "/assay");
 
   const Host = Html.component({
@@ -113,7 +114,9 @@ export async function mountStudioShellTest(
       }),
   });
 
-  const routerLayer = Router.memory({ routes: StudioRoute, url });
+  const routerLayer = options?.history
+    ? Router.memory({ routes: StudioRoute, history: options.history })
+    : Router.memory({ routes: StudioRoute, url });
   const probeLayer = Layer.succeed(ShellServerProbe, options?.probe);
   const baseLayer = Layer.mergeAll(routerLayer, probeLayer);
   const fullLayer = options?.layer ? Layer.merge(baseLayer, options.layer) : baseLayer;

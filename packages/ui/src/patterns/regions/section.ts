@@ -74,7 +74,7 @@ export function Section<M, R = never>(h: Html.H<M>, options: SectionOptions<M, R
   const isRail = appearance === "rail";
 
   return SectionDisclosure(h, {
-    ...(options.key !== undefined ? { key: options.key } : {}),
+    key: options.key ?? options.title,
     props: {
       ...(options.defaultCollapsed !== undefined
         ? { defaultCollapsed: options.defaultCollapsed }

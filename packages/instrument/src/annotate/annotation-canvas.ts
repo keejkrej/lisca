@@ -374,9 +374,10 @@ const AttachAnnotationCanvas = Mount.makeStream(
         };
 
         const applyArgs = (next: typeof initialArgs) => {
+          const prevTool = latestArgs.tool;
           latestArgs = next;
           syncFrame((next.frame ?? null) as FrameResult | null);
-          if (next.disabled) {
+          if (next.disabled || next.tool !== prevTool) {
             cancelActiveStroke();
           }
           scheduleRender();
@@ -488,6 +489,13 @@ const AttachAnnotationCanvas = Mount.makeStream(
             handlers.handlePointerEnd(toPointerEvent(event));
           };
 
+          const onPointerCancel = (event: PointerEvent) => {
+            if (activePointerId === event.pointerId) {
+              activePointerId = null;
+            }
+            handlers.handlePointerCancel(toPointerEvent(event));
+          };
+
           const onContextMenu = (event: MouseEvent) => {
             event.preventDefault();
           };
@@ -542,8 +550,8 @@ const AttachAnnotationCanvas = Mount.makeStream(
           canvas.addEventListener("pointerdown", onPointerDown);
           canvas.addEventListener("pointermove", onPointerMove);
           canvas.addEventListener("pointerup", onPointerFinish);
-          canvas.addEventListener("pointercancel", onPointerFinish);
-          canvas.addEventListener("lostpointercapture", onPointerFinish);
+          canvas.addEventListener("pointercancel", onPointerCancel);
+          canvas.addEventListener("lostpointercapture", onPointerCancel);
           canvas.addEventListener("contextmenu", onContextMenu);
           canvas.addEventListener("wheel", onWheel, { passive: false });
           window.addEventListener("keydown", onKeyDown);
@@ -558,8 +566,8 @@ const AttachAnnotationCanvas = Mount.makeStream(
               canvas.removeEventListener("pointerdown", onPointerDown);
               canvas.removeEventListener("pointermove", onPointerMove);
               canvas.removeEventListener("pointerup", onPointerFinish);
-              canvas.removeEventListener("pointercancel", onPointerFinish);
-              canvas.removeEventListener("lostpointercapture", onPointerFinish);
+              canvas.removeEventListener("pointercancel", onPointerCancel);
+              canvas.removeEventListener("lostpointercapture", onPointerCancel);
               canvas.removeEventListener("contextmenu", onContextMenu);
               canvas.removeEventListener("wheel", onWheel);
               window.removeEventListener("keydown", onKeyDown);
@@ -658,10 +666,14 @@ const AnnotationCanvasComponent = Html.component({
       .children(
         !props.frame && props.emptyText
           ? h.div
-              .class("flex h-full items-center justify-center text-muted-foreground text-sm")
+              .key("empty")
+              .class(
+                "pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6 text-center text-muted-foreground text-sm",
+              )
               .children(props.emptyText)
           : undefined,
         h.canvas
+          .key("canvas")
           .class("block touch-none")
           .style({ cursor })
           .onMount(

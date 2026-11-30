@@ -32,7 +32,7 @@ export function keyboardShortcutsSubscription<M>(
       id: entry.id ?? `shortcut-${index}`,
       key: entry.key,
       ...(entry.modifiers !== undefined ? { modifiers: entry.modifiers } : {}),
-      ...(entry.allowInInput !== undefined ? { allowInInput: entry.allowInInput } : {}),
+      ...(entry.allowInInput !== undefined ? { allowInEditable: entry.allowInInput } : {}),
       onTrigger: () => {},
       message: entry.message,
     }),
@@ -41,6 +41,13 @@ export function keyboardShortcutsSubscription<M>(
   return HtmlSubscription.onDocument(
     "keydown",
     (event) => {
+      if (event.defaultPrevented || event.composing) return undefined;
+      if (
+        typeof document !== "undefined" &&
+        document.querySelector('[role="dialog"], dialog[open]') !== null
+      ) {
+        return undefined;
+      }
       const matched = resolveKeyboardShortcut(normalized, {
         key: event.key,
         editableTarget: event.editable,

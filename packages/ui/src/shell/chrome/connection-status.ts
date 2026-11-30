@@ -31,6 +31,7 @@ function serverHost(): string {
 
 const ConnectionStatusMessage = UiSchema.TaggedEnum({
   SetOpen: { open: Schema.Boolean },
+  ServerStateChanged: { state: ConnectionStateSchema },
   ClickedRetry: {},
   ResetRetrying: {},
 });
@@ -61,12 +62,19 @@ export const ConnectionStatus = Html.component({
   message: ConnectionStatusMessage,
   events: ConnectionStatusEvents,
   reads: {
-    server: { owner: ShellServerProvider, optional: true },
+    server: {
+      owner: ShellServerProvider,
+      optional: true,
+      onChange: (server) =>
+        ConnectionStatusMessage.ServerStateChanged({ state: server?.state ?? "idle" }),
+    },
   },
 }).make({
   init: () => ({ open: false, retrying: false }),
   update: {
     SetOpen: ($, { open }) => $.evolve({ open }),
+    ServerStateChanged: ($, { state }) =>
+      state !== "closed" ? $.evolve({ open: false }) : $.model,
     ClickedRetry: ($) =>
       $.send(ShellServerProvider, ShellServerReceives.Retry())
         .evolve({ retrying: true })

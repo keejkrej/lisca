@@ -172,7 +172,7 @@ const LabelCreationDialogComponent = Html.component({
       (props.workspacePath != null ? props.workspacePath : "Select a workspace first");
     const activeError = model.localError ?? props.error;
     const saveDisabled =
-      props.saving || (props.workspacePath != null ? !props.workspacePath : false);
+      props.saving || (props.workspacePath !== undefined ? !props.workspacePath : false);
 
     return Dialog(h, {
       props: {
@@ -186,7 +186,7 @@ const LabelCreationDialogComponent = Html.component({
         Settled: () => undefined,
       },
       view: (dialog) => {
-        const portal = dialog.portal(h.dialog);
+        const portal = dialog.portal(h.dialog.attr("role", "presentation"));
         if (!portal) {
           return View.text("");
         }

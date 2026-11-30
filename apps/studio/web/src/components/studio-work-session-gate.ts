@@ -30,7 +30,9 @@ import {
 } from "../state/studio-annotate-store";
 import { bindStudioCropRefresh, bindStudioCropSettled } from "../state/studio-crop-watch";
 import { setStudioAtom, studioRegistry } from "../state/studio-registry";
+import { StudioNavigationMessage, StudioNavigationProvider } from "../navigation/studio-router";
 import {
+  getActiveStudioSession,
   setActiveStudioSession,
   type StudioSessionContextValue,
 } from "../state/studio-session-context";
@@ -86,6 +88,7 @@ async function restoreStudioSession(
 
 const WorkSessionGateMsg = UiSchema.TaggedEnum({
   SetShellWorkspacePath: { path: Schema.NullOr(Schema.String) },
+  Navigate: { to: Schema.String, replace: Schema.optional(Schema.Boolean) },
   MockAttemptRequested: {},
   MockAttemptFinished: { ok: Schema.Boolean },
 });
@@ -96,7 +99,6 @@ const TryOpenMockAssayCmd = Command.make(
   ({ path }) =>
     Effect.tryPromise({
       try: async () => {
-        const { getActiveStudioSession } = await import("../state/studio-session-context");
         await getActiveStudioSession().openAssay(path);
         return true;
       },
@@ -125,6 +127,7 @@ const WorkSessionGateHost = Html.component({
   reads: {
     server: ShellServerProvider,
     workspace: ShellWorkspaceProvider,
+    nav: StudioNavigationProvider,
   },
 }).make({
   init: () => ({
@@ -135,6 +138,14 @@ const WorkSessionGateHost = Html.component({
   update: {
     SetShellWorkspacePath: ($, { path }) =>
       $.send(ShellWorkspaceProvider, ShellWorkspaceReceives.SetWorkspacePath({ path })),
+    Navigate: ($, { to, replace }) =>
+      $.send(
+        StudioNavigationProvider,
+        StudioNavigationMessage.Navigate({
+          to,
+          ...(replace !== undefined ? { replace } : {}),
+        }),
+      ),
     MockAttemptRequested: ($) => {
       const mockPath = studioMockAssayPath();
       if ($.model.mockDone || !mockPath) return $.model;
@@ -142,10 +153,16 @@ const WorkSessionGateHost = Html.component({
     },
     MockAttemptFinished: ($, { ok }) => {
       if (ok) {
-        if (studioMockStartsOnAssay() && typeof window !== "undefined") {
-          window.location.hash = "#/metadata";
-        }
-        return $.evolve({ mockDone: true });
+        const startsOnAssay =
+          $.reads.nav.pathname === "/assay" ||
+          $.reads.nav.pathname === "/onboarding" ||
+          studioMockStartsOnAssay();
+        return startsOnAssay
+          ? $.evolve({ mockDone: true }).send(
+              StudioNavigationProvider,
+              StudioNavigationMessage.Navigate({ to: "/metadata", replace: true }),
+            )
+          : $.evolve({ mockDone: true });
       }
       if ($.reads.server.state === "open") {
         const readyAttempts = $.model.readyAttempts + 1;
@@ -180,6 +197,10 @@ const WorkSessionGateHost = Html.component({
         };
 
         const releaseCropRefresh = bindStudioCropRefresh((workspacePath) => {
+          const currentAnnotate = studioRegistry.get(studioAnnotateUiAtom);
+          if (currentAnnotate.workspacePath === workspacePath) {
+            studioAnnotateUiActions.setAnalysisResultFiles(setAnnotateUi, []);
+          }
           invalidateRoi(workspacePath);
         });
         const releaseCropSettled = bindStudioCropSettled((progress, cropWorkspace) => {
@@ -208,8 +229,18 @@ const WorkSessionGateHost = Html.component({
                 }
                 invalidateRoi(workspacePath);
               },
-              onAnalysisProgress: (progress: AnalysisProgress) =>
-                studioAnnotateUiActions.setAnalysisProgress(setAnnotateUi, progress),
+              onAnalysisProgress: (progress: AnalysisProgress) => {
+                studioAnnotateUiActions.setAnalysisProgress(setAnnotateUi, progress);
+                if (progress.resultFiles && progress.resultFiles.length > 0) {
+                  studioAnnotateUiActions.setAnalysisResultFiles(
+                    setAnnotateUi,
+                    progress.resultFiles,
+                  );
+                }
+                if (progress.status === "completed" || progress.status === "error") {
+                  invalidateRoi(workspacePath);
+                }
+              },
             }),
           );
         };
@@ -224,7 +255,12 @@ const WorkSessionGateHost = Html.component({
             attachPendingRuns,
           );
 
-        const sessionValue: StudioSessionContextValue = { openAssay };
+        const sessionValue: StudioSessionContextValue = {
+          openAssay,
+          navigate: (to) => {
+            Queue.offerUnsafe(queue, WorkSessionGateMsg.Navigate({ to }));
+          },
+        };
         setActiveStudioSession(sessionValue);
 
         const mockAssayPath = studioMockAssayPath();

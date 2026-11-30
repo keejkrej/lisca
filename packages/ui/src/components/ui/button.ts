@@ -47,7 +47,7 @@ export type ButtonOptions<M, R = never> = VariantProps<typeof buttonVariants> & 
 
 /**
  * LiSCA-styled button backed by `@effect/ui-kit`'s `Button`.
- * Returns the `<button>` builder so callers can chain `.attr(...)`, `.class(...)`, and `.children(...)`.
+ * Pass extra classes via `options.class`; chaining `.class(...)` on the returned builder replaces button classes.
  */
 export function Button<M, R = never>(h: Html.H<M>, options: ButtonOptions<M, R> = {}) {
   let builder = KitButton(h, {
@@ -60,7 +60,9 @@ export function Button<M, R = never>(h: Html.H<M>, options: ButtonOptions<M, R> 
       type: options.type ?? "button",
     },
     ...(options.onPress !== undefined ? { onPress: options.onPress } : {}),
-  }).class(cn(buttonVariants({ variant: options.variant, size: options.size }), options.class));
+  })
+    .attr("data-slot", "button")
+    .class(cn(buttonVariants({ variant: options.variant, size: options.size }), options.class));
 
   if (options.ariaLabel !== undefined) {
     builder = builder.attr("aria-label", options.ariaLabel);

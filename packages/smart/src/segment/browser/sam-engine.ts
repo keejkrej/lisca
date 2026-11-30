@@ -115,6 +115,7 @@ export class BrowserSamEngine implements SmartSegmentEngine {
   private imageEmbeddings: ImageEmbeddings | null = null;
   private loadPromise: Promise<void> | null = null;
   private preparePromise: Promise<void> | null = null;
+  private prepareGeneration = 0;
 
   constructor(options: BrowserSamEngineOptions = {}) {
     this.modelId = options.modelId ?? MODEL_ID;
@@ -171,22 +172,28 @@ export class BrowserSamEngine implements SmartSegmentEngine {
     }
   }
 
+  private matchesFrame(frame: FrameResult): boolean {
+    return Boolean(
+      this.frame &&
+      this.frame.width === frame.width &&
+      this.frame.height === frame.height &&
+      this.frame.pixels === frame.pixels,
+    );
+  }
+
   async prepareFrame(
     frame: FrameResult,
     onProgress?: (progress: SmartSegmentDownloadProgress) => void,
   ): Promise<void> {
     await this.ensureLoaded(onProgress);
-    if (
-      this.frame &&
-      this.frame.width === frame.width &&
-      this.frame.height === frame.height &&
-      this.frame.pixels === frame.pixels
-    ) {
-      return;
+    if (this.matchesFrame(frame)) return;
+    if (this.preparePromise) {
+      await this.preparePromise;
+      if (this.matchesFrame(frame)) return;
     }
-    if (this.preparePromise) await this.preparePromise;
 
-    this.preparePromise = (async () => {
+    const generation = ++this.prepareGeneration;
+    const run = (async () => {
       const { RawImage } = await loadTransformers();
       if (!this.model || !this.processor) {
         throw new Error("Smart segment model failed to load");
@@ -199,15 +206,22 @@ export class BrowserSamEngine implements SmartSegmentEngine {
 
       const canvas = frameToCanvas(frame);
       const imageInput = RawImage.fromCanvas(canvas);
-      this.imageProcessed = await this.processor(imageInput);
-      this.imageEmbeddings = await this.model.get_image_embeddings(this.imageProcessed);
+      const imageProcessed = await this.processor(imageInput);
+      if (generation !== this.prepareGeneration) return;
+      const imageEmbeddings = await this.model.get_image_embeddings(imageProcessed);
+      if (generation !== this.prepareGeneration) return;
+      this.imageProcessed = imageProcessed;
+      this.imageEmbeddings = imageEmbeddings;
       this.frame = frame;
     })();
+    this.preparePromise = run;
 
     try {
-      await this.preparePromise;
+      await run;
     } finally {
-      this.preparePromise = null;
+      if (this.preparePromise === run) {
+        this.preparePromise = null;
+      }
     }
   }
 
@@ -252,6 +266,7 @@ export class BrowserSamEngine implements SmartSegmentEngine {
   }
 
   dispose(): void {
+    this.prepareGeneration += 1;
     this.frame = null;
     this.imageProcessed = null;
     this.imageEmbeddings = null;

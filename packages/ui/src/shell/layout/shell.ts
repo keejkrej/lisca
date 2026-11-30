@@ -273,7 +273,7 @@ export function AppShellMainScroll<M, R = never>(
     .class(cn("h-full min-h-0 min-w-0 w-full flex-1", options.class))
     .children(
       ScrollArea(h, {
-        ...(options.key !== undefined ? { key: options.key } : {}),
+        key: options.key ?? "main-scroll",
         class: "h-full min-h-0 min-w-0 w-full flex-1",
         contentClass: cn("mx-auto flex w-full min-w-0 shrink-0 flex-col", options.contentClass),
         viewportClass: "overflow-x-hidden overscroll-none",

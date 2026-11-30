@@ -168,7 +168,15 @@ export const LabelFreeReferencesPanel = Html.component({
   }),
   update: {
     ProbedUnconfigured: ($, { provider, modelId }) =>
-      $.evolve({ state: "unconfigured" as const, provider, modelId }),
+      $.evolve({
+        state: "unconfigured" as const,
+        provider,
+        modelId,
+        sets: [],
+        reference: null,
+        rows: [],
+        message: null,
+      }),
     ProbedReady: ($, { provider, modelId, sets }) => {
       const preferred =
         sets.find((set) => set.name === $.model.name) ?? sets[sets.length - 1] ?? null;
@@ -178,6 +186,8 @@ export const LabelFreeReferencesPanel = Html.component({
         modelId,
         sets,
         reference: preferred,
+        rows: [],
+        message: null,
       });
     },
     ProbeFailed: ($, { message }) => $.evolve({ state: "error" as const, message }),

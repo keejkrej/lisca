@@ -5,6 +5,7 @@ import {
   type AnnotateState as CoreAnnotateState,
   type AnnotateWorkspaceSync,
 } from "@lisca/client/annotate-session/controller";
+import { Cause } from "effect";
 import type { Atom, AtomRegistry } from "effect/reactivity";
 
 import { annotatorClient, toErrorMessage } from "../api/annotator-port";
@@ -66,7 +67,7 @@ function runAtomFn<Arg, Value>(
       if (result._tag === "Success") {
         resolve(result.value);
       } else {
-        reject(result.cause);
+        reject(Cause.squash(result.cause));
       }
     });
     registry.set(atom, arg);

@@ -100,7 +100,12 @@ const StudioTaskCenterBase = Html.component({
       }
       return $.evolve({ open });
     },
-    ToggleOpen: ($) => $.evolve({ open: (current) => !current }),
+    ToggleOpen: ($) => {
+      if ($.model.open && studioTaskCenterOpenScope() === $.props.scope) {
+        clearStudioTaskCenterOpen();
+      }
+      return $.evolve({ open: (current) => !current });
+    },
     OpenScopeChanged: ($, { scope }) =>
       scope === $.props.scope ? $.evolve({ open: true }) : $.model,
     ModifierHeldChanged: ($, { held }) => $.evolve({ modifierHeld: held }),

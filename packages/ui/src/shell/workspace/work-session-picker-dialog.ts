@@ -46,6 +46,7 @@ export function WorkSessionPickerDialog<M>(
           .children(workSessionPickerDescription(options.appId)),
       ),
       ScrollArea(h, {
+        key: options.key ? `${options.key}-scroll` : "work-session-picker-scroll",
         viewportClass: "max-h-72",
         children: h.ul.class("space-y-2").children(
           ...state.items.map((item) =>

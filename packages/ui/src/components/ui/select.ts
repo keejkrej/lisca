@@ -119,7 +119,7 @@ export function Select<M, R = never>(h: Html.H<M>, options: SelectOptions<M, R>)
         select.mounted
           ? select
               .positioner(h.div)
-              .class("z-50")
+              .class("z-50 border-0 bg-transparent p-0 overflow-visible")
               .children(
                 select
                   .popup(h.div)

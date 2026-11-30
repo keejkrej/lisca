@@ -62,7 +62,6 @@ const FollowAgentCommand = Command.make(
       if (!operation && openedWorkspaces.has(session.workspacePath)) return Component.noop;
       const operationKey = `${session.workspacePath}:${operation?.requestId ?? "session"}`;
       if (operationKey === lastOperationKey) return Component.noop;
-      lastOperationKey = operationKey;
 
       const route = yield* Effect.tryPromise({
         try: async () => {
@@ -82,7 +81,11 @@ const FollowAgentCommand = Command.make(
         ),
       );
 
-      if (!route || workspaceRoutes.get(session.workspacePath) === route) {
+      if (!route) {
+        return Component.noop;
+      }
+      lastOperationKey = operationKey;
+      if (workspaceRoutes.get(session.workspacePath) === route) {
         return Component.noop;
       }
       workspaceRoutes.set(session.workspacePath, route);

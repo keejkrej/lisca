@@ -357,6 +357,7 @@ export const AnalysisPage = Html.component({
         const unsubscribe = runtime.subscribe(() => {
           Queue.offerUnsafe(queue, AnalysisPageMessage.Updated());
         });
+        Queue.offerUnsafe(queue, AnalysisPageMessage.Updated());
         return Effect.addFinalizer(() =>
           Effect.sync(() => {
             unsubscribe();

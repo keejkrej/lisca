@@ -147,6 +147,7 @@ export const DesktopUpdateSettings = Html.component({
     open: Schema.Boolean,
   }),
   message: DesktopSettingsMessage,
+  restore: false,
 }).make({
   init: () => ({ open: false }),
   update: {
@@ -168,7 +169,7 @@ export const DesktopUpdateSettings = Html.component({
         ? ModalScrim(h, {
             ariaLabelledby: "desktop-update-settings-title",
             surfaceClass: "gap-4 p-5",
-            dismissible: false,
+            onDismiss: () => DesktopSettingsMessage.Closed(),
             children: [
               h.h2
                 .attr("id", "desktop-update-settings-title")

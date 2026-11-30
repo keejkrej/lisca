@@ -13,7 +13,7 @@ export type DockStripOptions<M, R = never> = {
 
 export function DockStrip<M, R = never>(h: Html.H<M>, options: DockStripOptions<M, R>) {
   return ScrollArea(h, {
-    ...(options.key !== undefined ? { key: options.key } : {}),
+    key: options.key ?? "dock-strip-scroll",
     class: cn("h-full min-h-0 w-full", options.class),
     contentClass: "h-full w-max min-w-full",
     orientation: "horizontal",

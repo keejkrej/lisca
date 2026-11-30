@@ -7,6 +7,8 @@ export type StudioSessionContextValue = {
    * reattach any crop or analysis run still going there.
    */
   readonly openAssay: (assayJsonPath: string) => Promise<StudioAssayJson>;
+  /** Root-level navigation callback owned by `StudioWorkSessionGate` (survives page unmounts). */
+  readonly navigate?: ((to: string) => void) | undefined;
 };
 
 export const StudioSessionPort = Context.Reference<StudioSessionContextValue | null>(
@@ -25,4 +27,10 @@ export function getActiveStudioSession(): StudioSessionContextValue {
     throw new Error("Studio session is not active (StudioWorkSessionGate not mounted)");
   }
   return activeStudioSession;
+}
+
+export function navigateStudioRoot(to: string): boolean {
+  if (!activeStudioSession?.navigate) return false;
+  activeStudioSession.navigate(to);
+  return true;
 }

@@ -113,11 +113,20 @@ function readFavoritePaths(): string[] {
 }
 
 function formatHostError(cause: unknown): string {
-  return cause instanceof Error && cause.message.includes("Could not parse JSON")
-    ? "Could not reach the API server. Ensure the Rust backend is running."
-    : cause instanceof Error
-      ? cause.message
-      : String(cause);
+  const message = cause instanceof Error ? cause.message : String(cause);
+  if (
+    message.includes("Could not parse JSON") ||
+    message.includes("a valid JSON string") ||
+    message.includes("Decode error") ||
+    message.includes("Transport error") ||
+    message.includes("Failed to fetch") ||
+    message.includes("NetworkError") ||
+    message.includes("fetch failed") ||
+    message.includes("server unreachable")
+  ) {
+    return "Could not reach the API server. Ensure the Rust backend is running.";
+  }
+  return message;
 }
 
 export type HostFilePickerControllerOptions = {

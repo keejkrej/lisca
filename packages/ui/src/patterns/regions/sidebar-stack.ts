@@ -14,7 +14,8 @@ export type SidebarStackOptions<M, R = never> = {
 
 export function SidebarStack<M, R = never>(h: Html.H<M>, options: SidebarStackOptions<M, R>) {
   const scroll = ScrollArea(h, {
-    ...(options.key !== undefined ? { key: options.key } : {}),
+    key:
+      options.key ?? (options.ariaLabel ? `sidebar-stack:${options.ariaLabel}` : "sidebar-stack"),
     class: "h-full w-full min-h-0",
     contentClass: cn(
       "flex flex-col items-stretch",

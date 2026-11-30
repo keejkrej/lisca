@@ -1,4 +1,4 @@
-import { View } from "@effect/ui";
+import { Router, View } from "@effect/ui";
 import { createInitialAlignUiState, createStudioPersist } from "@lisca/client/atoms/align-ui";
 import { STUDIO_ALIGN_SESSION_KEY } from "@lisca/client/atoms/align-ui-studio";
 import { Effect } from "effect";
@@ -63,10 +63,13 @@ afterEach(async () => {
 });
 
 async function mountGate(probe: () => Promise<unknown> = () => Promise.resolve("ok")) {
+  const history = Router.memoryHistory("/assay");
   await mountStudioShellTest((h) => StudioWorkSessionGate(h, { children: View.text("") }), {
     probe,
+    history,
   });
   return {
+    history,
     wizardName: () => studioRegistry.get(studioWizardAtom).name,
   };
 }
@@ -87,12 +90,14 @@ describe("Studio browser mock", () => {
     });
     mocks.assayPath = "/data/fixture-workspace/assay.json";
     mocks.readTextFile.mockImplementation(() => Effect.succeed(JSON.stringify(assayJson)));
-    const { wizardName } = await mountGate();
+    const { history, wizardName } = await mountGate();
 
     await waitForCondition(() => mocks.readTextFile.mock.calls.length === 1);
     expect(mocks.readTextFile).toHaveBeenCalledWith("/data/fixture-workspace/assay.json");
-    await waitForCondition(() => wizardName() === "Fixture");
-    expect(window.location.hash).toBe("#/metadata");
+    await waitForCondition(
+      () => wizardName() === "Fixture" && history.current().url === "/metadata",
+    );
+    expect(history.current().url).toBe("/metadata");
     expect(mocks.resumeStudioPendingRuns.mock.calls.map((call) => call[0]?.workspacePath)).toEqual([
       "/data/fixture-workspace",
     ]);
@@ -106,10 +111,13 @@ describe("Studio browser mock", () => {
       if (reads === 1) return Effect.fail(new Error("server down"));
       return Effect.succeed(JSON.stringify(assayJson));
     });
-    const { wizardName } = await mountGate(() => Promise.reject(new Error("down")));
+    const { history, wizardName } = await mountGate(() => Promise.reject(new Error("down")));
 
-    await waitForCondition(() => wizardName() === "Fixture", 4_000);
-    expect(window.location.hash).toBe("#/metadata");
+    await waitForCondition(
+      () => wizardName() === "Fixture" && history.current().url === "/metadata",
+      4_000,
+    );
+    expect(history.current().url).toBe("/metadata");
     expect(reads).toBeGreaterThanOrEqual(2);
   });
 });

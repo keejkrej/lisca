@@ -73,6 +73,11 @@ export const HelpUsPage = Html.component({
     statusSeq: Schema.Number,
   }),
   message: HelpUsMsg,
+  restore: (model) => ({
+    ...model,
+    copied: false,
+    statusMessage: null,
+  }),
   reads: {
     nav: StudioNavigationProvider,
   },

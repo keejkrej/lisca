@@ -139,18 +139,16 @@ export function AlignSelectionRail<M>(h: Html.H<M>, options: AlignSelectionRailO
           ],
   });
 
-  if (!showVariationExcludeDialog || options.variationExcludePreview === null) {
-    return section;
-  }
-
   return h.div.class("contents").children(
     section,
-    VariationExcludeDialog(h, {
-      key: options.key ? `${options.key}-variation-dialog` : "variation-dialog",
-      state: options.variationExcludePreview,
-      onApply: options.onApplyVariationExclude,
-      onCancel: options.onCancelVariationExclude,
-      onThresholdChange: options.onVariationExcludeThresholdChange,
-    }),
+    showVariationExcludeDialog && options.variationExcludePreview !== null
+      ? VariationExcludeDialog(h, {
+          key: options.key ? `${options.key}-variation-dialog` : "variation-dialog",
+          state: options.variationExcludePreview,
+          onApply: options.onApplyVariationExclude,
+          onCancel: options.onCancelVariationExclude,
+          onThresholdChange: options.onVariationExcludeThresholdChange,
+        })
+      : undefined,
   );
 }

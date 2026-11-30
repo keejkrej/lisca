@@ -19,10 +19,10 @@ export type InputOptions<M> = {
 
 export function Input<M>(h: Html.H<M>, options: InputOptions<M> = {}) {
   let builder =
-    options.value !== undefined || options.onInput !== undefined
+    options.value !== undefined
       ? KitInput(h, {
           props: {
-            value: options.value ?? "",
+            value: options.value,
             ...(options.disabled !== undefined ? { disabled: options.disabled } : {}),
           },
           ...(options.onInput !== undefined
@@ -30,6 +30,14 @@ export function Input<M>(h: Html.H<M>, options: InputOptions<M> = {}) {
             : {}),
         })
       : h.input;
+
+  if (options.value === undefined) {
+    if (options.disabled !== undefined) builder = builder.disabled(options.disabled);
+    if (options.onInput !== undefined && !options.disabled) {
+      const onInput = options.onInput;
+      builder = builder.on("input", (event) => onInput(event.value));
+    }
+  }
 
   builder = builder
     .attr("data-slot", "input")
@@ -47,8 +55,5 @@ export function Input<M>(h: Html.H<M>, options: InputOptions<M> = {}) {
   if (options.name !== undefined) builder = builder.attr("name", options.name);
   if (options.readOnly) builder = builder.attr("readonly", "");
   if (options.required) builder = builder.attr("required", "");
-  if (options.value === undefined && options.onInput === undefined) {
-    if (options.disabled !== undefined) builder = builder.disabled(options.disabled);
-  }
   return builder;
 }

@@ -224,22 +224,27 @@ const AgentSettingsPanel = Html.component({
 });
 
 const SettingsSectionSchema = Schema.Literals(["updates", "inference", "agents"]);
-type SettingsSection = typeof SettingsSectionSchema.Type;
 
-const SettingsDialogStateMessage = UiSchema.TaggedEnum({
+const SettingsDialogMessage = UiSchema.TaggedEnum({
   Opened: {},
   Closed: {},
   SelectedSection: { section: SettingsSectionSchema },
 });
 
-const SettingsDialogState = Html.component({
-  name: "LiscaSettingsDialogState",
-  props: Schema.Struct({}),
+const ShellSettingsDialogComponent = Html.component({
+  name: "LiscaSettingsDialog",
+  props: Schema.Struct({
+    productName: Schema.String,
+    hasInference: Schema.Boolean,
+    triggerVariant: Schema.Literals(["ghost", "outline"]),
+  }),
+  slots: ["inference"],
   model: Schema.Struct({
     open: Schema.Boolean,
     section: SettingsSectionSchema,
   }),
-  message: SettingsDialogStateMessage,
+  message: SettingsDialogMessage,
+  restore: false,
 }).make({
   init: () => ({ open: false, section: "updates" as const }),
   update: {
@@ -247,16 +252,125 @@ const SettingsDialogState = Html.component({
     Closed: ($) => $.evolve({ open: false }),
     SelectedSection: ($, { section }) => $.evolve({ section }),
   },
-  parts: (p, model) => ({
-    open: model.open,
-    section: model.section,
-    openButton: p.part("button", (b) => b.on("click", SettingsDialogStateMessage.Opened())),
-    closeButton: p.part("button", (b) => b.on("click", SettingsDialogStateMessage.Closed())),
-    dismiss: () => SettingsDialogStateMessage.Closed(),
-    tabButton: p.part("button", (b, section: SettingsSection) =>
-      b.on("click", SettingsDialogStateMessage.SelectedSection({ section })),
-    ),
-  }),
+  view: (h, model) => {
+    const hasInference = h.props.hasInference;
+    const subtitle = hasInference
+      ? "Startup updates, label-free inference, and local agent access."
+      : "Startup updates and local agent access.";
+
+    return h.span.class("inline-flex").children(
+      Button(h, {
+        ariaLabel: "Settings",
+        class: "size-7",
+        size: "icon",
+        type: "button",
+        variant: h.props.triggerVariant,
+        onPress: SettingsDialogMessage.Opened(),
+      }).children(Icon(h, "gear", { class: "size-4" })),
+      model.open
+        ? ModalScrim(h, {
+            maxWidth: "lg",
+            surfaceClass: "gap-0 overflow-hidden p-0",
+            ariaLabelledby: "shell-settings-title",
+            onDismiss: () => SettingsDialogMessage.Closed(),
+            children: [
+              h.div
+                .class("flex items-start justify-between gap-4 border-b border-border px-5 py-4")
+                .children(
+                  h.div
+                    .class("space-y-1")
+                    .children(
+                      h.h2
+                        .attr("id", "shell-settings-title")
+                        .class("font-semibold text-foreground text-lg")
+                        .children("Settings"),
+                      h.p.class("text-muted-foreground text-sm").children(subtitle),
+                    ),
+                  Button(h, {
+                    ariaLabel: "Close Settings",
+                    size: "icon-sm",
+                    type: "button",
+                    variant: "ghost",
+                    onPress: SettingsDialogMessage.Closed(),
+                  }).children(Icon(h, "x")),
+                ),
+              SidebarProvider(h, { class: "min-h-72" })
+                .style({ "--sidebar-width": "10rem" })
+                .children(
+                  Sidebar(h, { class: "h-auto border-r border-sidebar-border" }).children(
+                    SidebarContent(h).children(
+                      SidebarGroup(h).children(
+                        SidebarGroupContent(h).children(
+                          SidebarMenu(h)
+                            .attr("aria-label", "Settings")
+                            .children(
+                              SidebarMenuItem(h).children(
+                                SidebarMenuButton(h, {
+                                  isActive: model.section === "updates",
+                                })
+                                  .attr(
+                                    "aria-current",
+                                    model.section === "updates" ? "page" : undefined,
+                                  )
+                                  .on(
+                                    "click",
+                                    SettingsDialogMessage.SelectedSection({ section: "updates" }),
+                                  )
+                                  .children("Updates"),
+                              ),
+                              hasInference
+                                ? SidebarMenuItem(h).children(
+                                    SidebarMenuButton(h, {
+                                      isActive: model.section === "inference",
+                                    })
+                                      .attr(
+                                        "aria-current",
+                                        model.section === "inference" ? "page" : undefined,
+                                      )
+                                      .on(
+                                        "click",
+                                        SettingsDialogMessage.SelectedSection({
+                                          section: "inference",
+                                        }),
+                                      )
+                                      .children("Inference"),
+                                  )
+                                : undefined,
+                              SidebarMenuItem(h).children(
+                                SidebarMenuButton(h, {
+                                  isActive: model.section === "agents",
+                                })
+                                  .attr(
+                                    "aria-current",
+                                    model.section === "agents" ? "page" : undefined,
+                                  )
+                                  .on(
+                                    "click",
+                                    SettingsDialogMessage.SelectedSection({ section: "agents" }),
+                                  )
+                                  .children("Agents"),
+                              ),
+                            ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  SidebarInset(h, { class: "min-w-0 p-5" }).children(
+                    model.section === "updates"
+                      ? StartupUpdateCheck(h, { key: "updates", props: {} })
+                      : model.section === "inference" && hasInference
+                        ? h.slots.inference
+                        : AgentSettingsPanel(h, {
+                            key: "agents",
+                            props: { productName: h.props.productName },
+                          }),
+                  ),
+                ),
+            ],
+          })
+        : undefined,
+    );
+  },
 });
 
 export type ShellSettingsDialogOptions<M, R = never> = {
@@ -279,121 +393,15 @@ export function ShellSettingsDialog<M, R = never>(
   const bridge = desktopMcpBridge();
   const resolvedProduct = options.productName ?? PRODUCT_LABEL[bridge?.product ?? ""] ?? "LiSCA";
   const hasInference = options.inferenceSlot !== undefined;
-  const subtitle = hasInference
-    ? "Startup updates, label-free inference, and local agent access."
-    : "Startup updates and local agent access.";
 
-  return SettingsDialogState(h, {
+  return ShellSettingsDialogComponent(h, {
     ...(options.key !== undefined ? { key: options.key } : {}),
-    props: {},
-    view: (settings) =>
-      h.span.class("inline-flex").children(
-        Button(h, {
-          element: settings.openButton(h.button),
-          ariaLabel: "Settings",
-          class: "size-7",
-          size: "icon",
-          type: "button",
-          variant: options.triggerVariant ?? "ghost",
-        }).children(Icon(h, "gear", { class: "size-4" })),
-        settings.open
-          ? ModalScrim(h, {
-              maxWidth: "lg",
-              surfaceClass: "gap-0 overflow-hidden p-0",
-              ariaLabelledby: "shell-settings-title",
-              dismissible: false,
-              children: [
-                h.div
-                  .class("flex items-start justify-between gap-4 border-b border-border px-5 py-4")
-                  .children(
-                    h.div
-                      .class("space-y-1")
-                      .children(
-                        h.h2
-                          .attr("id", "shell-settings-title")
-                          .class("font-semibold text-foreground text-lg")
-                          .children("Settings"),
-                        h.p.class("text-muted-foreground text-sm").children(subtitle),
-                      ),
-                    Button(h, {
-                      element: settings.closeButton(h.button),
-                      ariaLabel: "Close Settings",
-                      size: "icon-sm",
-                      type: "button",
-                      variant: "ghost",
-                    }).children(Icon(h, "x")),
-                  ),
-                SidebarProvider(h, { class: "min-h-72" })
-                  .style({ "--sidebar-width": "10rem" })
-                  .children(
-                    Sidebar(h, { class: "h-auto border-r border-sidebar-border" }).children(
-                      SidebarContent(h).children(
-                        SidebarGroup(h).children(
-                          SidebarGroupContent(h).children(
-                            SidebarMenu(h)
-                              .attr("aria-label", "Settings")
-                              .children(
-                                SidebarMenuItem(h).children(
-                                  settings
-                                    .tabButton(
-                                      SidebarMenuButton(h, {
-                                        isActive: settings.section === "updates",
-                                      }).attr(
-                                        "aria-current",
-                                        settings.section === "updates" ? "page" : undefined,
-                                      ),
-                                      "updates",
-                                    )
-                                    .children("Updates"),
-                                ),
-                                hasInference
-                                  ? SidebarMenuItem(h).children(
-                                      settings
-                                        .tabButton(
-                                          SidebarMenuButton(h, {
-                                            isActive: settings.section === "inference",
-                                          }).attr(
-                                            "aria-current",
-                                            settings.section === "inference" ? "page" : undefined,
-                                          ),
-                                          "inference",
-                                        )
-                                        .children("Inference"),
-                                    )
-                                  : undefined,
-                                SidebarMenuItem(h).children(
-                                  settings
-                                    .tabButton(
-                                      SidebarMenuButton(h, {
-                                        isActive: settings.section === "agents",
-                                      }).attr(
-                                        "aria-current",
-                                        settings.section === "agents" ? "page" : undefined,
-                                      ),
-                                      "agents",
-                                    )
-                                    .children("Agents"),
-                                ),
-                              ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    SidebarInset(h, { class: "min-w-0 p-5" }).children(
-                      settings.section === "updates"
-                        ? StartupUpdateCheck(h, { key: "updates", props: {} })
-                        : settings.section === "inference" && hasInference
-                          ? options.inferenceSlot
-                          : AgentSettingsPanel(h, {
-                              key: "agents",
-                              props: { productName: resolvedProduct },
-                            }),
-                    ),
-                  ),
-              ],
-            })
-          : undefined,
-      ),
+    props: {
+      productName: resolvedProduct,
+      hasInference,
+      triggerVariant: options.triggerVariant ?? "ghost",
+    },
+    ...(options.inferenceSlot !== undefined ? { slots: { inference: options.inferenceSlot } } : {}),
   });
 }
 

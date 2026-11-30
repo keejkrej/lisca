@@ -59,6 +59,12 @@ const StudioMetadataActionsComponent = Html.component({
     workspacePath: Schema.String,
   }),
   message: MetadataActionsMsg,
+  restore: (model) => ({
+    ...model,
+    saving: false,
+    saveNotice: null,
+    overwriteOpen: false,
+  }),
 }).make({
   init: () => ({
     saving: false,

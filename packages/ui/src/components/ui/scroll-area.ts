@@ -50,8 +50,10 @@ export function ScrollArea<M, R = never>(h: Html.H<M>, options: ScrollAreaOption
               .attr("data-slot", "scroll-area-scrollbar")
               .class(
                 cn(
-                  "absolute z-scroll-area-scrollbar flex touch-none select-none p-px opacity-0 transition-opacity duration-150 data-hovering:opacity-100 data-scrolling:opacity-100",
-                  isVertical ? "top-0 right-0 bottom-0" : "right-0 bottom-0 left-0 w-full",
+                  "absolute z-scroll-area-scrollbar flex touch-none select-none p-px opacity-0 transition-opacity duration-150",
+                  isVertical
+                    ? "top-0 right-0 bottom-0 pointer-events-none data-[has-overflow-y]:pointer-events-auto data-[has-overflow-y]:data-hovering:opacity-100 data-[has-overflow-y]:data-scrolling:opacity-100"
+                    : "right-0 bottom-0 left-0 w-full pointer-events-none data-[has-overflow-x]:pointer-events-auto data-[has-overflow-x]:data-hovering:opacity-100 data-[has-overflow-x]:data-scrolling:opacity-100",
                   options.scrollbarClass,
                 ),
               ),

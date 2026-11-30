@@ -139,6 +139,8 @@ export function createSmartSegmentController(
     segmentGeneration += 1;
     busy = false;
     resetSession();
+    lastFrame = context.frame;
+    lastFrameKey = context.frameKey ?? null;
   };
 
   const sync = (next: SmartSegmentContext) => {
@@ -278,8 +280,10 @@ export function createSmartSegmentController(
       return;
     }
 
+    const generation = segmentGeneration + 1;
+    segmentGeneration = generation;
     const cached = await model.isCached();
-    if (disposed || context.frame !== frame) return;
+    if (disposed || context.frame !== frame || segmentGeneration !== generation) return;
     if (cached) {
       setPromptsForLabel(labelValue, nextPrompts);
       downloadState = {
@@ -323,6 +327,7 @@ export function createSmartSegmentController(
   };
 
   const cancelDownload = () => {
+    segmentGeneration += 1;
     pendingPrompts = null;
     if (options.model) {
       downloadState = emptyDownloadState();

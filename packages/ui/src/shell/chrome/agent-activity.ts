@@ -47,10 +47,21 @@ function desktopControlBridge(): DesktopControlBridge | null {
 const INERT_STAGE_SELECTOR =
   "#main-content, aside[aria-label='Left panel'], aside[aria-label='Right panel']";
 
-function setStageInert(inert: boolean): void {
-  if (typeof document === "undefined") return;
+function markStageInertForAgent(): HTMLElement[] {
+  if (typeof document === "undefined") return [];
+  const modified: HTMLElement[] = [];
   for (const element of document.querySelectorAll<HTMLElement>(INERT_STAGE_SELECTOR)) {
-    element.inert = inert;
+    if (!element.inert) {
+      element.inert = true;
+      modified.push(element);
+    }
+  }
+  return modified;
+}
+
+function restoreStageInert(elements: readonly HTMLElement[]): void {
+  for (const element of elements) {
+    element.inert = false;
   }
 }
 
@@ -162,19 +173,19 @@ export const ShellAgentActivity = Html.component({
           "agent-activity-poll",
           Stream.tick("1 second").pipe(Stream.as(ShellAgentActivityMessage.PollRequested())),
         ),
-      Subscription.make("agent-stage-inert", agentHasControl, (inert) =>
-        Stream.unwrap(
-          Effect.acquireRelease(
-            Effect.sync(() => {
-              setStageInert(inert);
-            }),
-            () =>
-              Effect.sync(() => {
-                setStageInert(false);
-              }),
-          ).pipe(Effect.as(Stream.never)),
+      agentHasControl &&
+        Subscription.make(
+          "agent-stage-inert",
+          Stream.unwrap(
+            Effect.acquireRelease(
+              Effect.sync(() => markStageInertForAgent()),
+              (modified) =>
+                Effect.sync(() => {
+                  restoreStageInert(modified);
+                }),
+            ).pipe(Effect.as(Stream.never)),
+          ),
         ),
-      ),
     ];
   },
   view: (h, model) => {

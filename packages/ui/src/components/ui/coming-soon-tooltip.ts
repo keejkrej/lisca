@@ -46,7 +46,7 @@ export function ComingSoonTooltip<M, R = never>(
         options.trigger((el) => tooltip.trigger(el) as typeof el),
         tooltip
           .positioner(h.div)
-          .class("z-50")
+          .class("z-50 border-0 bg-transparent p-0 overflow-visible")
           .children(
             tooltip
               .popup(h.div)

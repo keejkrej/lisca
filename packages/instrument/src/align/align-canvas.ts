@@ -608,12 +608,14 @@ export function AlignCanvas<M>(h: Html.H<M>, options: AlignCanvasOptions) {
     .children(
       !options.frame && options.emptyText
         ? h.div
+            .key("empty")
             .class(
               "pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6 text-center text-sm text-muted-foreground",
             )
             .children(options.emptyText)
         : undefined,
       h.div
+        .key("stage")
         .attr("data-align-canvas-stage", "")
         .class("absolute inset-0")
         .style({
@@ -622,9 +624,11 @@ export function AlignCanvas<M>(h: Html.H<M>, options: AlignCanvasOptions) {
         })
         .children(
           h.canvas
+            .key("frame")
             .attr("data-layer", "frame")
             .class("absolute inset-0 block h-full w-full select-none"),
           h.canvas
+            .key("overlay")
             .attr("data-layer", "overlay")
             .class("pointer-events-none absolute inset-0 block h-full w-full select-none"),
         ),

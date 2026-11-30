@@ -3,6 +3,7 @@ import { Html } from "@effect/ui/html";
 import { isBasicInfoDirty, studioWizardAtom } from "@lisca/client/atoms/studio-ui";
 import { Schema } from "effect";
 
+import { confirmStudioAnnotateLeave } from "../state/studio-annotate-guard";
 import { studioRegistry } from "../state/studio-registry";
 
 export const StudioRoute = Route.union(
@@ -144,6 +145,9 @@ export const StudioNavigationProvider = Html.component({
         return $.evolve({ pendingLeaveTo: nextPath }).run(
           Router.push(StudioRoute, $.model.route).pipe(Command.asNoop),
         );
+      }
+      if (currentPath === "/annotate" && !confirmStudioAnnotateLeave()) {
+        return $.run(Router.push(StudioRoute, $.model.route).pipe(Command.asNoop));
       }
       if (route._tag === "NotFound") {
         return $.evolve({ route: resolvedRoute, pendingLeaveTo: null }).run(

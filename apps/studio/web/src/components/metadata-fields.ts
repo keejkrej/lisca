@@ -156,6 +156,12 @@ const MetadataFieldsComponent = Html.component({
     revision: Schema.Number,
   }),
   message: MetadataFieldsMsg,
+  restore: (model) => ({
+    ...model,
+    pathPicker: null,
+    folderSourcePath: null,
+    unitSelectOpen: false,
+  }),
 }).make({
   init: () => ({
     pathPicker: null,
@@ -219,7 +225,7 @@ const MetadataFieldsComponent = Html.component({
         return $.evolve({ boxSizeDraft: "", revision: (n) => n + 1 });
       }
       const parsed = Number(value);
-      if (!Number.isNaN(parsed) && parsed >= 3 && parsed % 2 !== 0) {
+      if (Number.isInteger(parsed) && parsed >= 3 && parsed % 2 !== 0) {
         studioStoreActions.setAnalysis({ boxSize: parsed });
         return $.evolve({ boxSizeDraft: null, revision: (n) => n + 1 });
       }

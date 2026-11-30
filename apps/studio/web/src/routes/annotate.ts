@@ -34,7 +34,7 @@ const AnnotatePageMessage = UiSchema.TaggedEnum({
   Updated: {},
   Navigate: { to: Schema.String },
   ChangeSelection: { patch: Schema.Any },
-  SetContrast: { contrast: Schema.Any },
+  SetContrast: { contrast: Schema.Any, lock: Schema.Boolean },
   SetContrastLocked: { locked: Schema.Boolean },
   SetMode: { mode: Schema.Any },
   SetTool: { tool: Schema.Any },
@@ -82,10 +82,10 @@ export const AnnotatePage = Html.component({
       state.changeSelection(() => state.setSelection(patch as Partial<RoiFrameSelection>));
       return $.evolve({ version: (v) => v + 1 });
     },
-    SetContrast: ($, { contrast }) => {
-      getOrCreateStudioAnnotatePageController($.model.instanceId)
-        .getState()
-        .setContrast(contrast as ContrastWindow | null);
+    SetContrast: ($, { contrast, lock }) => {
+      const state = getOrCreateStudioAnnotatePageController($.model.instanceId).getState();
+      if (lock) state.setContrastLocked(true);
+      state.setContrast(contrast as ContrastWindow | null);
       return $.evolve({ version: (v) => v + 1 });
     },
     SetContrastLocked: ($, { locked }) => {
@@ -210,6 +210,7 @@ export const AnnotatePage = Html.component({
           const unsubscribe = active.subscribe(() => {
             Queue.offerUnsafe(queue, AnnotatePageMessage.Updated());
           });
+          Queue.offerUnsafe(queue, AnnotatePageMessage.Updated());
           return Effect.addFinalizer(() =>
             Effect.sync(() => {
               unsubscribe();
@@ -287,7 +288,8 @@ export const AnnotatePage = Html.component({
           state,
           expertMode,
           onSelectionChange: (patch) => AnnotatePageMessage.ChangeSelection({ patch }),
-          onContrastChange: (contrast) => AnnotatePageMessage.SetContrast({ contrast }),
+          onContrastChange: (contrast, meta) =>
+            AnnotatePageMessage.SetContrast({ contrast, lock: Boolean(meta?.lock) }),
           onContrastLockedChange: (locked) => AnnotatePageMessage.SetContrastLocked({ locked }),
           onModeChange: (mode) => AnnotatePageMessage.SetMode({ mode }),
           onToolChange: (tool) => AnnotatePageMessage.SetTool({ tool }),

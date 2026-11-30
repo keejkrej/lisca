@@ -77,6 +77,12 @@ export const AssayPage = Html.component({
     pendingReplace: PendingReplaceSchema,
   }),
   message: AssayPageMsg,
+  restore: (model) => ({
+    ...model,
+    openingAssay: false,
+    assayPickerOpen: false,
+    pendingReplace: null,
+  }),
   reads: {
     nav: StudioNavigationProvider,
   },

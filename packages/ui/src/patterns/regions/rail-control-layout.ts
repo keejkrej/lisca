@@ -39,7 +39,8 @@ export function RailSidebar<M, R = never>(h: Html.H<M>, options: RailSidebarOpti
 
   return root.children(
     ScrollArea(h, {
-      ...(options.key !== undefined ? { key: options.key } : {}),
+      key:
+        options.key ?? (options.ariaLabel ? `rail-sidebar:${options.ariaLabel}` : "rail-sidebar"),
       class: "h-full w-full min-h-0",
       contentClass: "flex flex-col items-start py-2.5",
       viewportClass: "overscroll-none",

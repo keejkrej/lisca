@@ -30,6 +30,7 @@ import {
   scheduleStudioAnalysis,
   studioAnalysisRunActive,
 } from "./studio-analysis-run";
+import { navigateStudioRoot } from "./studio-session-context";
 import { setStudioAnnotateDirty } from "./studio-annotate-guard";
 import { nextStudioAnnotateRoi, previousStudioAnnotateRoi } from "./studio-annotate-navigation";
 import {
@@ -192,7 +193,11 @@ export function createStudioAnnotateController(
           setStatus,
           markAssaySaved: () => studioStoreActions.setBasicInfoSavedSnapshot(savedSnapshot),
           toErrorMessage,
-          onCompleted: () => options.onNavigate("/analysis"),
+          onCompleted: () => {
+            if (!navigateStudioRoot("/analysis")) {
+              options.onNavigate("/analysis");
+            }
+          },
         });
       },
       onNavigateError: (cause) => {

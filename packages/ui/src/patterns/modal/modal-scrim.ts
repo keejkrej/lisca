@@ -44,7 +44,7 @@ export function ModalScrim<M, R = never>(h: Html.H<M>, options: ModalScrimOption
       Settled: () => undefined,
     },
     view: (dialog) => {
-      const portal = dialog.portal(h.dialog);
+      const portal = dialog.portal(h.dialog.attr("role", "presentation"));
       if (!portal) {
         return View.text("");
       }

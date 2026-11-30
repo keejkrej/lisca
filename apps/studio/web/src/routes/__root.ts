@@ -28,10 +28,20 @@ function readInitialStudioRoute(): StudioRouteValue {
   const pathWithQuery = rawHash.startsWith("#") ? rawHash.slice(1) : rawHash;
   const pathname = pathWithQuery.split("?")[0] ?? "/";
   const normalized = pathname.startsWith("/") ? pathname : `/${pathname}`;
-  if (normalized === "/") {
-    return StudioRoute.Assay();
+  switch (normalized) {
+    case "/":
+    case "/assay":
+      return StudioRoute.Assay();
+    case "/onboarding":
+    case "/metadata":
+    case "/align":
+    case "/annotate":
+    case "/analysis":
+    case "/help-us":
+      return studioRouteForPath(normalized);
+    default:
+      return StudioRoute.NotFound({ params: { "*": normalized.replace(/^\//, "") } });
   }
-  return studioRouteForPath(normalized);
 }
 
 export const StudioApp = Html.component({

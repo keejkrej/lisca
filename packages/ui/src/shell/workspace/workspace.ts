@@ -1,4 +1,4 @@
-import { Command, UiSchema } from "@effect/ui";
+import { Command, Component, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Effect, Schema } from "effect";
 
@@ -23,7 +23,8 @@ const PromptWorkspaceCommand = Command.make("LiscaPromptWorkspace", { args: {} }
   Effect.sync(() => {
     const next =
       typeof window === "undefined" ? null : window.prompt("Workspace folder path (dev stub)");
-    const trimmed = next?.trim();
+    if (next === null) return Component.noop;
+    const trimmed = next.trim();
     return ShellWorkspaceReceives.SetWorkspacePath({ path: trimmed ? trimmed : null });
   }),
 );
@@ -32,7 +33,8 @@ const PromptSourceCommand = Command.make("LiscaPromptSource", { args: {} }, () =
   Effect.sync(() => {
     const next =
       typeof window === "undefined" ? null : window.prompt("Image source path (dev stub)");
-    const trimmed = next?.trim();
+    if (next === null) return Component.noop;
+    const trimmed = next.trim();
     return ShellWorkspaceReceives.SetSourcePath({ path: trimmed ? trimmed : null });
   }),
 );
