@@ -231,9 +231,11 @@ export function createStudioAlignController(
       assayId: getWizard().assayId,
     });
 
-  let scanTimes: (() => readonly number[] | undefined) | null = null;
   const assayDefaultTime = () =>
-    defaultStudioAlignTime(scanTimes?.(), studioAlignFrameDefault(getWizard().assayId));
+    defaultStudioAlignTime(
+      registry.get(studioAlignUiAtom).scan?.times,
+      studioAlignFrameDefault(getWizard().assayId),
+    );
 
   const session = createAlignSessionController({
     registry,
@@ -285,8 +287,6 @@ export function createStudioAlignController(
     },
     assayDefaultTime,
   });
-
-  scanTimes = () => session.getState().scan?.times;
 
   const currentAlignPositions = () => alignPositionsForScan(session.getState().scan);
 
