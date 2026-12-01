@@ -47,10 +47,12 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 
 COPY --from=rust-planner /app/recipe.json recipe.json
+# Prepare covers the whole workspace (including desktop Tauri members). Cook with
+# -p so chef matches `cargo build -p ${PRODUCT}-server` and skips gdk-sys.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,id=lisca-cargo-registry \
     --mount=type=cache,target=/usr/local/cargo/git,id=lisca-cargo-git \
     --mount=type=cache,target=/app/target,id=lisca-cargo-target,sharing=locked \
-    cargo chef cook --release --recipe-path recipe.json
+    cargo chef cook --release --recipe-path recipe.json -p ${PRODUCT}-server
 
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
