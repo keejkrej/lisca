@@ -31,7 +31,8 @@ services:
         PRODUCT: aligner
         PUBLIC_PORT: 18765
     ports:
-      - "18765:18765"
+      # Bind all interfaces so lab machines on the LAN can reach the app.
+      - "0.0.0.0:18765:18765"
     environment:
       PUBLIC_PORT: 18765
     volumes: *lisca-volumes
@@ -46,7 +47,7 @@ services:
         PRODUCT: annotator
         PUBLIC_PORT: 18766
     ports:
-      - "18766:18766"
+      - "0.0.0.0:18766:18766"
     environment:
       PUBLIC_PORT: 18766
     volumes: *lisca-volumes
@@ -61,7 +62,7 @@ services:
         PRODUCT: studio
         PUBLIC_PORT: 18767
     ports:
-      - "18767:18767"
+      - "0.0.0.0:18767:18767"
     environment:
       PUBLIC_PORT: 18767
     volumes: *lisca-studio-volumes
