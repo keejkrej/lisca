@@ -1,7 +1,9 @@
 name: Desktop build
 
-# Test channel. Same package, sign, and notarize steps as a stable release, but the
-# installer is an Actions artifact. No tag, no GitHub Release, and no auto-update feed.
+# Test channel. Builds the Rune desktop shell and uploads the installer as an
+# Actions artifact. No tag, no GitHub Release, and no auto-update feed. Without
+# the Apple secrets the macOS bundle is ad-hoc signed; the stable Release workflow
+# is the only path that signs, notarizes, and signs updater payloads.
 
 on:
   workflow_dispatch:

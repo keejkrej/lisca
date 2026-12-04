@@ -9,15 +9,142 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain::RoiFrameRequest;
 use crate::image_source::RawFrame;
-use crate::protocol::RoiFrameRequest;
 use crate::roi::{self, ClassifiedFrame};
 
-use super::embed::{self, embed_planes, PlaneInput, DIMENSIONS, REVISION};
+use super::embed::{self, embed_planes_with, PlaneInput, Provider, DIMENSIONS, REVISION};
 
 const QUERY_CAP: usize = 4_096;
 const COARSE_STRIDE: usize = 16;
 pub(crate) const CACHE_CAP: usize = 4_096;
+
+/// Secret-free inference configuration/health report for one host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InferenceHealth {
+    pub api_version: u32,
+    pub batch_size: u32,
+    pub cache_cap: u32,
+    pub configured: bool,
+    pub dimensions: u32,
+    pub model_id: String,
+    pub provider: Provider,
+    pub revision: String,
+}
+
+/// One host-scoped, stateful inference service.
+///
+/// The `embed` module keeps provider/key in process globals as the environment
+/// fallback. This type owns the same state per host so a native runtime can
+/// build references and classify without touching those globals or serializing
+/// hosts behind a process-wide lock. The key is never serialized and `Debug`
+/// redacts it.
+#[derive(Clone)]
+pub struct InferenceService {
+    provider: Provider,
+    api_key: Option<String>,
+}
+
+impl std::fmt::Debug for InferenceService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("InferenceService")
+            .field("provider", &self.provider)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+impl InferenceService {
+    pub fn new(provider: Provider, api_key: Option<String>) -> Self {
+        Self { provider, api_key }
+    }
+
+    /// Build from the `LISCA_EMBEDDING_PROVIDER` / `OPENROUTER_API_KEY`
+    /// environment plus the process-global fallback store.
+    pub fn from_environment() -> Self {
+        let provider = embed::provider();
+        let api_key = match provider {
+            Provider::OpenRouter => embed::resolve_api_key().ok(),
+            Provider::Ollama => None,
+        };
+        Self { provider, api_key }
+    }
+
+    pub const fn provider(&self) -> Provider {
+        self.provider
+    }
+
+    pub fn configured(&self) -> bool {
+        match self.provider {
+            Provider::Ollama => true,
+            Provider::OpenRouter => self
+                .api_key
+                .as_deref()
+                .map(|key| !key.trim().is_empty())
+                .unwrap_or_else(embed::has_api_key),
+        }
+    }
+
+    /// Update provider and/or key. `api_key: Some("")` clears the key;
+    /// `None` keeps it.
+    pub fn configure(&mut self, provider: Option<Provider>, api_key: Option<&str>) {
+        if let Some(provider) = provider {
+            self.provider = provider;
+        }
+        if let Some(key) = api_key {
+            let trimmed = key.trim();
+            self.api_key = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        }
+    }
+
+    pub fn health(&self) -> InferenceHealth {
+        let provider = self.provider;
+        InferenceHealth {
+            api_version: 1,
+            batch_size: provider.batch_size() as u32,
+            cache_cap: CACHE_CAP as u32,
+            configured: self.configured(),
+            dimensions: DIMENSIONS as u32,
+            model_id: provider.model_id().to_string(),
+            provider,
+            revision: REVISION.to_string(),
+        }
+    }
+
+    pub fn list_reference_sets(
+        &self,
+        workspace: &str,
+    ) -> Result<Vec<ReferenceSetSummary>, InferenceFailure> {
+        list_reference_sets_with(workspace, self.provider)
+    }
+
+    pub fn build_from_annotations(
+        &self,
+        workspace: &str,
+        name: &str,
+    ) -> Result<ReferenceSetSummary, InferenceFailure> {
+        build_from_annotations_with(workspace, name, self.provider, self.api_key.as_deref())
+    }
+
+    pub fn classify(
+        &self,
+        workspace: &str,
+        name: &str,
+        limit: usize,
+        positions: &[u32],
+    ) -> Result<Vec<ClassificationRow>, InferenceFailure> {
+        classify_with(
+            workspace,
+            name,
+            limit,
+            positions,
+            self.provider,
+            self.api_key.as_deref(),
+        )
+    }
+}
 
 #[derive(Debug)]
 pub enum InferenceFailure {
@@ -99,20 +226,34 @@ fn store_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-pub fn list_reference_sets(workspace: &str) -> Result<Vec<ReferenceSetSummary>, InferenceFailure> {
+pub fn list_reference_sets_with(
+    workspace: &str,
+    provider: Provider,
+) -> Result<Vec<ReferenceSetSummary>, InferenceFailure> {
     let _guard = store_lock();
     let disk = read_disk(workspace)?;
+    let encoder_id = embed::encoder_id_for(provider);
     Ok(disk
         .sets
         .iter()
-        .filter(|set| set.encoder_id == embed::encoder_id())
+        .filter(|set| set.encoder_id == encoder_id)
         .map(summary)
         .collect())
 }
 
+#[cfg(test)]
 pub fn build_from_annotations(
     workspace: &str,
     name: &str,
+) -> Result<ReferenceSetSummary, InferenceFailure> {
+    build_from_annotations_with(workspace, name, embed::provider(), None)
+}
+
+pub fn build_from_annotations_with(
+    workspace: &str,
+    name: &str,
+    provider: Provider,
+    api_key: Option<&str>,
 ) -> Result<ReferenceSetSummary, InferenceFailure> {
     validate_name(name)?;
     let workspace_dir = Path::new(workspace);
@@ -129,7 +270,7 @@ pub fn build_from_annotations(
         ));
     }
 
-    let encoder_id = embed::encoder_id();
+    let encoder_id = embed::encoder_id_for(provider);
     let _guard = store_lock();
     let mut disk = read_disk(workspace)?;
     if disk
@@ -157,7 +298,7 @@ pub fn build_from_annotations(
         loaded_frames.push(image);
     }
 
-    let vectors = cached_embed_batch(&mut disk, &loaded_frames)?;
+    let vectors = cached_embed_batch(&mut disk, &loaded_frames, provider, api_key)?;
     let examples = classified
         .into_iter()
         .zip(vectors)
@@ -175,7 +316,7 @@ pub fn build_from_annotations(
     let stored = StoredSet {
         name: name.to_string(),
         encoder_id,
-        model_id: embed::provider().model_id().to_string(),
+        model_id: provider.model_id().to_string(),
         revision: REVISION.to_string(),
         dimensions: DIMENSIONS,
         examples,
@@ -186,15 +327,27 @@ pub fn build_from_annotations(
     Ok(summary)
 }
 
+#[cfg(test)]
 pub fn classify(
     workspace: &str,
     name: &str,
     limit: usize,
     positions: &[u32],
 ) -> Result<Vec<ClassificationRow>, InferenceFailure> {
+    classify_with(workspace, name, limit, positions, embed::provider(), None)
+}
+
+pub fn classify_with(
+    workspace: &str,
+    name: &str,
+    limit: usize,
+    positions: &[u32],
+    provider: Provider,
+    api_key: Option<&str>,
+) -> Result<Vec<ClassificationRow>, InferenceFailure> {
     validate_name(name)?;
     let limit = limit.clamp(1, QUERY_CAP);
-    let encoder_id = embed::encoder_id();
+    let encoder_id = embed::encoder_id_for(provider);
     let _guard = store_lock();
     let mut disk = read_disk(workspace)?;
     let set = disk
@@ -261,6 +414,8 @@ pub fn classify(
             channel,
             z,
             &times,
+            provider,
+            api_key,
         )?;
         rows.push(row);
     }
@@ -316,11 +471,13 @@ fn classify_roi_trajectory(
     channel: u32,
     z: u32,
     times: &[u32],
+    provider: Provider,
+    api_key: Option<&str>,
 ) -> Result<ClassificationRow, InferenceFailure> {
     if times.len() <= 1 {
         let time = times.first().copied().unwrap_or(0);
         let frame = load_frame(workspace, pos, roi_id, channel, time, z)?;
-        let vectors = cached_embed_batch(disk, std::slice::from_ref(&frame))?;
+        let vectors = cached_embed_batch(disk, std::slice::from_ref(&frame), provider, api_key)?;
         let (label_id, support) = nearest(examples, &vectors[0])?;
         return Ok(ClassificationRow {
             pos,
@@ -338,7 +495,7 @@ fn classify_roi_trajectory(
     for &idx in &coarse_indices {
         coarse_frames.push(load_frame(workspace, pos, roi_id, channel, times[idx], z)?);
     }
-    let coarse_vectors = cached_embed_batch(disk, &coarse_frames)?;
+    let coarse_vectors = cached_embed_batch(disk, &coarse_frames, provider, api_key)?;
     let mut coarse_preds = Vec::with_capacity(coarse_vectors.len());
     for vector in &coarse_vectors {
         coarse_preds.push(nearest(examples, vector)?);
@@ -367,7 +524,8 @@ fn classify_roi_trajectory(
     while hi_idx - lo_idx > 1 {
         let mid_idx = lo_idx + (hi_idx - lo_idx) / 2;
         let mid_frame = load_frame(workspace, pos, roi_id, channel, times[mid_idx], z)?;
-        let mid_vectors = cached_embed_batch(disk, std::slice::from_ref(&mid_frame))?;
+        let mid_vectors =
+            cached_embed_batch(disk, std::slice::from_ref(&mid_frame), provider, api_key)?;
         let (mid_label, mid_support) = nearest(examples, &mid_vectors[0])?;
         if mid_label == initial_label {
             lo_idx = mid_idx;
@@ -554,8 +712,10 @@ fn dominant_plane(examples: &[StoredExample]) -> (u32, u32, u32) {
 fn cached_embed_batch(
     disk: &mut Disk,
     frames: &[RawFrame],
+    provider: Provider,
+    api_key: Option<&str>,
 ) -> Result<Vec<Vec<f32>>, InferenceFailure> {
-    let encoder_id = embed::encoder_id();
+    let encoder_id = embed::encoder_id_for(provider);
     let mut results: Vec<Option<Vec<f32>>> = vec![None; frames.len()];
     let mut missing_indices = Vec::new();
     let mut missing_keys = Vec::new();
@@ -582,7 +742,8 @@ fn cached_embed_batch(
     }
 
     if !missing_planes.is_empty() {
-        let embedded = embed_planes(&missing_planes).map_err(InferenceFailure::Invalid)?;
+        let embedded = embed_planes_with(provider, api_key, &missing_planes)
+            .map_err(InferenceFailure::Invalid)?;
         for ((index, key), vector) in missing_indices.into_iter().zip(missing_keys).zip(embedded) {
             if disk.cache.len() >= CACHE_CAP {
                 disk.cache.remove(0);
@@ -679,8 +840,8 @@ fn write_disk(workspace: &str, disk: &Disk) -> Result<(), InferenceFailure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::{AnnotationLabel, RoiFrameAnnotationPayload};
     use crate::inference::embed::{set_api_key, set_provider, Provider, OPENROUTER_MODEL_ID};
-    use crate::protocol::{AnnotationLabel, RoiFrameAnnotationPayload};
     use base64::engine::general_purpose::STANDARD as BASE64;
     use base64::Engine;
     use std::fs::File;

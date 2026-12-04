@@ -83,20 +83,6 @@ export function updaterFeeds(product: DesktopProduct): UpdaterFeed[] {
 }
 
 /** Release builds sign updater artifacts. Every other build clears the feed. */
-export function tauriUpdaterBuildConfig(releaseArtifacts: boolean): Record<string, unknown> {
-  // The macOS updater archive is produced from the `app` target. A dmg-only
-  // bundle signs the disk image and then warns that no updater artifact exists.
-  if (releaseArtifacts) {
-    return {
-      bundle: {
-        createUpdaterArtifacts: true,
-        targets: ["app", "dmg", "nsis", "appimage"],
-      },
-    };
-  }
-  return { plugins: { updater: { endpoints: [] } } };
-}
-
 export function updaterPlatform(name: string): string | null {
   const lower = name.toLowerCase();
   const os = lower.endsWith(".app.tar.gz")
@@ -107,8 +93,8 @@ export function updaterPlatform(name: string): string | null {
         ? "linux"
         : null;
   if (!os) return null;
-  // Tauri omits the architecture from "<Product>.app.tar.gz". The release job
-  // stamps `_aarch64` onto that archive before upload. An unstamped name fails
+  // The macOS updater archive must name its architecture. The Rune packager
+  // writes `LiSCA_aarch64.app.tar.gz` directly; an unstamped name still fails
   // here so a partial feed is not published.
   const arch =
     name.includes("aarch64") || name.includes("arm64")

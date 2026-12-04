@@ -6,7 +6,7 @@
 //! Migration keeps the same physical positions or refuses. It never guesses a
 //! neighbour.
 
-use crate::protocol::{AssayData, AssayJsonFile, WorkspaceScan};
+use crate::domain::{AssayData, AssayJsonFile, WorkspaceScan};
 
 pub const POSITION_INDEX_VERSION: u32 = 1;
 
@@ -274,7 +274,7 @@ fn assay_with(positions: &str, version: Option<u32>, folder: bool) -> AssayJsonF
         data: if folder {
             AssayData::Folder {
                 path: String::new(),
-                template: crate::protocol::AssayFolderTemplate {
+                template: crate::domain::AssayFolderTemplate {
                     filename: "img_{t}".into(),
                     subfolder: "Pos{p}".into(),
                 },
@@ -284,18 +284,18 @@ fn assay_with(positions: &str, version: Option<u32>, folder: bool) -> AssayJsonF
                 path: "run.nd2".into(),
             }
         },
-        interval: crate::protocol::AssayInterval {
-            unit: crate::protocol::AssayIntervalUnit::Minute,
+        interval: crate::domain::AssayInterval {
+            unit: crate::domain::AssayIntervalUnit::Minute,
             value: Some(10.0),
         },
         name: "run".into(),
         position_index_version: version,
-        samples: crate::protocol::AssaySamples(vec![crate::protocol::AssaySampleRow {
+        samples: crate::domain::AssaySamples(vec![crate::domain::AssaySampleRow {
             name: "A".into(),
             positions: positions.into(),
         }]),
-        type_: crate::protocol::AssayType::Transfection,
-        workspace: crate::protocol::AssayWorkspace {
+        type_: crate::domain::AssayType::Transfection,
+        workspace: crate::domain::AssayWorkspace {
             path: String::new(),
         },
     }

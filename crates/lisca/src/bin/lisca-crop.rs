@@ -11,7 +11,7 @@ use std::{
 
 use lisca::{
     aligner::{crop_roi, list_saved_bbox_positions, scan_source},
-    protocol::{
+    domain::{
         AlignerSource, AssayData, AssayJsonFile, CropOutputFormat, CropRoiProgress, CropRoiRequest,
         CropRoiStatus,
     },

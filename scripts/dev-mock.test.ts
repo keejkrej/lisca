@@ -55,17 +55,11 @@ describe("LiSCA browser mock args", () => {
     expect(["source", ...MOCK_STAGES]).toEqual([...FIXTURE_STAGES]);
   });
 
-  it("serves mock mode on the mock ports and dev mode on the LiSCA ports", async () => {
-    const { default: webViteConfig } = await import("../apps/web/vite.config.ts");
-    const mock = webViteConfig({ mode: "mock" });
-    const dev = webViteConfig({ mode: "development" });
-    expect(mock.server?.port).toBe(18777);
-    expect(mock.server?.strictPort).toBe(true);
-    expect(mock.server?.open).toBe(true);
-    expect(mock.server?.proxy?.["/fs"]).toMatchObject({ target: "http://127.0.0.1:19777" });
-    expect(dev.server?.port).toBe(18767);
-    expect(dev.server?.strictPort).toBe(false);
-    expect(dev.server?.open).toBe(false);
-    expect(dev.server?.proxy?.["/app"]).toMatchObject({ target: "http://127.0.0.1:19767" });
+  it("opens the fixture on the shared mock fullstack port", async () => {
+    const { FULLSTACK_PORTS, fullstackUrl } = await import("./dev.ts");
+    expect(FULLSTACK_PORTS.mock).toBe(18777);
+    expect(fullstackUrl(FULLSTACK_PORTS.mock, defaultMockOut(repoRoot))).toContain(
+      "http://127.0.0.1:18777/assay?workspace=",
+    );
   });
 });

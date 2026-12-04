@@ -1,0 +1,121 @@
+# @lisca/native
+
+Loader for LiSCA's locally built Node-API addon. The addon is a thin adapter over
+`crates/lisca-native`; the scientific work stays in the `lisca` kernels
+(`image_source`, `aligner`), and the pure-Rust Rune shell links `lisca-native`
+directly.
+
+## Operations
+
+`interfaceVersion()` is `2`. The hand-written, versioned DTOs live in
+`crates/lisca-native/src/dto.rs`; the runtime DTOs are re-exported at
+`lisca-native::runtime`.
+
+| JS export                                                                                   | Rust core                                          | Execution        |
+| ------------------------------------------------------------------------------------------- | -------------------------------------------------- | ---------------- |
+| `interfaceVersion`                                                                          | `INTERFACE_VERSION`                                | sync, tiny       |
+| `openWorkspace`                                                                             | `NativeInterface::open_workspace`                  | `AsyncTask`      |
+| `readAssay` / `saveAssay`                                                                   | validated typed assay read/write, atomic           | `AsyncTask`      |
+| `inspectSource` / `loadFrame`                                                               | `NativeInterface::inspect_source/load_frame`       | `AsyncTask`      |
+| `detectGrid`                                                                                | lattice + bbox CSV + pattern identity              | `AsyncTask`      |
+| `loadAlignState` / `saveBbox`                                                               | Position identity/conflict, atomic bbox+state      | `AsyncTask`      |
+| `listSavedBboxPositions`, `outputPaths`, `roiPosExists`, `inspectCropPosition`              | align/crop reads                                   | `AsyncTask`/sync |
+| `scanRoiWorkspace`, `listAnnotationLabels`, `saveAnnotationLabels`                          | Annotate reads/writes                              | `AsyncTask`      |
+| `loadRoiFrame`, `loadRoiAnnotation`, `saveRoiAnnotation`                                    | ROI frame/annotation; masks are bytes              | `AsyncTask`      |
+| `smartSegment`                                                                              | real SlimSAM kernel (`lisca` `app`/`smart`)        | `AsyncTask`      |
+| `analysisManifest`                                                                          | runtime result manifest (CSV text)                 | `AsyncTask`      |
+| `workspaceAnalysisManifest`                                                                 | product manifest (files only)                      | `AsyncTask`      |
+| `startAnalysis`, `analysisProgress`, `analysisLatest`, `analysisResults`, `cancelAnalysis`  | shared runtime analysis                            | `AsyncTask`      |
+| `startCrop`, `cropProgress`, `cropLatest`, `cancelCrop`, `retryCropPosition`                | shared runtime crop/attach                         | `AsyncTask`      |
+| `listTasks`, `task`, `step`, `cancelTask`, `dismissTask`, `cancelStep`, `retryStep`         | shared runtime task center                         | `AsyncTask`      |
+| `inferenceHealth`, `configureInference`, `listReferenceSets`, `buildReferences`, `classify` | label-free inference; keys are input-only/redacted | `AsyncTask`      |
+
+Starts submit to the one long-lived `lisca-runtime` host and return after
+planning; the DAG never runs on the libuv thread. Progress/task reads are
+in-memory typed reads against the same host. `configureInference` accepts a key
+but no health/reference DTO ever returns one.
+
+`openWorkspace` returns a `Promise`. It reads `assay.json` and every canonical
+`bbox/Pos{n}.csv` (to count ROIs), and checks `roi/Pos{n}`, `annotations/`,
+`analysis/`, and results folders. That file work runs on the libuv thread pool so
+it never blocks the JS thread. It never runs migrations or writes files.
+
+Frame indices are plain JS numbers at the boundary. The adapter rejects NaN,
+infinities, fractions, and values outside `0..=4294967295` with `invalid_input`
+before converting them to the core's `FrameIndexV1`; it never coerces them to a
+different frame.
+
+## Build
+
+The addon is not committed and no prebuilt/optional-dependency registry is used.
+
+```sh
+pnpm install                          # root; provides @napi-rs/cli
+pnpm --filter @lisca/native build:native  # cargo release build + typegen
+```
+
+`scripts/build.mjs` resolves the JavaScript entry declared by `@napi-rs/cli` and
+runs it with `process.execPath`, so it never executes a `node_modules/.bin` shim
+(a POSIX script on macOS/Linux, a `.cmd`/`.ps1` on Windows). A missing CLI is a
+hard error rather than a cargo-only build that silently skips `binding.d.ts`.
+The output is `lisca_napi.<platform>-<arch>.node` next to this file;
+`binding.d.ts` is generated by napi-rs and committed. `*.node` is gitignored.
+
+On macOS the script sets `CARGO_PROFILE_RELEASE_STRIP=none` for the cargo it
+spawns. Cargo's release profile otherwise defaults to `strip = "debuginfo"`,
+which rustc performs with LLVM's in-place Mach-O rewriter; that rewriter leaves
+`LC_SYMTAB.stroff` only 4-byte aligned, and macOS 26/27 dyld rejects the addon
+with `mis-aligned LINKEDIT string pool` (llvm/llvm-project#203680,
+rust-lang/rust#157750). Apple's linker already aligns the string pool, so the
+linker output is left alone. The build then verifies the alignment and dlopens
+the fresh addon before reporting success. Running `cargo build` directly on
+`crates/lisca-napi` does not get this guard.
+
+The scripts are not named `build`/`test` on purpose: the root `pnpm run build`
+and `pnpm run check` already run every `packages/*` script, and those paths must
+not compile a release Rust addon.
+
+## Load
+
+```js
+import { openWorkspace, detectGrid } from "@lisca/native";
+```
+
+Node and Bun both load the same Node-API artifact through `require()` (ESM entry
+uses `createRequire`; the CJS entry requires it directly). Resolution order:
+
+1. `LISCA_NATIVE_LIBRARY` — absolute path to any `.node`, `.dylib`, or `.so`
+   (development and tests).
+2. `lisca_napi.<platform>-<arch>.node` in this package.
+3. `lisca_napi.node`.
+
+## Smoke
+
+```sh
+pnpm --filter @lisca/native smoke:native  # node
+bun packages/native/scripts/smoke.mjs
+```
+
+`scripts/verify-artifact.mjs` loads the built addon the way consumers do and,
+on macOS, first rejects a Mach-O `LC_SYMTAB` string pool that is not 8-byte
+aligned. It fails when the artifact is missing; it never skips the load. Runs
+under both runtimes:
+
+```sh
+pnpm --filter @lisca/native verify:native        # node
+bun packages/native/scripts/verify-artifact.mjs  # bun
+```
+
+`scripts/smoke.mjs` generates a 512x512 micropattern lattice PNG, scans the
+folder source, loads the frame, detects the lattice (64 patterns at 64 px), walks
+a workspace through `assay` → `analyzed` through the async `openWorkspace`, and
+checks that errors are prefixed with their stable core code (`not_found:`,
+`invalid_input:`, `source:`, `conflict:`). It also exercises every frame axis
+with NaN, infinities, fractions, and out-of-range values, then saves/reads an
+assay, bbox/align state, labels, and a byte mask; it starts a real crop on the
+shared runtime, polls task/progress, starts and cancels an analysis, and checks
+inference health/config never returns a key. Runs unchanged under Node and Bun.
+
+`scripts/napi-cli.test.mjs` is a focused Node test for build-script path
+resolution: it proves the napi CLI's declared JS entry is spawned under
+`process.execPath` rather than a `.bin` shim. It does not simulate a Windows build.

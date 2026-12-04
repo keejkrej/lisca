@@ -3,7 +3,7 @@ use std::path::Path;
 use image::{DynamicImage, ImageReader};
 
 use crate::{
-    protocol::ContrastWindow,
+    domain::ContrastWindow,
     tiff_io::{self, TiffFrame16},
 };
 

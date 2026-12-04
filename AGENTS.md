@@ -4,7 +4,7 @@
 
 LiSCA is live-cell single-cell analysis for time-lapse microscopy on micropattern arrays. An acquisition (ND2, CZI, or a templated image folder) becomes one workspace: pattern alignment, ROI crops, annotations, and per-cell assay results.
 
-This repository is the product monorepo for LiSCA, one app (Effect UI web, Axum server, Tauri desktop). Assay setup, Metadata, Align, Annotate, and Analysis are stages in that app. GitHub Releases ship LiSCA from `lisca-v*` tags. Assay definitions and kernels live in the sibling repositories below. This repo schedules the work, owns the workspace layout, and renders figures.
+This repository is the product monorepo for LiSCA, one app (Bun + Effect fullstack and a pure-Rust Rune desktop). Assay setup, Metadata, Align, Annotate, and Analysis are stages in that app. GitHub Releases ship LiSCA from `lisca-v*` tags. Assay definitions and kernels live in the sibling repositories below. This repo schedules the work, owns the workspace layout, and renders figures.
 
 Human install and run steps are in `README.md`. Domain language is in `CONTEXT.md`. Decisions are in `docs/adr/`.
 
@@ -27,27 +27,28 @@ Open the sibling that owns the behavior under change. Cite these by GitHub URL.
 
 ## Install
 
-Node.js 24 and pnpm 12.5.1 (`.mise.toml` and `package.json` `packageManager`), plus stable Rust. Python work uses `uv` and Python 3.11+ from `python/`.
+Node.js 24, Bun 1.3.14, and pnpm 12.5.1 (`.mise.toml` and `package.json` `packageManager`), plus stable Rust. Python work uses `uv` and Python 3.11+ from `python/`.
 
 ```sh
 pnpm install
 cd python && uv sync --extra crop
 ```
 
-`uv sync --extra analysis` installs the transfection package. `uv sync --group train` installs the training stack. Linux Tauri and fontconfig packages are the `apt-get` step in `.github/workflows/checks.yml`.
+`uv sync --extra analysis` installs the transfection package. `uv sync --group train` installs the training stack. Linux Rune and fontconfig packages are the `apt-get` step in `.github/workflows/checks.yml`; there are no GTK/WebKit dependencies.
 
 ## Use
 
 ```sh
-pnpm dev             # web + server, ports 18767 and 19767
-pnpm dev:mock        # same LiSCA UI on 18777, fixture workspace already open
-pnpm dev:desktop     # Tauri desktop shell
-pnpm serve           # built web app with its Rust server
+pnpm dev             # Bun fullstack host on 127.0.0.1:18767
+pnpm dev:mock        # same host on 18777 with a fixture workspace open
+pnpm dev:desktop     # pure-Rust Rune desktop shell
+pnpm serve           # Bun fullstack host on the loopback dev port
+pnpm build           # Bun.build client bundle
 pnpm dist            # LiSCA desktop installer
 pnpm fixture:workspace -- --assay transfection --stage cropped --out ./tf-analyze
 ```
 
-`pnpm dev:mock` materializes `@lisca/fixtures` into `.mock/` and opens that assay on Metadata in the real LiSCA web app (ADR-0010). It is not a demo package. `pnpm dev` does not load the fixture. The dev UI proxies its Rust server at the public port plus 1000 (`scripts/lisca-dev-ports.cjs`). The mock UI uses 18777 and 19777.
+`pnpm dev:mock` materializes `@lisca/fixtures` into `.mock/` and opens that run on the real Bun fullstack host (ADR-0010). It is not a demo package. `pnpm dev` does not load the fixture. The host binds loopback only; Docker's nginx listener is the LAN path, not a Bun wildcard bind.
 
 ```sh
 cargo run -p lisca --bin lisca-analyze -- pipeline WORKSPACE
@@ -62,20 +63,25 @@ Transfection stage names match `lisca-transfection`. Killing commands take a wor
 
 ## Project structure
 
-The one product app lives under `apps/{web,server,desktop}/`: `@lisca/web` (Effect UI), `@lisca/server` (Axum), and `@lisca/desktop` (Tauri). Assay, Metadata, Align, Annotate, and Analysis are stages in `@lisca/web`; the Rust crate `lisca-app` owns the app server. Shared TypeScript belongs in `packages/`: contracts and schemas in `contracts`, client I/O in `client`, reusable logic in `utils` and `ui-headless`, visual tokens in `design-tokens`, LiSCA-owned controls built with `@effect/ui` and `@effect/ui-kit`, patterns, and the app shell in `ui`, and align, annotate, and task-center UI in `instrument`. The ownership map is `docs/design/architecture.md`. Rust libraries are in `crates/`. Python utilities, ROI crop (`lisca.services.crop`), and training code are in `python/`. Canonical Jupyter notebooks for Hub and zip users live under `notebooks/` (independent SemVer; tags `notebooks-v*`). Keep documentation in the matching `docs/<domain>/` directory. The user-facing manual is `docs/manual/` (MkDocs Material, GitHub Pages); do not replace that folder with developer notes, and do not publish ADRs through `mkdocs.yml`. Product model metadata (Smart segment, downloaded on demand into the user config cache) belongs in `models/`. Shared brand assets belong in `assets/brand/`. Assay weights belong on Hugging Face or in the assay repository. See `models/README.md`.
+The one product app is the Bun + Effect fullstack host in `apps/server/src/fullstack` plus the pure-Rust Rune shell in `apps/desktop/rune`. Assay, Metadata, Align, Annotate, and Analysis are stages in the shared `@lisca/web-app` product. Shared TypeScript belongs in `packages/`: contracts and schemas in `contracts`, client I/O in `client`, reusable logic in `utils` and `ui-headless`, visual tokens in `design-tokens`, LiSCA-owned controls built with `@effect/ui` and `@effect/ui-kit`, patterns, and the app shell in `ui`, align, annotate, and task-center UI in `instrument`, and the addon loader in `native`. The ownership map is `docs/design/architecture.md`. Rust libraries are in `crates/`: `lisca-native` is the transport-free core, `lisca-napi` the Node-API adapter, `lisca-runtime` the task/runtime host, `lisca-control` the native control register, and `lisca-updater` the signed feed plus native `lisca-sign`. Python utilities, ROI crop (`lisca.services.crop`), and training code are in `python/`. Canonical Jupyter notebooks for Hub and zip users live under `notebooks/` (independent SemVer; tags `notebooks-v*`). Keep documentation in the matching `docs/<domain>/` directory. The user-facing manual is `docs/manual/` (MkDocs Material, GitHub Pages); do not replace that folder with developer notes, and do not publish ADRs through `mkdocs.yml`. Product model metadata (Smart segment, downloaded on demand into the user config cache) belongs in `models/`. Shared brand assets belong in `assets/brand/`. Assay weights belong on Hugging Face or in the assay repository. See `models/README.md`.
 
-Wire types are Effect Schemas in `packages/contracts`. After a schema change, regenerate with `pnpm --filter @lisca/contracts generate` and run `cargo test -p lisca`.
+Wire types are Effect Schemas in `packages/contracts`. After a schema change, run `pnpm run check:contracts` and `cargo test -p lisca`; Rust DTOs are hand-written `*V1`/`*V2` types, not generated.
+
+### Native runtime slice
+
+The native runtime is the product runtime: no Axum/Tauri fallback and no OpenAPI compatibility target. `crates/lisca-native` is the transport-free core, `crates/lisca-napi` is the one Node-API adapter, `packages/native` is an adapter package (not an app), `apps/server/src/fullstack` is the Bun product host, and `apps/desktop/rune` consumes the core directly. Read `docs/design/native-runtime.md` and [ADR-0037](docs/adr/0037-native-delivery-cutover.md) before changing those seams. Rune is pinned to `anomalyco/rune` revision `a1f39c706320c8dea5d7832fb9ddd39b0a19975d`; local path dependence on Rune is forbidden and `scripts/check-rune-pins.ts` enforces the pins.
 
 ## Build, test, and development commands
 
-JavaScript workspace tasks are plain `pnpm run` scripts. Per-app dev, build, and test commands use the Vite+ `vp` CLI (`vite-plus/core` is the `vite` catalog alias). Repo-wide lint and format go through `vp lint` and `vp fmt`.
+JavaScript workspace tasks are plain `pnpm run` scripts. Bun runs the fullstack host and dev launchers; Vite+ `vp` remains the lint, format, and Vitest runner for repository checks (`vite-plus/core` is the `vite` catalog alias).
 
-- `pnpm run build` builds shared packages and the LiSCA web app.
-- `pnpm run check` runs lint, TypeScript, contract validation, Rust check and Clippy, and workspace tests.
+- `pnpm run build` writes the Bun fullstack client bundle. It does not build the removed Vite SPA.
+- `pnpm run check` runs lint, TypeScript, the native-interface invariant, Rust check and Clippy, and workspace tests.
 - `pnpm run fmt` formats supported files. `pnpm run fmt:check` verifies formatting.
 - GitHub Actions `Checks` runs `pnpm run fmt:check` and `pnpm run check` on pull requests and `main`. Copilot reviews every non-draft pull request (repository ruleset). Review guidance is in `.github/copilot-instructions.md`.
 - A `lisca-v*` tag publishes LiSCA. Linux ships an AppImage, not a deb. `scripts/get-lisca.sh` and `scripts/get-lisca.ps1` install the latest release. The manual `Desktop build` workflow uploads an Actions artifact and stops there. The `release-jupyternotebook` workflow publishes `lisca-notebooks-X.Y.Z.zip` and tags `notebooks-v*`. Procedure: `docs/agents/releases.md`.
-- `cargo test --workspace` runs Rust tests. App-server tests use `cargo test -p lisca-app`; the analysis crate, CLI binaries, and generated protocol tests stay in `cargo test -p lisca`.
+- `cargo test --workspace` runs Rust tests. The analysis crate and CLI binary tests stay in `cargo test -p lisca`; updater/signing tests are `cargo test -p lisca-updater`.
+- `pnpm native:build` builds the Node-API addon; `pnpm native:smoke` runs the Node and Bun smoke tests; `pnpm dev:fullstack`, `pnpm test:fullstack`, and `pnpm typecheck:fullstack` run the Bun host. `pnpm test:rust` runs `cargo test --workspace`.
 - `cd python && uv run pytest` runs the Python suite.
 
 ## Coding style
@@ -84,7 +90,7 @@ TypeScript is strict, with two-space indentation, extensionless imports, kebab-c
 
 ## Testing
 
-TypeScript tests use Vitest and are named `*.test.ts` or `*.test.tsx`, usually in a package `test/` directory. Rust integration tests belong in `crates/<crate>/tests/`. Python tests use `python/tests/test_*.py`. Add a focused regression test with a behavior change. Run the affected package first, for example `pnpm run --filter @lisca/client test`, then `pnpm run check` before review.
+TypeScript tests use Vitest and are named `*.test.ts` or `*.test.tsx`, usually in a package `test/` directory. Bun fullstack tests use `bun test` under `apps/server/test-fullstack`. Rust integration tests belong in `crates/<crate>/tests/`. Python tests use `python/tests/test_*.py`. Add a focused regression test with a behavior change. Run the affected package first, for example `pnpm run --filter @lisca/client test`, then `pnpm run check` before review.
 
 ## Commits and pull requests
 

@@ -15,15 +15,15 @@ Shared libraries under `packages/*`. Apps import these via workspace protocol (`
 | `@lisca/ui-headless`   | UI-coupled non-DOM state and interaction logic, plus the structural types and policies that directly support those modules.                                 |
 | `@lisca/ui`            | LiSCA-owned Effect UI controls (`@lisca/ui/primitives`, `@lisca/ui/button`), shared patterns (`@lisca/ui/patterns`), and the app shell (`@lisca/ui/shell`). |
 | `@lisca/instrument`    | Align, annotate, canvas, contrast, host, navigation, and task-center UI. Public entry is `@lisca/instrument`.                                               |
-| `@lisca/web-app`       | Vite web shell: app mount (`createLiscaWebApp`), shared CSS entry, host operations.                                                                         |
+| `@lisca/web-app`       | Shared Effect UI product pages, fullstack browser/server seams, CSS entry, and host operations.                                                             |
 | `@lisca/smart`         | Browser ML via transformers.js: `./segment` (SAM masks), `./segment/browser` (hook), `./exclude/browser` (ResNet smart exclusion).                          |
 
-The LiSCA app packages live in `apps/web` (`@lisca/web`), `apps/server` (`@lisca/server`), and `apps/desktop` (`@lisca/desktop`), not in `packages/*`.
+The LiSCA runtime lives in `apps/server/src/fullstack` (Bun + Effect host), `apps/desktop/rune` (Rune shell), and `packages/native` (`@lisca/native` addon loader). There is no web SPA app package.
 
 ## `@lisca/contracts` boundaries
 
-- **`@lisca/contracts`** — HTTP wire types from `src/schema/`, assay on-disk schema from `assay.schema.ts`, decode helpers.
-- **`@lisca/contracts/assay`** — Wizard and app UI assay types (`ASSAY_TYPE`, the `*BasicInfoStep*` and `*AssayJson` types, folder-source presets). Not part of the OpenAPI surface.
+- **`@lisca/contracts`** — browser-transport wire types from `src/schema/`, assay on-disk schema from `assay.schema.ts`, decode helpers.
+- **`@lisca/contracts/assay`** — Wizard and app UI assay types (`ASSAY_TYPE`, the `*BasicInfoStep*` and `*AssayJson` types, folder-source presets). Not part of the wire protocol.
 
 Do not import wizard types from the root contracts entry; use `/assay`.
 
@@ -53,8 +53,8 @@ packages/analysis/src/
     killing/catalog.ts
 ```
 
-LiSCA owns its runtime-coupled analysis atoms and PNG gallery under
-`apps/web/src/{atoms,analysis}/`.
+LiSCA owns runtime-coupled analysis presentation in the shared
+`@lisca/web-app` pages and the Bun fullstack host.
 
 ## `@lisca/fixtures`
 
@@ -108,4 +108,4 @@ pnpm run typecheck
 pnpm run check:contracts
 ```
 
-After schema changes, run the filtered `generate` and `rust-types` tasks documented in [contracts.md](./contracts.md).
+After schema changes, run `pnpm run check:contracts` and `cargo test -p lisca` as documented in [contracts.md](./contracts.md).

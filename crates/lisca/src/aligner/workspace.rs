@@ -9,8 +9,8 @@ use uuid::Uuid;
 use lisca_workspace::{bbox_csv_name, ALIGN_DIR, BBOX_DIR, POS_PREFIX, ROI_DIR};
 
 use crate::{
+    domain::{AlignOutputPaths, RoiBbox, SaveBboxResponse, SavedAlignState},
     migrations::migrate_workspace,
-    protocol::{AlignOutputPaths, RoiBbox, SaveBboxResponse, SavedAlignState},
 };
 
 pub fn load_align_state(workspace_path: &str, pos: u32) -> Result<Option<SavedAlignState>, String> {
@@ -168,7 +168,7 @@ fn parse_pos_csv_name(name: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::SavedAlignState;
+    use crate::domain::SavedAlignState;
 
     fn dummy_align_state() -> SavedAlignState {
         serde_json::from_value(serde_json::json!({

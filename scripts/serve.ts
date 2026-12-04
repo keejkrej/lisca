@@ -1,176 +1,62 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
- * Build the LiSCA web frontend + Rust backend, then serve both on a single
- * public port so you can access it from another machine on the LAN.
+ * Serve the Bun + Effect fullstack host on the loopback dev port.
  *
- *   pnpm serve [--host 0.0.0.0] [--port 18767] [--skip-build]
+ *   pnpm serve
+ *   pnpm serve -- --port=18767
  *
- * A tiny HTTP proxy serves the static dist/ for non-API routes and forwards
- * /fs, /align, /annotate, /app, /profile, /memory, /tasks to the Rust backend
- * (same layout as the Docker nginx config).
+ * The host itself always binds 127.0.0.1. For LAN access, run the Docker image:
+ * its nginx listener forwards to this loopback host inside the container.
  */
-import { createReadStream, existsSync, statSync } from "node:fs";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { join, resolve } from "node:path";
-import { pipeline } from "node:stream/promises";
-import { LISCA_APP_PORTS, LISCA_API_PROXY_PREFIXES } from "./lisca-dev-ports.cjs";
-import { runSync, runVpSync, spawnInherit } from "./node-run.ts";
+import { type ChildProcess } from "node:child_process";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
-const root = resolve(import.meta.dirname, "..");
+import { spawnInherit } from "./node-run.ts";
 
-const skipBuild = process.argv.includes("--skip-build");
-const hostArg = process.argv.find((a) => a.startsWith("--host="));
-const portArg = process.argv.find((a) => a.startsWith("--port="));
+const DEFAULT_PORT = 18767;
 
-const publicPort = portArg ? Number(portArg.slice(7)) : LISCA_APP_PORTS.lisca.publicPort;
-const host = hostArg ? hostArg.slice(7) : "0.0.0.0";
-
-const distDir = resolve(root, "apps", "web", "dist");
-const serverBinary = resolve(
-  root,
-  "target",
-  "release",
-  process.platform === "win32" ? "lisca-server.exe" : "lisca-server",
-);
-
-if (!skipBuild) {
-  console.log(`[serve] building @lisca/web…`);
-  runVpSync(["run", "--filter", "@lisca/web", "build"], { cwd: root });
-  console.log(`[serve] building lisca-app (release)…`);
-  runSync("cargo", ["build", "--release", "-p", "lisca-app"], { cwd: root });
-}
-
-if (!existsSync(distDir)) {
-  console.error(`[serve] missing ${distDir} — run without --skip-build first.`);
-  process.exit(1);
-}
-if (!existsSync(serverBinary)) {
-  console.error(`[serve] missing ${serverBinary} — run without --skip-build first.`);
-  process.exit(1);
-}
-
-const backendPort = publicPort + 1000;
-
-console.log(`[serve] lisca-server on 127.0.0.1:${backendPort}`);
-console.log(`[serve] public on ${host}:${publicPort} (static + API proxy)`);
-
-const server = spawnInherit(serverBinary, [], {
-  cwd: root,
-  env: { ...process.env, PORT: String(backendPort), HOST: "127.0.0.1" },
-});
-
-const apiPrefixes = LISCA_API_PROXY_PREFIXES;
-
-function contentType(filePath: string): string {
-  if (filePath.endsWith(".html")) return "text/html; charset=utf-8";
-  if (filePath.endsWith(".js") || filePath.endsWith(".mjs"))
-    return "text/javascript; charset=utf-8";
-  if (filePath.endsWith(".css")) return "text/css; charset=utf-8";
-  if (filePath.endsWith(".json")) return "application/json; charset=utf-8";
-  if (filePath.endsWith(".svg")) return "image/svg+xml";
-  if (filePath.endsWith(".png")) return "image/png";
-  if (filePath.endsWith(".jpg") || filePath.endsWith(".jpeg")) return "image/jpeg";
-  if (filePath.endsWith(".woff2")) return "font/woff2";
-  return "application/octet-stream";
-}
-
-async function proxyApi(
-  req: IncomingMessage,
-  res: ServerResponse,
-  pathname: string,
-): Promise<void> {
-  try {
-    const target = new URL(req.url ?? "/", `http://127.0.0.1:${backendPort}`);
-    target.port = String(backendPort);
-    target.hostname = "127.0.0.1";
-    const headers = new Headers();
-    for (const [key, value] of Object.entries(req.headers)) {
-      if (value === undefined) continue;
-      if (Array.isArray(value)) {
-        for (const item of value) headers.append(key, item);
-      } else {
-        headers.set(key, value);
-      }
+export function parseServeArgs(argv: string[]): { port: number } {
+  let port = DEFAULT_PORT;
+  for (const argument of argv) {
+    if (argument === "--") continue;
+    if (argument.startsWith("--port=")) {
+      port = Number(argument.slice("--port=".length));
+    } else {
+      throw new Error(`Unknown argument '${argument}'.`);
     }
-    headers.delete("host");
-    const body =
-      req.method === "GET" || req.method === "HEAD"
-        ? undefined
-        : await new Promise<Buffer>((resolvePromise, reject) => {
-            const chunks: Buffer[] = [];
-            req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-            req.on("end", () => resolvePromise(Buffer.concat(chunks)));
-            req.on("error", reject);
-          });
-    const upstream = await fetch(target, {
-      method: req.method,
-      headers,
-      body,
-      // @ts-expect-error duplex needed for some node fetch bodies
-      duplex: body ? "half" : undefined,
-    });
-    res.statusCode = upstream.status;
-    upstream.headers.forEach((value, key) => {
-      if (key.toLowerCase() === "transfer-encoding") return;
-      res.setHeader(key, value);
-    });
-    const ab = await upstream.arrayBuffer();
-    res.end(Buffer.from(ab));
-  } catch {
-    res.statusCode = 502;
-    res.end("Backend unavailable");
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error("--port must be an integer between 1 and 65535.");
+    }
   }
-  void pathname;
+  return { port };
 }
 
-async function serveStatic(res: ServerResponse, pathname: string): Promise<void> {
-  const decoded = decodeURIComponent(pathname);
-  const candidates = [
-    join(distDir, decoded === "/" ? "index.html" : decoded),
-    join(distDir, "index.html"),
-  ];
-  for (const filePath of candidates) {
-    if (!filePath.startsWith(distDir)) {
-      res.statusCode = 403;
-      res.end("Forbidden");
-      return;
-    }
-    if (!existsSync(filePath) || !statSync(filePath).isFile()) continue;
-    res.statusCode = 200;
-    res.setHeader("Content-Type", contentType(filePath));
-    await pipeline(createReadStream(filePath), res);
-    return;
-  }
-  res.statusCode = 404;
-  res.end("Not found");
-}
-
-const httpServer = createServer((req, res) => {
-  void (async () => {
-    const url = new URL(req.url ?? "/", `http://${host}:${publicPort}`);
-    const pathname = url.pathname;
-    if (apiPrefixes.some((p) => pathname === p || pathname.startsWith(`${p}/`))) {
-      await proxyApi(req, res, pathname);
-      return;
-    }
-    await serveStatic(res, pathname);
-  })().catch((error) => {
-    console.error(error);
-    if (!res.headersSent) {
-      res.statusCode = 500;
-      res.end("Internal error");
-    }
+export function startServe(
+  argv: string[],
+  repoRoot = resolve(import.meta.dirname, ".."),
+): ChildProcess {
+  const { port } = parseServeArgs(argv);
+  return spawnInherit("bun", [resolve(repoRoot, "apps/server/src/fullstack/main.ts")], {
+    cwd: repoRoot,
+    env: { ...process.env, LISCA_FULLSTACK_PORT: String(port) },
   });
-});
+}
 
-httpServer.listen(publicPort, host, () => {
-  console.log(`[serve] listening on http://${host}:${publicPort}`);
-});
-
-const cleanup = () => {
-  if (!server.killed) server.kill("SIGTERM");
-  httpServer.close();
-  process.exit(0);
-};
-process.on("SIGINT", cleanup);
-process.on("SIGTERM", cleanup);
+const invoked =
+  process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+if (invoked) {
+  let child: ChildProcess;
+  try {
+    child = startServe(process.argv.slice(2));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+  child.on("exit", (code) => process.exit(code ?? 0));
+  const stop = (signal: NodeJS.Signals) => {
+    if (child.exitCode === null && child.signalCode === null) child.kill(signal);
+  };
+  process.on("SIGINT", () => stop("SIGINT"));
+  process.on("SIGTERM", () => stop("SIGTERM"));
+}

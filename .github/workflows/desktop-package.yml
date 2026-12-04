@@ -2,6 +2,10 @@ name: Desktop package
 
 # Shared LiSCA desktop packaging. Called by Release (stable channel) and
 # Desktop build (test channel). Not run on its own.
+#
+# This job builds the Rune shell (`lisca-rune`) and packages it natively:
+# a macOS .app + DMG, an NSIS installer, or an AppImage. There is no Tauri
+# bundle, GTK, WebKit, or Tauri CLI in this path.
 
 on:
   workflow_call:
@@ -56,6 +60,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # Rune's Linux window uses winit/wgpu and its file dialogs use the XDG
+      # desktop portal over D-Bus. No GTK or WebKit is linked by this binary.
       - name: Install Linux libraries
         if: runner.os == 'Linux'
         run: |
@@ -63,13 +69,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             pkg-config \
             libssl-dev \
-            libgtk-3-dev \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
             libfontconfig1-dev \
-            file \
-            patchelf
+            libxkbcommon-dev \
+            libx11-dev \
+            libwayland-dev \
+            squashfs-tools \
+            file
           if apt-cache show libfuse2 >/dev/null 2>&1; then
             sudo apt-get install -y --no-install-recommends libfuse2
           elif apt-cache show libfuse2t64 >/dev/null 2>&1; then
@@ -81,10 +86,10 @@ jobs:
           ONNXRUNTIME_NODE_INSTALL_CUDA: skip
         run: pnpm install --frozen-lockfile
 
-      # Without these, Tauri leaves only the linker's ad-hoc signature on the executable and
-      # macOS reports the downloaded app as "damaged". Fail rather than ship that.
+      # A release must be Developer ID signed and notarized. Test artifacts may
+      # be ad-hoc signed so a manual dispatch works without production secrets.
       - name: Check macOS signing secrets
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && inputs.upload_target == 'release'
         shell: bash
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -103,25 +108,42 @@ jobs:
           done
           exit "${missing}"
 
-      # Tauri imports the certificate into a temporary keychain, signs the bundle with the
-      # hardened runtime, notarizes and staples the .app, then builds and signs the DMG.
+      # The packager imports no certificate itself: the keychain import below
+      # gives codesign the Developer ID identity. A local dispatch without the
+      # secrets gets an ad-hoc signature instead of a broken "signed" claim.
+      - name: Import macOS certificate
+        if: runner.os == 'macOS' && inputs.upload_target == 'release'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/lisca-signing.keychain-db"
+          cert="$RUNNER_TEMP/lisca-signing.p12"
+          security create-keychain -p actions "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p actions "$keychain"
+          echo "$APPLE_CERTIFICATE" | base64 -D > "$cert"
+          security import "$cert" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k actions "$keychain"
+          security list-keychains -d user -s "$keychain" "$(security default-keychain | tr -d '"')"
+          security find-identity -v -p codesigning "$keychain"
+
       - name: Package desktop app
         env:
-          APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
-          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
-          APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && inputs.upload_target == 'release' && secrets.APPLE_SIGNING_IDENTITY || '' }}
           LISCA_UPDATER_ARTIFACTS: ${{ inputs.upload_target == 'release' && '1' || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.upload_target == 'release' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.upload_target == 'release' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: pnpm run dist
 
-      # Tauri 2.11 leaves the signed DMG itself unnotarized (tauri-apps/tauri#15822), so submit
-      # and staple the DMG that gets uploaded.
+      # The Rune packager signs the DMG, but notarization still submits and
+      # staples the exact file that gets uploaded.
       - name: Notarize macOS DMG
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && inputs.upload_target == 'release'
         shell: bash
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -140,10 +162,23 @@ jobs:
             --wait --timeout 30m
           xcrun stapler staple "${dmgs[0]}"
 
-      # Check the app users install, inside the DMG; with only the dmg target Tauri does not
-      # keep a loose .app in the release directory.
-      - name: Verify macOS signature and notarization
+      - name: Verify macOS Rune bundle
         if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="apps/desktop/release/macos/LiSCA.app"
+          plist="$app/Contents/Info.plist"
+          plutil -lint "$plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = "com.lisca.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")" = "lisca-rune"
+          test -x "$app/Contents/MacOS/lisca-rune"
+          test -f "$app/Contents/Resources/icon.icns"
+          codesign --verify --deep --strict --verbose=2 "$app"
+
+      # Check the app users install, inside the DMG.
+      - name: Verify macOS signature and notarization
+        if: runner.os == 'macOS' && inputs.upload_target == 'release'
         shell: bash
         run: |
           set -euo pipefail
@@ -184,7 +219,9 @@ jobs:
               ;;
             Windows)
               os=windows
-              files=("${dest}"/nsis/*.exe)
+              # `nsis/` also holds the uninstaller payload `lisca-rune.exe`;
+              # only the setup package is the download.
+              files=("${dest}"/nsis/*-setup.exe)
               ext=exe
               ;;
             Linux)
@@ -205,6 +242,42 @@ jobs:
           echo "name=${product}-${os}-${short}" >> "$GITHUB_OUTPUT"
           echo "staged=${staged}" >> "$GITHUB_OUTPUT"
 
+      - name: Smoke Linux AppImage
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(apps/desktop/release/appimage/*.AppImage)
+          if [ "${#files[@]}" -ne 1 ]; then
+            echo "Expected one AppImage, found ${#files[@]}" >&2
+            exit 1
+          fi
+          appimage="${files[0]}"
+          chmod +x "$appimage"
+          "$appimage" --appimage-extract >/dev/null
+          test -x squashfs-root/AppRun
+          test -x squashfs-root/usr/bin/lisca-rune
+          test -f squashfs-root/LiSCA.desktop || test -f squashfs-root/lisca.desktop
+          rm -rf squashfs-root
+
+      - name: Smoke Windows NSIS install and uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Get-ChildItem 'apps/desktop/release/nsis/*-setup.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'No NSIS installer was written.' }
+          Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait
+          $installDir = Join-Path $env:LOCALAPPDATA 'LiSCA'
+          $exe = Join-Path $installDir 'lisca-rune.exe'
+          if (-not (Test-Path $exe)) { throw "Installer did not create $exe" }
+          $uninstaller = Join-Path $installDir 'Uninstall.exe'
+          if (-not (Test-Path $uninstaller)) { throw "Installer did not create $uninstaller" }
+          Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait
+          for ($i = 0; $i -lt 30 -and (Test-Path $exe); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path $exe) { throw "Uninstaller left $exe behind" }
+
       - name: Upload release asset
         if: inputs.upload_target == 'release'
         shell: bash
@@ -212,10 +285,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload "${GITHUB_REF_NAME}" "${{ steps.installer.outputs.source }}" --clobber
 
-      # The DMG is the install file. macOS updates use the signed .app.tar.gz.
-      # Tauri names that archive "<Product>.app.tar.gz" with no architecture.
-      # macos-latest is Apple silicon, so stamp _aarch64 before upload.
-      # Windows updates use the NSIS installer. Linux updates replace the AppImage.
+      # The DMG is the install file. macOS updates use the signed .app.tar.gz,
+      # already named with its architecture by the packager. Windows updates
+      # use the NSIS installer; Linux updates replace the AppImage.
       - name: Upload updater artifacts
         if: inputs.upload_target == 'release'
         shell: bash
@@ -239,13 +311,10 @@ jobs:
                 echo "Missing signature ${archive}.sig" >&2
                 exit 1
               fi
-              stamped="${archive%.app.tar.gz}_aarch64.app.tar.gz"
-              cp "${archive}" "${stamped}"
-              cp "${archive}.sig" "${stamped}.sig"
-              files=("${stamped}" "${stamped}.sig")
+              files=("${archive}" "${archive}.sig")
               ;;
             Windows)
-              files=("${dest}"/nsis/*.exe.sig)
+              files=("${dest}"/nsis/*-setup.exe.sig)
               ;;
             Linux)
               files=("${dest}"/appimage/*.AppImage.sig)

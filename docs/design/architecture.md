@@ -6,13 +6,24 @@ LiSCA owns its components and uses [Effect UI](https://ui.effect.website/) (`@ef
 
 ## Application
 
-| Path           | Package          | Owns                                                                       |
-| -------------- | ---------------- | -------------------------------------------------------------------------- |
-| `apps/web`     | `@lisca/web`     | Assay, Metadata, Align, Annotate, and Analysis stages in one Effect UI app |
-| `apps/server`  | `@lisca/server`  | HTTP and WebSocket surface, workspace control, and task scheduling         |
-| `apps/desktop` | `@lisca/desktop` | Tauri shell, packaging, and the desktop MCP listener                       |
+| Path                        | Package          | Owns                                                                        |
+| --------------------------- | ---------------- | --------------------------------------------------------------------------- |
+| `apps/server/src/fullstack` | `@lisca/server`  | Bun + Effect product host, browser transport, tasks, and `Bun.build` client |
+| `apps/desktop/rune`         | `lisca-rune`     | Pure-Rust Rune window and in-process `lisca-native` calls                   |
+| `apps/desktop`              | `@lisca/desktop` | Release identity, Rune packaging, and the native updater                    |
+| `packages/native`           | `@lisca/native`  | Bun/Node loader for the locally built Node-API addon (adapter, not an app)  |
 
-The Rust app server crate is `lisca-app`. The analysis crate and the `lisca-analyze` and `lisca-crop` binaries stay in `lisca`. Other shared crates stay in `crates/`.
+The analysis crate and the `lisca-analyze` and `lisca-crop` binaries stay in `lisca`. Other shared crates stay in `crates/`.
+
+### Native runtime
+
+The native runtime has its own map: [native-runtime.md](./native-runtime.md).
+`crates/lisca-native` is the transport-free core, `crates/lisca-napi` is the one
+Node-API boundary, `apps/server/src/fullstack` is the Bun host, and
+`apps/desktop/rune` consumes the core directly. `crates/lisca-updater` owns the
+signed feed and the native `lisca-sign` release signer. There is no Axum/Tauri
+fallback, no web SPA build, and no OpenAPI compatibility target. See
+[ADR-0037](../adr/0037-native-delivery-cutover.md).
 
 ## Layers
 

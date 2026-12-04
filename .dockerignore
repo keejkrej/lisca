@@ -5,6 +5,7 @@ out
 **/dist
 **/release
 target
+packages/native/*.node
 **/.env*
 **/*.log
 **/.DS_Store

@@ -2,7 +2,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use crate::protocol::AnalysisCsvFile;
+use crate::domain::AnalysisCsvFile;
 
 pub fn workspace_analysis_manifest(workspace: &Path) -> Result<Vec<AnalysisCsvFile>, String> {
     collect_outputs(workspace, false)

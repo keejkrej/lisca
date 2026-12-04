@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::analysis::sample::{parse_interval_minutes, SampleMapping};
-use crate::protocol::AssayJsonFile;
+use crate::domain::AssayJsonFile;
 
 pub const DEFAULT_PLOT_COLUMNS: usize = 3;
 pub const DEFAULT_INTERVAL_MINUTES: f64 = lisca_transfection::DEFAULT_INTERVAL_MINUTES;
@@ -86,7 +86,7 @@ pub fn interval_minutes(assay_json: &AssayJsonFile) -> Result<f64, String> {
         return Ok(interval);
     }
     match assay_json.type_ {
-        crate::protocol::AssayType::Transfection => Ok(DEFAULT_INTERVAL_MINUTES),
+        crate::domain::AssayType::Transfection => Ok(DEFAULT_INTERVAL_MINUTES),
         other => Err(format!(
             "missing interval.value/unit for assay {other:?} (no default interval)"
         )),

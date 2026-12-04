@@ -3,7 +3,6 @@
   "private": true,
   "files": [
     "src",
-    "vite.ts",
     "app.css",
     "fonts.css"
   ],
@@ -15,30 +14,33 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
-    "./vite": {
-      "types": "./vite.ts",
-      "import": "./vite.ts"
+    "./fullstack": {
+      "types": "./src/fullstack/index.ts",
+      "import": "./src/fullstack/index.ts"
+    },
+    "./fullstack/testing/fake-api": {
+      "types": "./src/fullstack/testing/fake-api.ts",
+      "import": "./src/fullstack/testing/fake-api.ts"
     },
     "./app.css": "./app.css",
     "./fonts.css": "./fonts.css"
   },
   "scripts": {
+    "test": "vp test run",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
     "@effect/ui": "catalog:",
-    "@effect/ui-devtools": "catalog:",
-    "@effect/ui-kit": "catalog:",
     "@lisca/client": "workspace:*",
+    "@lisca/instrument": "workspace:*",
     "@lisca/ui": "workspace:*",
     "@lisca/utils": "workspace:*",
-    "@tailwindcss/vite": "catalog:",
-    "effect": "catalog:",
-    "tailwindcss": "catalog:",
-    "vite": "catalog:"
+    "effect": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "typescript": "catalog:"
+    "happy-dom": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
   }
 }

@@ -1,20 +1,14 @@
-//! Label-free inference on the LiSCA router.
+//! Label-free inference service for LiSCA workspaces.
 //!
-//! LiSCA ships as a single build where all `/app/label-free/*` routes are
-//! mounted unconditionally. Desktop reaches them through Tauri IPC; hosted
-//! LiSCA uses same-origin HTTP. Image embeddings come either from OpenRouter
-//! (`google/gemini-embedding-2`, ADR-0013) or from a local Ollama server, chosen
-//! in Settings → Inference or with `LISCA_EMBEDDING_PROVIDER`.
+//! Image embeddings come either from OpenRouter (`google/gemini-embedding-2`,
+//! ADR-0013) or from a local Ollama server, chosen in Settings → Inference or
+//! with `LISCA_EMBEDDING_PROVIDER`. The transport-free [`InferenceService`] owns
+//! provider and key per host; the native runtime drives it directly.
 
 mod embed;
-mod http;
 mod service;
 
-pub use http::{build_references, classify, health, list_references, save_key};
-
-/// Serialize tests that mutate the process-wide provider selection.
-#[cfg(test)]
-pub(crate) fn provider_test_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
+pub use embed::Provider;
+pub use service::{
+    ClassificationRow, InferenceFailure, InferenceHealth, InferenceService, ReferenceSetSummary,
+};

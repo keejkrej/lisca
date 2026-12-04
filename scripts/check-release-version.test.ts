@@ -21,15 +21,18 @@ describe("desktop release versions", () => {
     expect(() =>
       assertReleaseVersions("lisca-v0.6.1", [
         { path: "desktop/package.json", version: "0.6.1" },
-        { path: "desktop/Cargo.toml", version: "0.1.0" },
-        { path: "desktop/tauri.conf.json", version: "0.2.0" },
+        { path: "desktop/product.json", version: "0.2.0" },
       ]),
-    ).toThrow(/desktop\/Cargo\.toml: 0\.1\.0[\s\S]*desktop\/tauri\.conf\.json: 0\.2\.0/);
+    ).toThrow(/desktop\/product\.json: 0\.2\.0/);
   });
 
   it("keeps the shipped LiSCA desktop product on the release train", () => {
     const entries = desktopReleaseVersions(process.cwd());
-    expect(entries).toHaveLength(3);
+    expect(entries).toHaveLength(2);
+    expect(entries.map((entry) => entry.path)).toEqual([
+      expect.stringContaining("package.json"),
+      expect.stringContaining("product.json"),
+    ]);
     const version = entries[0].version;
     expect(assertReleaseVersions(`lisca-v${version}`, entries)).toBe(version);
   });

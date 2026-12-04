@@ -32,7 +32,7 @@ use lisca::analysis::assays::transfection::{
     skip_segment, SegmentBackend, SegmentOptions,
 };
 use lisca::analysis::sample::{load_mapping_for_workspace, resolve_assay_path};
-use lisca::protocol::{AssayJsonFile, AssayType};
+use lisca::domain::{AssayJsonFile, AssayType};
 
 fn main() {
     if let Err(error) = run() {

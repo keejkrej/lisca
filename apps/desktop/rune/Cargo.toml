@@ -1,0 +1,42 @@
+[package]
+name = "lisca-rune"
+version.workspace = true
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "LiSCA's pure-Rust native desktop shell on Rune."
+
+[lib]
+name = "lisca_rune"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lisca-rune"
+path = "src/main.rs"
+
+[dependencies]
+# `tooling` keeps the headless `--snap`/`--tree`/script surface in release builds;
+# `native-file-dialog` gives the desktop real Open/Save/folder dialogs (rfd on
+# macOS/Windows, the XDG portal on Linux). Both are member-level opt-ins over the
+# workspace's validated Rune pin; no local Rune path is added.
+rune = { workspace = true, features = ["native-file-dialog", "tooling"] }
+# The native core this shell reads, in-process. No FFI, HTTP, or Tauri boundary.
+lisca-native = { path = "../../../crates/lisca-native" }
+# Typed native control register, operation catalog, and loopback MCP listener.
+lisca-control = { workspace = true }
+# Signed static-feed updater; canonical identity/feed stays in apps/desktop/product.json.
+lisca-updater = { path = "../../../crates/lisca-updater" }
+# Persist the MCP preferences (outside any workspace) and read no assay data.
+serde_json = { workspace = true }
+# PNG mask decode/encode for the annotation editor. Same workspace pin as the
+# core's own image dependency.
+image = { workspace = true }
+# Version type for updater bundle-identity tests and comparisons.
+semver = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

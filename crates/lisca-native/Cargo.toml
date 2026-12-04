@@ -1,0 +1,28 @@
+[package]
+name = "lisca-native"
+version = "0.1.0"
+publish = false
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/lisca/lisca"
+description = "Transport-free native core for LiSCA: workspace, acquisition, and align operations."
+
+[lints.clippy]
+all = "warn"
+
+[dependencies]
+# Reuses the existing image_source/aligner/roi/smart/analysis kernels. The
+# `app` feature is `lisca`'s default and includes `smart`; enabling it here wires
+# the real Smart segment kernel and the shared analysis manifest instead of
+# dropping either feature. This crate still adds no transport surface.
+lisca = { path = "../lisca", default-features = false, features = ["app"] }
+lisca-runtime = { workspace = true }
+lisca-workspace = { path = "../lisca-workspace" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = { workspace = true }
+image = { workspace = true }
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+tempfile = "3"

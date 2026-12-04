@@ -1,9 +1,0 @@
-{
-  "extends": "../../tsconfig.base.json",
-  "compilerOptions": {
-    "module": "Preserve",
-    "moduleResolution": "Bundler",
-    "types": ["vite/client"]
-  },
-  "include": ["src", "test", "vite.config.ts", "vitest.config.ts"]
-}

@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(rewritten.len(), 1);
         assert!(rewritten[0].ends_with(ASSAY_FILE));
         assert_eq!(read_assay(root.path()), NEW);
-        let parsed: crate::protocol::AssayJsonFile =
+        let parsed: crate::domain::AssayJsonFile =
             serde_json::from_str(&format!(
                 "{{\"name\":\"x\",\"data\":{{\"type\":\"nd2\",\"path\":\"\"}},\"workspace\":{{\"path\":\"\"}},\"interval\":{{\"value\":null,\"unit\":\"minute\"}},{}",
                 &NEW.trim_start()[1..]

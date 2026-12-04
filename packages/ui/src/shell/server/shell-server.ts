@@ -26,9 +26,9 @@ export const ShellServerProbe = Context.Reference<(() => Promise<unknown>) | und
 );
 
 /**
- * Desktop builds run the backend in-process over Tauri IPC (`window.liscaDesktop`), so there is
- * no server connection to check or report. Web builds always talk HTTP to a server on their own
- * origin — in development through the Vite proxy, when deployed through the Docker nginx proxy.
+ * A host that provides an in-process backend bridge (`window.liscaDesktop`) has no server
+ * connection to check or report. The Bun fullstack and Docker builds always talk HTTP to a
+ * server on their own origin.
  */
 export function hasEmbeddedBackend(): boolean {
   return typeof window !== "undefined" && "liscaDesktop" in window;

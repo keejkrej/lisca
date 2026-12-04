@@ -1,6 +1,13 @@
 # ADR-0030: WebMCP shares the product contract and transport
 
-- **Status:** accepted
+- **Status:** superseded
+- **Superseded by:** [ADR-0037](0037-native-delivery-cutover.md)
+
+> **Historical record.** ADR-0037 retires the derived OpenAPI contract
+> transport and the `@lisca/mcp` package. The native control crate is the
+> remaining agent-facing surface; this page is kept for the WebMCP decision
+> history.
+
 - **Date:** 2026-11-14
 
 ## Decision

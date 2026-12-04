@@ -7,12 +7,12 @@ use ndarray::{Array, Ix4};
 use ort::session::Session;
 use ort::value::Tensor;
 
+use crate::domain::{FramePayload, SmartSegmentPoint, SmartSegmentRequest, SmartSegmentResponse};
 use crate::image_source;
 use crate::onnx::{
     auto_download_enabled, bundled_models_dirs, ensure_cached_hf_files, workspace_models_dir,
     IMAGENET_MEAN, IMAGENET_STD,
 };
-use crate::protocol::{FramePayload, SmartSegmentPoint, SmartSegmentRequest, SmartSegmentResponse};
 use crate::roi;
 
 use super::frame::{decode_frame_pixels, pixels_to_rgb_u8};
@@ -367,7 +367,7 @@ mod tests {
     use base64::prelude::{Engine as _, BASE64_STANDARD};
 
     use super::*;
-    use crate::protocol::{ContrastWindow, FramePayload, PixelType, SmartSegmentPointLabel};
+    use crate::domain::{ContrastWindow, FramePayload, PixelType, SmartSegmentPointLabel};
 
     fn solid_frame_payload(value: u8) -> FramePayload {
         let width = 64u32;
@@ -409,7 +409,7 @@ mod tests {
         let frame = solid_frame_payload(180);
         let response = segment_mask_on_frame(
             &frame,
-            &[crate::protocol::SmartSegmentPoint {
+            &[crate::domain::SmartSegmentPoint {
                 x: 32.0,
                 y: 24.0,
                 label: SmartSegmentPointLabel::try_from(1.0).expect("label"),

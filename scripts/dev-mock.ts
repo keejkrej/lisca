@@ -1,29 +1,21 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
- * Open the real LiSCA web UI on a fixture workspace.
+ * Open the real LiSCA Bun fullstack UI on a fixture workspace.
  *
  *   pnpm dev:mock
  *   pnpm dev:mock -- --assay killing-death-reporter --stage cropped
  *
- * This is not a demo app. It materializes `@lisca/fixtures` into `.mock`, starts
- * the `lisca-app` server, and starts `@lisca/web` with Vite `--mode mock`, which
- * loads that assay once the server answers. `pnpm dev` does not do this.
+ * This is not a demo app. It materializes `@lisca/fixtures` into `.mock`, then
+ * starts the same Bun + Effect fullstack host as `pnpm dev` on the mock loopback
+ * port and opens `/assay?workspace=...`. There is no Vite mock mode,
+ * second UI, or Axum server.
  */
 import { type ChildProcess } from "node:child_process";
-import { createRequire } from "node:module";
 import { resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
 import { runSync, spawnInherit } from "./node-run.ts";
 
-const require = createRequire(import.meta.url);
-const { LISCA_APP_PORTS } = require("./lisca-dev-ports.cjs") as {
-  LISCA_APP_PORTS: {
-    mock: { publicPort: number; backendPort: number };
-  };
-};
-
-/** Kept in lockstep with `@lisca/fixtures` by `scripts/dev-mock.test.ts`. */
 export const MOCK_ASSAYS = ["transfection", "killing-death-reporter"] as const;
 /** `source` is an image folder, not a workspace, so the UI cannot open it. */
 export const MOCK_STAGES = ["assay", "aligned", "cropped", "annotated", "analyzed"] as const;
@@ -42,6 +34,7 @@ export type ParsedMockArgs =
   | { ok: false; help: boolean; error?: string };
 
 const root = resolve(import.meta.dirname, "..");
+const MOCK_PORT = 18777;
 
 export function defaultMockOut(repoRoot: string): string {
   return resolve(repoRoot, ".mock");
@@ -49,7 +42,7 @@ export function defaultMockOut(repoRoot: string): string {
 
 export function mockUsage(): string {
   return [
-    "Open the real LiSCA web UI on a fixture workspace.",
+    "Open the real LiSCA fullstack UI on a fixture workspace.",
     "",
     "Usage:",
     "  pnpm dev:mock [--assay <assay>] [--stage <stage>] [--out <dir>] [--force]",
@@ -61,8 +54,7 @@ export function mockUsage(): string {
     "A custom --out is left alone unless you also pass --force.",
     "The source stage is not a workspace and cannot be opened.",
     "",
-    `UI:      http://127.0.0.1:${LISCA_APP_PORTS.mock.publicPort}`,
-    `Server:  127.0.0.1:${LISCA_APP_PORTS.mock.backendPort}`,
+    `UI:      http://127.0.0.1:${MOCK_PORT}/assay`,
   ].join("\n");
 }
 
@@ -150,13 +142,7 @@ export function parseMockArgs(argv: string[], repoRoot: string): ParsedMockArgs 
   };
 }
 
-function stopChildren(children: ChildProcess[], signal: NodeJS.Signals): void {
-  for (const child of children) {
-    if (child.exitCode === null && !child.signalCode) child.kill(signal);
-  }
-}
-
-/** Materialize the fixture and start the server plus the mock-mode web UI. Returns a process exit code. */
+/** Materialize the fixture and start the real fullstack host on the mock port. */
 export function startMock(argv: string[], repoRoot = root): number {
   let parsed: ParsedMockArgs;
   try {
@@ -172,20 +158,16 @@ export function startMock(argv: string[], repoRoot = root): number {
     return parsed.help && !parsed.error ? 0 : 1;
   }
 
-  const { publicPort, backendPort } = LISCA_APP_PORTS.mock;
-  const assayJson = resolve(parsed.out, "assay.json");
   console.log(
     [
-      `LiSCA browser mock (${parsed.assay}, ${parsed.stage})`,
+      `LiSCA fixture (${parsed.assay}, ${parsed.stage})`,
       `Workspace  ${parsed.out}`,
-      `UI         http://127.0.0.1:${publicPort}`,
-      `Server     http://127.0.0.1:${backendPort}`,
-      "Opens this fixture on Metadata once the server can read it.",
+      `UI         http://127.0.0.1:${MOCK_PORT}/assay`,
+      "The same Bun fullstack host opens this fixture; no Vite or Axum server is used.",
     ].join("\n"),
   );
 
   const fixtureArgs = [
-    "--experimental-strip-types",
     resolve(repoRoot, "scripts/run-jiti.ts"),
     resolve(repoRoot, "packages/fixtures/src/cli.ts"),
     "--assay",
@@ -196,72 +178,29 @@ export function startMock(argv: string[], repoRoot = root): number {
     parsed.out,
   ];
   if (parsed.force) fixtureArgs.push("--force");
-  runSync(process.execPath, fixtureArgs, { cwd: repoRoot });
+  runSync(process.execPath, ["--experimental-strip-types", ...fixtureArgs], { cwd: repoRoot });
 
-  const killScript = resolve(repoRoot, "scripts/kill-tcp-listener.cjs");
-  runSync(process.execPath, [killScript, String(publicPort)]);
-  runSync(process.execPath, [killScript, String(backendPort)]);
-
-  const children: ChildProcess[] = [];
-  let stopping = false;
-  const stop = (signal: NodeJS.Signals) => {
-    if (stopping) return;
-    stopping = true;
-    stopChildren(children, signal);
-  };
-  const onChildExit = (code: number | null, signal: NodeJS.Signals | null) => {
-    if (stopping) return;
-    stop(signal ?? "SIGTERM");
-    process.exit(code ?? (signal ? 0 : 1));
-  };
-
-  const vitePlusCli = fileURLToPath(import.meta.resolve("vite-plus/bin"));
-  children.push(
-    spawnInherit(
-      "cargo",
-      [
-        "watch",
-        "-w",
-        ".",
-        "-w",
-        "../../crates/lisca",
-        "-w",
-        "../../Cargo.toml",
-        "-w",
-        "../../Cargo.lock",
-        "-x",
-        "run -p lisca-app",
-      ],
-      {
-        cwd: resolve(repoRoot, "apps/server"),
-        env: { ...process.env, PORT: String(backendPort) },
-      },
-    ),
-    spawnInherit(
-      process.execPath,
-      [vitePlusCli, "dev", "--mode", "mock", "--port", String(publicPort), "--strictPort"],
-      {
-        cwd: resolve(repoRoot, "apps/web"),
-        env: {
-          ...process.env,
-          VITE_LISCA_MOCK: "1",
-          VITE_LISCA_MOCK_ASSAY: assayJson,
-        },
-      },
-    ),
+  const child: ChildProcess = spawnInherit(
+    "bun",
+    [
+      resolve(repoRoot, "scripts/dev.ts"),
+      "--port",
+      String(MOCK_PORT),
+      "--workspace",
+      parsed.out,
+      "--open",
+    ],
+    { cwd: repoRoot, env: process.env },
   );
 
-  for (const child of children) {
-    child.on("exit", onChildExit);
-  }
-  process.on("SIGINT", () => {
-    stop("SIGINT");
-    process.exit(0);
+  child.on("exit", (code) => {
+    process.exit(code ?? 0);
   });
-  process.on("SIGTERM", () => {
-    stop("SIGTERM");
-    process.exit(0);
-  });
+  const stop = (signal: NodeJS.Signals) => {
+    if (child.exitCode === null && child.signalCode === null) child.kill(signal);
+  };
+  process.on("SIGINT", () => stop("SIGINT"));
+  process.on("SIGTERM", () => stop("SIGTERM"));
   return 0;
 }
 

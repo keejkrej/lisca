@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rasterize assets/brand/apps/lisca/icon.svg into web favicons and the Tauri icon
+# Rasterize assets/brand/apps/lisca/icon.svg into web favicons and the Rune icon
 # set that desktop packaging / GitHub Releases use.
 set -euo pipefail
 
@@ -152,18 +152,8 @@ write_png() {
   local src="$1"
   local dest="$2"
   local size="$3"
-  # Tauri requires 8-bit RGBA; ImageMagick otherwise writes gray/palette PNGs.
+  # Keep 8-bit RGBA so downstream icon tools get a predictable PNG.
   magick "$src" -resize "${size}x${size}" -type TrueColorAlpha -define png:color-type=6 PNG32:"$dest"
-}
-
-write_tauri_pngs() {
-  local src="$1"
-  local icons="$2"
-  write_png "$src" "$icons/32x32.png" 32
-  write_png "$src" "$icons/64x64.png" 64
-  write_png "$src" "$icons/128x128.png" 128
-  write_png "$src" "$icons/128x128@2x.png" 256
-  write_png "$src" "$icons/icon.png" 512
 }
 
 app="$brand/apps/$product"
@@ -182,26 +172,18 @@ write_png "$rounded" "$app/icon.png" 512
 write_png "$app/icon-1024.png" "$app/favicon.png" 48
 write_ico "$rounded" "$app/icon.ico" 256 128 64 48 32 16
 write_ico "$app/favicon.png" "$app/favicon.ico" 48 32 16
-
-icons="$root/apps/desktop/src-tauri/icons"
-mkdir -p "$icons"
-write_tauri_pngs "$rounded" "$icons"
-write_ico "$rounded" "$icons/icon.ico" 256 128 64 48 32 16
 # icns applies the Swift mask itself, so it starts from the square master.
-write_icns "$app/icon-1024.png" "$icons/icon.icns"
+write_icns "$app/icon-1024.png" "$brand/AppIcon.icns"
 rm -rf "$round_dir"
 
 echo "generated LiSCA icons"
 
-# Landing and shared Vite publicDir fall back to the app icon.
+# Landing and shared assets fall back to the app icon.
 cp "$brand/apps/lisca/icon.png" "$brand/icon.png"
 cp "$brand/apps/lisca/icon.png" "$brand/adaptive-icon.png"
 cp "$brand/apps/lisca/icon.png" "$brand/splash-icon.png"
 cp "$brand/apps/lisca/favicon.png" "$brand/favicon.png"
 cp "$brand/apps/lisca/icon.ico" "$brand/icon.ico"
 cp "$brand/apps/lisca/favicon.ico" "$brand/favicon.ico"
-if [ -f "$root/apps/desktop/src-tauri/icons/icon.icns" ]; then
-  cp "$root/apps/desktop/src-tauri/icons/icon.icns" "$brand/AppIcon.icns"
-fi
 
-echo "Done. Desktop packaging reads apps/desktop/src-tauri/icons."
+echo "Done. Rune packaging reads assets/brand/AppIcon.icns and assets/brand/icon.ico."

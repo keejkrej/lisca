@@ -1,0 +1,32 @@
+{
+  "identifier": "com.lisca.app",
+  "productName": "LiSCA",
+  "version": "0.6.1",
+  "rune": {
+    "package": "lisca-rune",
+    "binary": "lisca-rune"
+  },
+  "macos": {
+    "bundleName": "LiSCA.app",
+    "executableName": "lisca-rune",
+    "minimumSystemVersion": "13.0",
+    "category": "public.app-category.productivity",
+    "icon": "assets/brand/AppIcon.icns",
+    "copyright": "Copyright © 2026 LiSCA"
+  },
+  "linux": {
+    "binaryName": "lisca-rune",
+    "categories": "Science;Education;",
+    "comment": "Live-cell single-cell analysis for time-lapse microscopy"
+  },
+  "windows": {
+    "executableName": "lisca-rune",
+    "publisher": "LiSCA"
+  },
+  "updater": {
+    "publicKey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ2NEMyQjUxMzlDMkQwQTAKUldTZzBNSTVVU3RNMW9QWlNYTDBNZDQ2U2t6b3ZpejZGYkRUMjVOTkU0L2N5ay9vZkRsZG05cTAK",
+    "endpoint": "https://github.com/keejkrej/lisca/releases/download/lisca-update/latest.json",
+    "legacyEndpoint": "https://github.com/keejkrej/lisca/releases/download/studio-update/latest.json",
+    "requireSignedVersion": true
+  }
+}

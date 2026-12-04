@@ -1,0 +1,27 @@
+[package]
+name = "lisca-runtime"
+version.workspace = true
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Transport-free, stateful LiSCA runtime: task scheduling, crop, analysis, and inference."
+
+[lints]
+workspace = true
+
+[dependencies]
+# `app` enables the assay kernels (transfection, killing, binding) the analysis
+# DAG builders run.
+lisca = { workspace = true, features = ["app"] }
+# Inference is reached through the public `lisca::inference::InferenceService`;
+# no axum type or process-global provider switch appears in this crate.
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid = { workspace = true, features = ["v4", "v5"] }
+
+[dev-dependencies]
+image.workspace = true
+tempfile = "3"

@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::protocol::{FrameRequest, WorkspaceScan};
+use crate::domain::{FrameRequest, WorkspaceScan};
 
 use super::{frame::load_image_frame, RawFrame};
 

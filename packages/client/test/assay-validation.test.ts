@@ -1,7 +1,6 @@
 import { ASSAY_TYPE, type AppAssaySampleRow } from "@lisca/contracts/assay";
 import { describe, expect, it } from "vite-plus/test";
 
-import { createInitialAppWizardState } from "../src/atoms/app-ui";
 import {
   duplicateSampleNames,
   validateAssayForAnalysis,
@@ -9,9 +8,22 @@ import {
   validAssaySamples,
 } from "../src/app/assay-validation";
 
+const initial = {
+  name: "",
+  dataPath: "",
+  workspacePath: "",
+  intervalValue: 10,
+  intervalUnit: "minute" as const,
+  samples: [
+    { id: "sample:0", name: "", positions: "", segmentation: "", signal: "" },
+    { id: "sample:1", name: "", positions: "", segmentation: "", signal: "" },
+  ],
+  segmentationChannel: "",
+  signalChannel: "",
+};
+
 describe("assay validation", () => {
   it("validates identity fields", () => {
-    const initial = createInitialAppWizardState();
     expect(
       validAssayIdentity({
         name: initial.name,
@@ -29,7 +41,6 @@ describe("assay validation", () => {
   });
 
   it("validates sample rows", () => {
-    const initial = createInitialAppWizardState();
     const samples = initial.samples.map((row, index) =>
       Object.assign({}, row, {
         name: row.name || `sample-${index}`,
@@ -42,7 +53,6 @@ describe("assay validation", () => {
   });
 
   it("reports missing assay and incomplete steps", () => {
-    const initial = createInitialAppWizardState();
     const result = validateAssayForAnalysis({
       assayId: null,
       name: initial.name,
@@ -62,7 +72,6 @@ describe("assay validation", () => {
   });
 
   it("accepts a complete wizard snapshot", () => {
-    const initial = createInitialAppWizardState();
     const samples = initial.samples.map((row, index) =>
       Object.assign({}, row, {
         name: row.name || `sample-${index}`,

@@ -1,20 +1,22 @@
 /** @typedef {typeof DESKTOP_PRODUCTS[keyof typeof DESKTOP_PRODUCTS]} DesktopProductConfig */
 
-const { LISCA_APP_PORTS } = require("./lisca-dev-ports.cjs");
+const product = require("../apps/desktop/product.json");
 
 /**
- * The one shipped desktop product. `desktopDir` is the repo-relative Tauri app
- * directory; `webPkg` is the web frontend its installer embeds.
+ * The one shipped desktop product. Release identity (identifier, name,
+ * version, feeds) lives in `apps/desktop/product.json`. This table adds only
+ * the dev port and the Rune package/binary names; there is no Tauri shell,
+ * frontend package, or backend port.
  */
 const DESKTOP_PRODUCTS = {
   lisca: {
-    webPkg: "@lisca/web",
     desktopDir: "apps/desktop",
-    port: LISCA_APP_PORTS.lisca.publicPort,
-    backendPort: LISCA_APP_PORTS.lisca.backendPort,
-    appId: "com.lisca.app",
-    productName: "LiSCA",
-    executableName: "lisca",
+    port: 18767,
+    appId: product.identifier,
+    productName: product.productName,
+    version: product.version,
+    runePackage: product.rune.package,
+    runeBinary: product.rune.binary,
   },
 };
 

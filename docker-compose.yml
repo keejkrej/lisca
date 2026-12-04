@@ -1,20 +1,20 @@
-# Host data: /var/lisca/{workspace,source,config} bind-mounted under /root/.
-# Bootstrap: sudo ./scripts/setup-lisca-host.sh
+# Host data under /var/lisca by default. Bootstrap: sudo ./scripts/setup-lisca-host.sh
 #
-# LiSCA is the one service: `docker compose up --build` starts it.
+# LiSCA is the one service: `docker compose up --build` starts it. The image
+# runs the Bun + Effect fullstack host on loopback and exposes only nginx on
+# PUBLIC_PORT. Workspaces are opened by path under /root/workspace; sources are
+# read-only under /root/source. Config (including the on-demand model folder)
+# stays under /root/.lisca; downloaded runtimes and model caches use /root/.cache.
 #
-# Build cache: Dockerfile uses BuildKit cache mounts (pnpm, cargo) and cargo-chef
-# dependency layers. Requires BuildKit (default in Docker 23+). Rebuilds after
-# source edits reuse registry/target/vite caches; avoid `--no-cache` unless
-# debugging images.
-#
-# In the UI, pick workspace paths like /root/workspace/<your-run-folder> and sources under /root/source/.
-# Profiles and memory use /root/.lisca (same layout as desktop ~/.lisca).
+# Build cache: Dockerfile uses BuildKit cache mounts (pnpm, cargo). Requires
+# BuildKit (default in Docker 23+). Rebuilds after source edits reuse the
+# registry/target caches; avoid `--no-cache` unless debugging images.
 
 x-lisca-volumes: &lisca-volumes
   - ${LISCA_ROOT:-/var/lisca}/workspace:/root/workspace
   - ${LISCA_ROOT:-/var/lisca}/source:/root/source:ro
   - ${LISCA_ROOT:-/var/lisca}/config:/root/.lisca
+  - ${LISCA_ROOT:-/var/lisca}/cache:/root/.cache
 
 services:
   lisca:
@@ -24,9 +24,19 @@ services:
       args:
         PUBLIC_PORT: 18767
     ports:
-      # Bind all interfaces so lab machines on the LAN can reach the app.
-      - "0.0.0.0:18767:18767"
+      # Loopback by default: the fullstack host has no authentication, so
+      # publishing it on every LAN interface would expose workspace files and
+      # native file writes to the network. Use an SSH tunnel
+      # (`ssh -L 18767:localhost:18767 user@host`) or put an authenticated
+      # reverse proxy in front of a separately configured listener. Do not
+      # change this to 0.0.0.0 without adding authentication.
+      - "127.0.0.1:${PUBLIC_PORT:-18767}:18767"
     environment:
       PUBLIC_PORT: 18767
+      FULLSTACK_PORT: 18867
+      # Only the two bind mounts are readable/writable through the host API.
+      # The file, source, workspace, and native write routes realpath against
+      # this list; a request cannot add its own root.
+      LISCA_FS_ROOTS: /root/workspace:/root/source
     volumes: *lisca-volumes
     restart: unless-stopped

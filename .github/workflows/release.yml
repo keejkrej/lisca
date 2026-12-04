@@ -1,7 +1,7 @@
 name: Release
 
 # Stable channel. One tag publishes LiSCA:
-#   lisca-v* ships LiSCA.
+#   lisca-v* ships LiSCA (Rune desktop shell).
 # Test installers come from Desktop build (workflow_dispatch) and are not releases
 # or auto-update sources.
 # Notebook zips ship from notebooks-v* tags via release-jupyternotebook.yml, not this workflow.
@@ -50,7 +50,7 @@ jobs:
         with:
           generate_release_notes: true
           body: |
-            ${{ steps.app.outputs.label }} installers.
+            ${{ steps.app.outputs.label }} installers (native Rune desktop shell).
 
             | App | macOS | Windows | Linux |
             | --- | --- | --- | --- |

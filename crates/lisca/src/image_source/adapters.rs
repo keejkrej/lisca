@@ -3,7 +3,7 @@ use std::{collections::HashMap, path::Path};
 use czi::CziFile;
 use nd2::Nd2File;
 
-use crate::protocol::{AlignerSource, ContrastWindow, FrameRequest, ImageSource, WorkspaceScan};
+use crate::domain::{AlignerSource, ContrastWindow, FrameRequest, ImageSource, WorkspaceScan};
 
 use super::{folder::SeriesDataset, RawFrame};
 

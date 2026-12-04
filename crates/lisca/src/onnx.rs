@@ -143,10 +143,11 @@ fn ensure_cached_hf_files_in(
     Ok(target_dir)
 }
 
-/// Model roots next to a packaged server binary.
+/// Model roots next to a packaged desktop binary.
 ///
-/// Desktop installers place the server at `<resource_dir>/server/<bin>`.
-/// Models dropped beside the binary or under `<config_dir>/models` are also accepted.
+/// Desktop installers place the Rune binary under the bundle's executable
+/// directory. Models dropped beside the binary or under `<resource_dir>/models`
+/// are also accepted.
 pub(crate) fn models_dirs_near_executable(exe: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(exe_dir) = exe.parent() {
@@ -217,12 +218,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn models_dirs_near_packaged_server_include_resource_models() {
-        let exe = Path::new("/usr/lib/lisca/server/lisca-server");
+    fn models_dirs_near_packaged_desktop_binary_include_resource_models() {
+        let exe = Path::new("/usr/lib/lisca/lisca-rune");
         let dirs = models_dirs_near_executable(exe);
+        assert!(dirs.contains(&PathBuf::from("/usr/lib/models")));
         assert!(dirs.contains(&PathBuf::from("/usr/lib/lisca/models")));
-        assert!(dirs.contains(&PathBuf::from("/usr/lib/lisca/server/models")));
-        assert!(dirs.contains(&PathBuf::from("/usr/lib/lisca/server/resources/models")));
+        assert!(dirs.contains(&PathBuf::from("/usr/lib/lisca/resources/models")));
     }
 
     #[test]

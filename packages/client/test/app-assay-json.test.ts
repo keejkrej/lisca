@@ -1,9 +1,14 @@
 import { ASSAY_TYPE, POSITION_INDEX_VERSION, type AppAssaySampleRow } from "@lisca/contracts/assay";
 import { describe, expect, test } from "vite-plus/test";
 
-import { buildAppAssayJson, parseAppAssayJson } from "../src/atoms/app-ui";
+import { buildAppAssayJson, parseAppAssayJson } from "../src/app/app-assay-json";
+import { sampleRowFromDisk, sampleRowToDisk } from "../src/app/sample-positions";
 
 type BuildInput = Parameters<typeof buildAppAssayJson>[0];
+
+function parse(json: unknown) {
+  return parseAppAssayJson(JSON.stringify(json), sampleRowFromDisk, sampleRowToDisk);
+}
 
 function row(id: string, name: string, segmentation: string, signal: string): AppAssaySampleRow {
   return { id, name, positions: "0:1", segmentation, signal };
@@ -22,6 +27,7 @@ function build(samples: AppAssaySampleRow[], analysis?: BuildInput["analysis"]) 
     samples,
     analysis,
     channelDefaults: { segmentation: "0", signal: "1" },
+    sampleRowToDisk,
   });
 }
 
@@ -52,7 +58,7 @@ describe("app assay.json samples", () => {
 
   test("round-trips sampleChannels by sample name when loading assay.json", () => {
     const json = build([row("a", "Control", "0", "1"), row("b", "CAR-T", "2", "1,3")]);
-    expect(parseAppAssayJson(JSON.stringify(json))).toEqual(json);
+    expect(parse(json)).toEqual(json);
   });
 
   test("drops retired max onset from legacy transfection assays without changing channel settings", () => {
@@ -62,7 +68,7 @@ describe("app assay.json samples", () => {
       type: ASSAY_TYPE.TRANSFECTION,
       analysis: { ...json.analysis, maxOnsetMinutes: 0 },
     };
-    expect(parseAppAssayJson(JSON.stringify(legacy))).toEqual({
+    expect(parse(legacy)).toEqual({
       ...json,
       type: ASSAY_TYPE.TRANSFECTION,
     });
@@ -81,12 +87,11 @@ describe("app assay.json samples", () => {
       intervalUnit: "minute",
       samples: [row("a", "Control", "0", "1")],
       channelDefaults: { segmentation: "0", signal: "1" },
+      sampleRowToDisk,
       positionIndexVersion: POSITION_INDEX_VERSION,
     });
     expect(versioned.positionIndexVersion).toBe(POSITION_INDEX_VERSION);
-    expect(parseAppAssayJson(JSON.stringify(versioned)).positionIndexVersion).toBe(
-      POSITION_INDEX_VERSION,
-    );
+    expect(parse(versioned).positionIndexVersion).toBe(POSITION_INDEX_VERSION);
   });
 
   test("writes Picasso detection knobs for LNP binding and omits them for killing", () => {
@@ -101,6 +106,7 @@ describe("app assay.json samples", () => {
       intervalUnit: "minute",
       samples: [row("a", "bound", "0", "1")],
       channelDefaults: { segmentation: "0", signal: "1" },
+      sampleRowToDisk,
     });
     expect(binding.analysis).toEqual({
       channels: { segmentation: 0, signal: [1] },

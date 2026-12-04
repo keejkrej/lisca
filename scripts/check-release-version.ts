@@ -53,32 +53,15 @@ function readJsonVersion(path: string): string {
   return contents.version;
 }
 
-function readCargoPackageVersion(path: string): string {
-  const contents = readFileSync(path, "utf8");
-  const packageStart = contents.indexOf("[package]");
-  const afterPackageHeader =
-    packageStart >= 0 ? contents.slice(packageStart + "[package]".length) : "";
-  const nextSection = afterPackageHeader.search(/^\[[^\]]+\]\s*$/m);
-  const packageSection =
-    nextSection >= 0 ? afterPackageHeader.slice(0, nextSection) : afterPackageHeader;
-  const version = packageSection
-    ? /^version\s*=\s*"([^"]+)"\s*$/m.exec(packageSection)?.[1]
-    : undefined;
-  if (!version) {
-    throw new Error(`Missing [package] version in ${path}.`);
-  }
-  return version;
-}
-
 export function desktopReleaseVersions(root: string): ReleaseVersionEntry[] {
   const desktopRoot = resolve(root, "apps", "desktop");
   const packageJson = resolve(desktopRoot, "package.json");
-  const cargoToml = resolve(desktopRoot, "src-tauri", "Cargo.toml");
-  const tauriConfig = resolve(desktopRoot, "src-tauri", "tauri.conf.json");
+  // The canonical release identity. The Rune shell and the native packager
+  // read this file; no Tauri manifest takes part in a release bump.
+  const productJson = resolve(desktopRoot, "product.json");
   return [
     { path: packageJson, version: readJsonVersion(packageJson) },
-    { path: cargoToml, version: readCargoPackageVersion(cargoToml) },
-    { path: tauriConfig, version: readJsonVersion(tauriConfig) },
+    { path: productJson, version: readJsonVersion(productJson) },
   ];
 }
 

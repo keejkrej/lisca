@@ -21,7 +21,7 @@ mod tests {
     use serde_json::json;
     use tiff::encoder::{colortype, TiffEncoder};
 
-    use crate::protocol::{AnnotationLabel, RoiFrameAnnotationPayload, RoiFrameRequest};
+    use crate::domain::{AnnotationLabel, RoiFrameAnnotationPayload, RoiFrameRequest};
 
     use super::*;
 

@@ -1,50 +1,20 @@
+# The one external listener. It forwards the whole product surface to the Bun
+# fullstack host on loopback; nginx does not serve an SPA or proxy retired Axum
+# namespaces. Bun itself never listens on a wildcard address.
 server {
     listen ${PUBLIC_PORT};
-    root /srv/web;
-    index index.html;
+    server_name _;
 
-    location /fs/ {
-        proxy_pass http://127.0.0.1:${PORT};
-        proxy_set_header Host $host;
-    }
-
-    location /align/ {
-        proxy_pass http://127.0.0.1:${PORT};
-        proxy_set_header Host $host;
-    }
-
-    location /annotate/ {
-        proxy_pass http://127.0.0.1:${PORT};
-        proxy_set_header Host $host;
-    }
-
-    location /app/ {
-        proxy_pass http://127.0.0.1:${PORT};
-        proxy_set_header Host $host;
-    }
-
-    location /profile/ {
-        proxy_pass http://127.0.0.1:${PORT};
-        proxy_set_header Host $host;
-    }
-
-    location /memory/ {
-        proxy_pass http://127.0.0.1:${PORT};
-        proxy_set_header Host $host;
-    }
-
-    # `GET /tasks` lists Tasks; `/tasks/...` covers Task and Step detail and commands.
-    location = /tasks {
-        proxy_pass http://127.0.0.1:${PORT};
-        proxy_set_header Host $host;
-    }
-
-    location /tasks/ {
-        proxy_pass http://127.0.0.1:${PORT};
-        proxy_set_header Host $host;
-    }
+    client_max_body_size 256m;
 
     location / {
-        try_files $uri $uri/ /index.html;
+        proxy_pass http://127.0.0.1:${FULLSTACK_PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
     }
 }

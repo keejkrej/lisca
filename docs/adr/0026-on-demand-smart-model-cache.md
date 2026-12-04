@@ -15,5 +15,5 @@ Resolving `LISCA_SMART_SEGMENT_MODEL` and checkout `models/` first, then caching
 
 ## Looks like a bug when
 
-- `scripts/package-tauri.ts` builds desktop installers without copying `models/` into `src-tauri/resources`, yet Smart segment succeeds on a clean machine on first click.
+- The then-current desktop packager built installers without copying `models/` into its resources, yet Smart segment succeeded on a clean machine on first click. The packager is now `scripts/package-lisca.ts` (ADR-0037).
 - Align Selection shows `Log-std exclude` without a `Smart exclude` button while `python/src/lisca/services/smart_exclusion_*` still exists for offline training.

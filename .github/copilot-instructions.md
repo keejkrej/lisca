@@ -1,22 +1,22 @@
 # Copilot review instructions
 
-LiSCA is a pnpm/Vite+ and Cargo monorepo: one Effect UI web app, an Axum server,
-and a Tauri desktop shell. `AGENTS.md` (symlinked as `CLAUDE.md`) holds the full repository
-guidelines; `docs/adr/` records deliberate choices.
+LiSCA is a pnpm/Bun and Cargo monorepo: one Bun + Effect fullstack host and one
+pure-Rust Rune desktop shell. `AGENTS.md` (symlinked as `CLAUDE.md`) holds the full
+repository guidelines; `docs/adr/` records deliberate choices.
 
 When reviewing a pull request, prioritize correctness bugs and regressions over style. Formatting
 and lint are enforced by CI (`pnpm run fmt:check`, `pnpm run check`), so do not comment on them.
 
 Flag in particular:
 
-- Behavior that contradicts an accepted ADR in `docs/adr/` (for example: web builds must call the
-  server on their own origin with relative URLs, with no base-URL override or CORS; desktop builds
-  use Tauri IPC). Cite the ADR.
+- Behavior that contradicts an accepted ADR in `docs/adr/` (for example: the Bun host binds
+  loopback only and nginx is the Docker listener; Rune calls the native core in process; there is
+  no Axum/Tauri fallback). Cite the ADR.
 - `fetch` called from UI components; network access belongs in `@lisca/client`.
-- Contract changes in `packages/contracts` without regenerated `openapi.json`,
-  `contract.schema.json`, and `crates/lisca/src/protocol/generated.rs`.
-- A new server route prefix not proxied by both the Vite dev proxy
-  (`scripts/lisca-dev-ports.cjs`) and `docker/nginx.conf.template`.
+- Native interface changes that skip `scripts/check-native-interface.ts` or change
+  `INTERFACE_VERSION` without a new DTO version.
+- A new docker proxy prefix. `docker/nginx.conf.template` forwards only `/` to the Bun host;
+  retired Axum namespaces must not return.
 - Behavior changes without a focused regression test (Vitest `*.test.ts(x)`, Rust
   `crates/<crate>/tests/`, Python `python/tests/test_*.py`).
 - Desktop release manifests whose versions drift from the shared release version

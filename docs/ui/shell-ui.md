@@ -235,11 +235,12 @@ immediately by the optional Expert checkmark toggle (Show/Edit family); its righ
 only the theme toggle, plus a server alert when the server is unreachable. Expert is rendered only on
 routes with an expert body and never belongs in a scrolling rail.
 
-Server status is exception-only. Desktop (Tauri) builds run the backend in-process over IPC and never
-show it. Web builds (Vite dev proxy or the Docker nginx proxy) probe the server with a heartbeat;
-after about 2 s of failures a “Server unreachable” chip appears. Its popover explains that nothing is
-lost, gives the dev or deployment recovery hint, and offers Retry now, while the app keeps retrying
-and hides the chip as soon as the server answers. Never show a healthy “Connected” state.
+Server status is exception-only. The Rune desktop calls the native core in process and never shows
+it. The Bun fullstack host serves the product and its own transport; Docker's nginx listener forwards
+only to that loopback host. After about 2 s of failures a “Server unreachable” chip appears. Its
+popover explains that nothing is lost, gives the dev or deployment recovery hint, and offers Retry
+now, while the app keeps retrying and hides the chip as soon as the host answers. Never show a
+healthy “Connected” state.
 
 Classic sidebars and horizontal docks keep their established layouts when still needed outside the
 instrument stage:
