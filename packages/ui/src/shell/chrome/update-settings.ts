@@ -15,9 +15,7 @@ type UpdateBridge = {
 };
 
 const PRODUCT_LABEL: Record<string, string> = {
-  aligner: "Aligner",
-  annotator: "Annotator",
-  studio: "Studio",
+  lisca: "LiSCA",
 };
 
 function desktopUpdateBridge(): UpdateBridge | null {
@@ -137,8 +135,8 @@ const DesktopSettingsMessage = UiSchema.TaggedEnum({
 });
 
 /**
- * Desktop-only settings for Aligner and Annotator. The web app has no updater,
- * so the button stays hidden there. Studio uses its own tabbed settings dialog.
+ * Desktop-only update settings. The web app has no updater,
+ * so the button stays hidden there. LiSCA uses its own tabbed settings dialog.
  */
 export const DesktopUpdateSettings = Html.component({
   name: "DesktopUpdateSettings",

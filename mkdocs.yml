@@ -1,5 +1,5 @@
-site_name: LISCA user manual
-site_description: How LISCA analyses time-lapse microscopy of cells on micropattern arrays.
+site_name: LiSCA user manual
+site_description: How LiSCA analyses time-lapse microscopy of cells on micropattern arrays.
 site_url: https://keejkrej.github.io/lisca/
 repo_url: https://github.com/keejkrej/lisca
 repo_name: keejkrej/lisca
@@ -38,8 +38,8 @@ extra_javascript:
 nav:
   - Home: index.md
   - The workflow: workflow.md
-  - Studio, then the notebooks: paths.md
-  - Drive Studio with Claude Code: agents.md
+  - LiSCA, then the notebooks: paths.md
+  - Drive LiSCA with Claude Code: agents.md
   - Assays:
       - Transfection kinetics: assays/transfection.md
       - PI death reporter: assays/pi-death.md

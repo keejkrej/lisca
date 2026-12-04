@@ -1,6 +1,6 @@
-//! Automatic micropattern-grid detection ("auto-align") for the Aligner.
+//! Automatic micropattern-grid detection ("auto-align") for the LiSCA Align stage.
 //!
-//! The Aligner UI derives the pattern lattice from pointer gestures. Agents and
+//! The LiSCA Align stage derives the pattern lattice from pointer gestures. Agents and
 //! scripted runs cannot drive a canvas, so this CLI recovers the same grid from a
 //! single frame and optionally persists it exactly like the *Save bbox* action.
 //!

@@ -1,10 +1,10 @@
-# Studio, then the notebooks
+# LiSCA, then the notebooks
 
-Define the assay and align in Studio. Crop and transfection analysis can continue in the Jupyter notebooks. The notebooks read `assay.json` and the ROI boxes. They do not ask for samples again.
+Define the assay and align in LiSCA. Crop and transfection analysis can continue in the Jupyter notebooks. The notebooks read `assay.json` and the ROI boxes. They do not ask for samples again.
 
-Death reporter, engagement, and LNP binding finish in Studio.
+Death reporter, engagement, and LNP binding finish in LiSCA.
 
-## In Studio
+## In LiSCA
 
 1. Choose **Transfection**.
 2. On **Metadata**, set the image source, the output folder, the interval, the channels, and each sample. Save. Those fields are the assay.
@@ -23,14 +23,14 @@ Sample positions are the labels from the acquisition. A Nikon or Zeiss file usua
 
 Open the same output folder.
 
-1. `crop.ipynb` crops the ND2 or CZI from Metadata, and only the positions that have a saved grid. Crop a TIFF folder in Studio, then continue with the next notebook.
-2. `analyze.ipynb` runs segment, traces, AUC, and the fit from `assay.json`. Segment uses the same Otsu settings as Studio (variation radius 2, Gaussian sigma 1) when Skip segmentation is off.
+1. `crop.ipynb` crops the ND2 or CZI from Metadata, and only the positions that have a saved grid. Crop a TIFF folder in LiSCA, then continue with the next notebook.
+2. `analyze.ipynb` runs segment, traces, AUC, and the fit from `assay.json`. Segment uses the same Otsu settings as LiSCA (variation radius 2, Gaussian sigma 1) when Skip segmentation is off.
 3. `results.ipynb` writes the tables and plots for the samples already in `assay.json`.
 
 Change a sample or a channel on Metadata, save, and re-run from crop when the position list changed. Re-run `results.ipynb` Plots on their own when only the figures should change.
 
 ### If the notebooks report incomplete trace coverage
 
-AUC, Fit, and Results check for one trace CSV per configured position and signal channel. If Traces stopped early, finish the crop and rerun Traces before continuing. For an intentional subset, assign only those positions on Studio Metadata. Move any old trace CSVs outside the new scope out of `analysis/` before continuing.
+AUC, Fit, and Results check for one trace CSV per configured position and signal channel. If Traces stopped early, finish the crop and rerun Traces before continuing. For an intentional subset, assign only those positions on LiSCA Metadata. Move any old trace CSVs outside the new scope out of `analysis/` before continuing.
 
 If Excel export fails (for example, Windows denies access to a temporary file), the analysis CSVs are still available. You can run Plots separately and retry Tables later.

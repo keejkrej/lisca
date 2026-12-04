@@ -10,7 +10,7 @@ import { cn } from "../../lib/utils";
 export const ShellThemeModeSchema = Schema.Literals(["light", "dark"]);
 export type ShellThemeMode = typeof ShellThemeModeSchema.Type;
 
-const LiscaAppIdSchema = Schema.Literals(["aligner", "annotator", "studio"]);
+const LiscaAppIdSchema = Schema.Literal("lisca");
 
 const DEFAULT_STORAGE_KEY = "lisca-shell-theme";
 

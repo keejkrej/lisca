@@ -1,8 +1,7 @@
 # Host data: /var/lisca/{workspace,source,config} bind-mounted under /root/.
 # Bootstrap: sudo ./scripts/setup-lisca-host.sh
 #
-# Profiles: `.env` sets COMPOSE_PROFILES=all so `docker compose up --build` starts every app.
-# Single app: COMPOSE_PROFILES=studio docker compose up --build
+# LiSCA is the one service: `docker compose up --build` starts it.
 #
 # Build cache: Dockerfile uses BuildKit cache mounts (pnpm, cargo) and cargo-chef
 # dependency layers. Requires BuildKit (default in Docker 23+). Rebuilds after
@@ -10,60 +9,24 @@
 # debugging images.
 #
 # In the UI, pick workspace paths like /root/workspace/<your-run-folder> and sources under /root/source/.
-# Studio profiles/memory use /root/.lisca (same layout as desktop ~/.lisca).
+# Profiles and memory use /root/.lisca (same layout as desktop ~/.lisca).
 
 x-lisca-volumes: &lisca-volumes
-  - ${LISCA_ROOT:-/var/lisca}/workspace:/root/workspace
-  - ${LISCA_ROOT:-/var/lisca}/source:/root/source:ro
-
-x-lisca-studio-volumes: &lisca-studio-volumes
   - ${LISCA_ROOT:-/var/lisca}/workspace:/root/workspace
   - ${LISCA_ROOT:-/var/lisca}/source:/root/source:ro
   - ${LISCA_ROOT:-/var/lisca}/config:/root/.lisca
 
 services:
-  aligner:
-    profiles: [aligner, all]
+  lisca:
     build:
       context: .
       dockerfile: docker/Dockerfile
       args:
-        PRODUCT: aligner
-        PUBLIC_PORT: 18765
-    ports:
-      # Bind all interfaces so lab machines on the LAN can reach the app.
-      - "0.0.0.0:18765:18765"
-    environment:
-      PUBLIC_PORT: 18765
-    volumes: *lisca-volumes
-    restart: unless-stopped
-
-  annotator:
-    profiles: [annotator, all]
-    build:
-      context: .
-      dockerfile: docker/Dockerfile
-      args:
-        PRODUCT: annotator
-        PUBLIC_PORT: 18766
-    ports:
-      - "0.0.0.0:18766:18766"
-    environment:
-      PUBLIC_PORT: 18766
-    volumes: *lisca-volumes
-    restart: unless-stopped
-
-  studio:
-    profiles: [studio, all]
-    build:
-      context: .
-      dockerfile: docker/Dockerfile
-      args:
-        PRODUCT: studio
         PUBLIC_PORT: 18767
     ports:
+      # Bind all interfaces so lab machines on the LAN can reach the app.
       - "0.0.0.0:18767:18767"
     environment:
       PUBLIC_PORT: 18767
-    volumes: *lisca-studio-volumes
+    volumes: *lisca-volumes
     restart: unless-stopped

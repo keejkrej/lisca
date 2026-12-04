@@ -12,16 +12,7 @@ export {
   type AppShellCompound,
   type AppShellOptions,
 } from "./layout/shell";
-export {
-  ShellNavbar,
-  type ShellNavbarAlignerOptions,
-  type ShellNavbarAlignerProps,
-  type ShellNavbarAnnotatorOptions,
-  type ShellNavbarAnnotatorProps,
-  type ShellNavbarCompound,
-  type ShellNavbarOptions,
-  type ShellNavbarProps,
-} from "./chrome/navbar";
+export { ShellNavbar, type ShellNavbarOptions, type ShellNavbarProps } from "./chrome/navbar";
 export {
   ShellAgentActivity,
   ShellAgentActivityEvents,

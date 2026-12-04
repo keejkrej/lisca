@@ -1,16 +1,14 @@
-import { profileToken, productBaseUrl, requestTimeoutMs, type ProductId } from "./config.ts";
+import { profileToken, productBaseUrl, requestTimeoutMs } from "./config.ts";
 
 export class ApiError extends Error {
-  readonly product: ProductId;
   readonly status: number;
   readonly statusText: string;
   readonly bodyText: string;
 
-  constructor(product: ProductId, status: number, statusText: string, bodyText: string) {
+  constructor(status: number, statusText: string, bodyText: string) {
     const body = bodyText.length > 2000 ? `${bodyText.slice(0, 2000)}…` : bodyText;
-    super(`${product} server answered HTTP ${status} ${statusText}: ${body || "(no body)"}`);
+    super(`LiSCA server answered HTTP ${status} ${statusText}: ${body || "(no body)"}`);
     this.name = "ApiError";
-    this.product = product;
     this.status = status;
     this.statusText = statusText;
     this.bodyText = bodyText;
@@ -18,16 +16,14 @@ export class ApiError extends Error {
 }
 
 export class UnreachableServerError extends Error {
-  readonly product: ProductId;
   readonly baseUrl: string;
 
-  constructor(product: ProductId, baseUrl: string, cause: unknown) {
+  constructor(baseUrl: string, cause: unknown) {
     super(
-      `Cannot reach the ${product} server at ${baseUrl} (${causeMessage(cause)}). ` +
-        `Start it with the server_start tool, or point LISCA_MCP_${product.toUpperCase()}_URL at a running instance.`,
+      `Cannot reach the LiSCA server at ${baseUrl} (${causeMessage(cause)}). ` +
+        `Start it with the server_start tool, or point LISCA_MCP_URL at a running instance.`,
     );
     this.name = "UnreachableServerError";
-    this.product = product;
     this.baseUrl = baseUrl;
   }
 }
@@ -45,14 +41,13 @@ export interface ApiCallOptions {
   timeoutMs?: number;
 }
 
-/** Call a product server's JSON API and return the parsed response body. */
+/** Call the LiSCA app's JSON API and return the parsed response body. */
 export async function callProductApi(
-  product: ProductId,
   method: string,
   path: string,
   options: ApiCallOptions = {},
 ): Promise<unknown> {
-  const baseUrl = productBaseUrl(product);
+  const baseUrl = productBaseUrl();
   const url = new URL(path, `${baseUrl}/`);
   for (const [name, value] of Object.entries(options.query ?? {})) {
     if (value === undefined || value === null) {
@@ -77,13 +72,13 @@ export async function callProductApi(
   try {
     response = await fetch(url, { ...init, signal: controller.signal });
   } catch (cause) {
-    throw new UnreachableServerError(product, baseUrl, cause);
+    throw new UnreachableServerError(baseUrl, cause);
   } finally {
     clearTimeout(timer);
   }
   const text = await response.text();
   if (!response.ok) {
-    throw new ApiError(product, response.status, response.statusText, text);
+    throw new ApiError(response.status, response.statusText, text);
   }
   if (text.length === 0) {
     return null;
@@ -95,14 +90,13 @@ export async function callProductApi(
   }
 }
 
-/** Probe a product server without throwing; returns latency when reachable. */
+/** Probe the app server without throwing; returns latency when reachable. */
 export async function probeProduct(
-  product: ProductId,
   timeoutMs = 800,
 ): Promise<{ running: boolean; latencyMs?: number; error?: string }> {
   const startedAt = Date.now();
   try {
-    await callProductApi(product, "GET", "/fs/home", { timeoutMs });
+    await callProductApi("GET", "/fs/home", { timeoutMs });
     return { running: true, latencyMs: Date.now() - startedAt };
   } catch (cause) {
     if (cause instanceof ApiError) {

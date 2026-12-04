@@ -934,9 +934,7 @@ impl AnnotationLabel {
 #[doc = "{"]
 #[doc = "  \"type\": \"string\","]
 #[doc = "  \"enum\": ["]
-#[doc = "    \"aligner\","]
-#[doc = "    \"annotator\","]
-#[doc = "    \"studio\""]
+#[doc = "    \"lisca\""]
 #[doc = "  ]"]
 #[doc = "}"]
 #[doc = r" ```"]
@@ -954,19 +952,13 @@ impl AnnotationLabel {
     PartialOrd,
 )]
 pub enum AppId {
-    #[serde(rename = "aligner")]
-    Aligner,
-    #[serde(rename = "annotator")]
-    Annotator,
-    #[serde(rename = "studio")]
-    Studio,
+    #[serde(rename = "lisca")]
+    Lisca,
 }
 impl ::std::fmt::Display for AppId {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
-            Self::Aligner => f.write_str("aligner"),
-            Self::Annotator => f.write_str("annotator"),
-            Self::Studio => f.write_str("studio"),
+            Self::Lisca => f.write_str("lisca"),
         }
     }
 }
@@ -974,9 +966,7 @@ impl ::std::str::FromStr for AppId {
     type Err = self::error::ConversionError;
     fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
         match value {
-            "aligner" => Ok(Self::Aligner),
-            "annotator" => Ok(Self::Annotator),
-            "studio" => Ok(Self::Studio),
+            "lisca" => Ok(Self::Lisca),
             _ => Err("invalid value".into()),
         }
     }

@@ -5,5 +5,5 @@ export * from "./result-utils";
 export * from "./annotate-queries";
 export * from "./aligner/queries";
 export * from "./annotator/queries";
-export * from "./studio/queries";
-export * from "./studio/analysis";
+export * from "./app/queries";
+export * from "./app/analysis";

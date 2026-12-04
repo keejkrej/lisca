@@ -22,7 +22,7 @@ export function inferenceUrl(value: string): string {
   return url.origin;
 }
 
-/** Remote inference intentionally bypasses the embedded Studio HTTP/IPC backend. */
+/** Remote inference intentionally bypasses the embedded App HTTP/IPC backend. */
 export function createInferenceClient(
   connection: InferenceConnection,
   transport: typeof fetch = globalThis.fetch,

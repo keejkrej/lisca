@@ -83,4 +83,4 @@ jobs:
 
             Update: `bash update.sh` (same git; pull or bootstrap onto branch `notebooks`). Do not clone `main`.
 
-            Tag `notebooks-v${{ steps.version.outputs.version }}` points at the export commit on branch `notebooks`. Daily work stays on `main`. Desktop installers ship from `v*` tags.
+            Tag `notebooks-v${{ steps.version.outputs.version }}` points at the export commit on branch `notebooks`. Daily work stays on `main`. Desktop installers ship from `lisca-v*` tags.

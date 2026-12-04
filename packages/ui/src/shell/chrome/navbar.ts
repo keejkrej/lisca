@@ -23,8 +23,6 @@ const QuickGuideTopicSchema = Schema.Literals([
   "annotate",
   "metadata",
   "analysis",
-  "aligner",
-  "annotator",
   "assay",
 ]);
 
@@ -188,11 +186,11 @@ export type ShellNavbarOptions<M, R = never> = {
   readonly onPickWorkspace?: M | undefined;
   /** Override source action. */
   readonly onPickSource?: M | undefined;
-  /** Insert before the theme toggle (e.g. aligner Tools menu). */
+  /** Insert before the theme toggle (e.g. a Tools menu). */
   readonly endLeading?: View.Input<M, R> | undefined;
   /** Optional quick-guide topic shown via an info button in the header. */
   readonly helpTopic?: QuickGuideTopicId | undefined;
-  /** Optional Inference tab content in Settings (for Studio and Annotator). */
+  /** Optional Inference tab content in Settings (for LiSCA). */
   readonly inferenceSlot?: View.Input<M, R> | undefined;
   /** Called whenever active MCP workspace control sessions change. */
   readonly onAgentSessionsChange?:
@@ -241,64 +239,4 @@ function ShellNavbarRoot<M, R = never>(h: Html.H<M>, options: ShellNavbarOptions
   });
 }
 
-export type ShellNavbarAnnotatorOptions<M, R = never> = {
-  readonly key?: string | undefined;
-  readonly appearance?: "default" | "stage" | undefined;
-  readonly endLeading?: View.Input<M, R> | undefined;
-  readonly inferenceSlot?: View.Input<M, R> | undefined;
-  readonly onAgentSessionsChange?:
-    | ((sessions: readonly ShellWorkspaceControlSession[]) => M | undefined)
-    | undefined;
-  readonly onPickWorkspace?: M | undefined;
-  readonly agentActive?: boolean | undefined;
-};
-
-export type ShellNavbarAnnotatorProps<M = never, R = never> = ShellNavbarAnnotatorOptions<M, R>;
-
-function ShellNavbarAnnotator<M, R = never>(
-  h: Html.H<M>,
-  options: ShellNavbarAnnotatorOptions<M, R> = {},
-) {
-  return ShellNavbarRoot(h, {
-    ...options,
-    helpTopic: "annotator",
-    showSourceButton: false,
-    title: "LiSCA",
-  });
-}
-
-export type ShellNavbarAlignerOptions<M, R = never> = {
-  readonly key?: string | undefined;
-  readonly appearance?: "default" | "stage" | undefined;
-  readonly endLeading?: View.Input<M, R> | undefined;
-  readonly onAgentSessionsChange?:
-    | ((sessions: readonly ShellWorkspaceControlSession[]) => M | undefined)
-    | undefined;
-  readonly onPickSource?: M | undefined;
-  readonly onPickWorkspace?: M | undefined;
-  readonly agentActive?: boolean | undefined;
-};
-
-export type ShellNavbarAlignerProps<M = never, R = never> = ShellNavbarAlignerOptions<M, R>;
-
-function ShellNavbarAligner<M, R = never>(
-  h: Html.H<M>,
-  options: ShellNavbarAlignerOptions<M, R> = {},
-) {
-  return ShellNavbarRoot(h, {
-    ...options,
-    helpTopic: "aligner",
-    showToolsMenu: options.endLeading !== undefined,
-    title: "LiSCA",
-  });
-}
-
-export type ShellNavbarCompound = typeof ShellNavbarRoot & {
-  readonly Annotator: typeof ShellNavbarAnnotator;
-  readonly Aligner: typeof ShellNavbarAligner;
-};
-
-export const ShellNavbar: ShellNavbarCompound = Object.assign(ShellNavbarRoot, {
-  Annotator: ShellNavbarAnnotator,
-  Aligner: ShellNavbarAligner,
-});
+export const ShellNavbar = ShellNavbarRoot;

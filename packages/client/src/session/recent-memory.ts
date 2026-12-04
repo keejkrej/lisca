@@ -15,7 +15,7 @@ import {
 import { readWorkSessions } from "./work-session";
 
 /**
- * Per-app recent picks, one list per picker: assays (Studio), workspaces, and sources.
+ * Recent picks, one list per picker: assays, workspaces, and sources.
  * Picking a recent item sets only that field.
  */
 export type RecentMemory = {
@@ -30,20 +30,15 @@ export type RecentMemoryTouch =
   | { kind: "assay"; path: string; assayLabel?: string; workspacePath?: string };
 
 const MEMORY_CAP = 20;
-
-function recentMemoryKey(appId: LiscaAppId): string {
-  // Studio keeps its original key so existing history survives.
-  return appId === "studio" ? "lisca.studio.wizardMemory" : `lisca.${appId}.recentMemory`;
-}
+const RECENT_MEMORY_KEY = "lisca.recentMemory";
 
 function emptyMemory(): RecentMemory {
   return { workspaces: [], sources: [], assays: [] };
 }
 
-/** First read for Aligner/Annotator: seed from the saved sessions the resume dialog used. */
+/** First read: seed workspaces and sources from the saved work sessions. */
 function seedFromWorkSessions(appId: LiscaAppId): RecentMemory {
   const memory = emptyMemory();
-  if (appId === "studio") return memory;
   const sessions = [...readWorkSessions(appId)].sort(
     (a, b) => Date.parse(b.lastOpenedAt) - Date.parse(a.lastOpenedAt),
   );
@@ -53,7 +48,7 @@ function seedFromWorkSessions(appId: LiscaAppId): RecentMemory {
     if (path && !memory.workspaces.some((entry) => entry.path === path)) {
       memory.workspaces.push({ path, label: session.label, lastUsedAt });
     }
-    if (appId === "aligner" && session.source) {
+    if (session.source) {
       const source = session.source;
       if (!memory.sources.some((entry) => sourcesEqual(entry.source, source))) {
         memory.sources.push({ source, lastUsedAt });
@@ -68,10 +63,7 @@ function seedFromWorkSessions(appId: LiscaAppId): RecentMemory {
 }
 
 export function readRecentMemory(appId: LiscaAppId): RecentMemory {
-  const stored = readStorageJson<Partial<RecentMemory>>(
-    liscaLocalStorage(),
-    recentMemoryKey(appId),
-  );
+  const stored = readStorageJson<Partial<RecentMemory>>(liscaLocalStorage(), RECENT_MEMORY_KEY);
   if (!stored) return seedFromWorkSessions(appId);
   return {
     workspaces: stored.workspaces ?? [],
@@ -152,7 +144,7 @@ export function touchRecentMemory(appId: LiscaAppId, touch: RecentMemoryTouch): 
     ].slice(0, MEMORY_CAP);
   }
 
-  writeStorageJson(liscaLocalStorage(), recentMemoryKey(appId), memory);
+  writeStorageJson(liscaLocalStorage(), RECENT_MEMORY_KEY, memory);
 }
 
 /** Drop one assay from the recent list. Does not delete the assay file. */
@@ -163,7 +155,7 @@ export function forgetRecentAssay(appId: LiscaAppId, path: string): void {
   const assays = memory.assays.filter((entry) => entry.path !== trimmed);
   if (assays.length === memory.assays.length) return;
   memory.assays = assays;
-  writeStorageJson(liscaLocalStorage(), recentMemoryKey(appId), memory);
+  writeStorageJson(liscaLocalStorage(), RECENT_MEMORY_KEY, memory);
 }
 
 /** Drop one workspace folder from the recent list. Does not delete files on disk. */
@@ -174,7 +166,7 @@ export function forgetRecentWorkspace(appId: LiscaAppId, path: string): void {
   const workspaces = memory.workspaces.filter((entry) => entry.path !== trimmed);
   if (workspaces.length === memory.workspaces.length) return;
   memory.workspaces = workspaces;
-  writeStorageJson(liscaLocalStorage(), recentMemoryKey(appId), memory);
+  writeStorageJson(liscaLocalStorage(), RECENT_MEMORY_KEY, memory);
 }
 
 /** Drop one source entry matching `(mode, path)` from the recent list. */
@@ -192,5 +184,5 @@ export function forgetRecentSource(
   );
   if (sources.length === memory.sources.length) return;
   memory.sources = sources;
-  writeStorageJson(liscaLocalStorage(), recentMemoryKey(appId), memory);
+  writeStorageJson(liscaLocalStorage(), RECENT_MEMORY_KEY, memory);
 }

@@ -58,7 +58,7 @@ afterEach(() => {
     stop();
   }
   cleanup = [];
-  delete process.env.LISCA_MCP_STUDIO_URL;
+  delete process.env.LISCA_MCP_URL;
   delete process.env.LISCA_MCP_PROFILE_TOKEN;
 });
 
@@ -72,7 +72,7 @@ describe("contract tools against a mocked product server", () => {
   it("calls a GET route with query parameters", async () => {
     const { server, url, seen } = await mockApi(() => ({ home: "/Users/droid" }));
     cleanup.push(() => server.close());
-    process.env.LISCA_MCP_STUDIO_URL = url;
+    process.env.LISCA_MCP_URL = url;
 
     const tool = byName.get("fs_user_home_directory")!;
     const result = await tool.handler({});
@@ -81,14 +81,13 @@ describe("contract tools against a mocked product server", () => {
     expect(seen[0].url).toBe("/fs/home");
   });
 
-  it("splits query parameters and body for POST routes and forwards the product selector", async () => {
+  it("splits query parameters and body for POST routes", async () => {
     const { server, url, seen } = await mockApi((request) => ({ echo: request.body }));
     cleanup.push(() => server.close());
-    process.env.LISCA_MCP_STUDIO_URL = url;
+    process.env.LISCA_MCP_URL = url;
 
     const scan = byName.get("align_scan_source")!;
     const result = await scan.handler({
-      product: "studio",
       source: { type: "nd2", path: "/data/acq.nd2" },
     });
     expect(resultJson(result)).toEqual({
@@ -99,23 +98,16 @@ describe("contract tools against a mocked product server", () => {
     expect(seen[0].body).toEqual({ source: { type: "nd2", path: "/data/acq.nd2" } });
 
     const alignState = byName.get("align_load_align_state")!;
-    await alignState.handler({ workspacePath: "/w", pos: "3", product: "studio" });
+    await alignState.handler({ workspacePath: "/w", pos: "3" });
     expect(seen[1].method).toBe("GET");
     expect(seen[1].url).toBe("/align/align-state?workspacePath=%2Fw&pos=3");
     expect(seen[1].body).toBeUndefined();
   });
 
-  it("rejects a product that does not serve the route", async () => {
-    const scan = byName.get("align_scan_source")!;
-    const result = await scan.handler({ product: "annotator", source: { type: "nd2", path: "x" } });
-    expect(result.isError).toBe(true);
-    expect((result.content[0] as { text: string }).text).toMatch(/aligner or studio/i);
-  });
-
   it("sends the bearer token when LISCA_MCP_PROFILE_TOKEN is set", async () => {
     const { server, url, seen } = await mockApi(() => null);
     cleanup.push(() => server.close());
-    process.env.LISCA_MCP_STUDIO_URL = url;
+    process.env.LISCA_MCP_URL = url;
     process.env.LISCA_MCP_PROFILE_TOKEN = "token-123";
 
     await byName.get("memory_get_recent_memory")!.handler({});
@@ -129,7 +121,7 @@ describe("contract tools against a mocked product server", () => {
     });
     const url = await listen(server);
     cleanup.push(() => server.close());
-    process.env.LISCA_MCP_STUDIO_URL = url;
+    process.env.LISCA_MCP_URL = url;
 
     const result = await byName.get("align_scan_source")!.handler({
       source: { type: "nd2", path: "nope" },
@@ -149,7 +141,7 @@ describe("contract tools against a mocked product server", () => {
       suggestedContrast: { min: 0, max: 255 },
     }));
     cleanup.push(() => server.close());
-    process.env.LISCA_MCP_STUDIO_URL = url;
+    process.env.LISCA_MCP_URL = url;
 
     const result = await byName.get("align_load_frame")!.handler({
       source: { type: "nd2", path: "/data/acq.nd2" },
@@ -165,31 +157,20 @@ describe("contract tools against a mocked product server", () => {
 
   it("tells the agent to start a server when none is reachable", async () => {
     const result = await byName
-      .get("studio_list_label_free_references")!
+      .get("app_list_label_free_references")!
       .handler({ workspacePath: "/w" });
     expect(result.isError).toBe(true);
     expect((result.content[0] as { text: string }).text).toMatch(/server_start/);
   });
 
-  it("routes label-free operations to both annotator and studio, but rejects aligner", async () => {
+  it("routes label-free operations through the app group", async () => {
     const { server, url, seen } = await mockApi(() => []);
     cleanup.push(() => server.close());
-    process.env.LISCA_MCP_ANNOTATOR_URL = url;
-    cleanup.push(() => {
-      delete process.env.LISCA_MCP_ANNOTATOR_URL;
-    });
+    process.env.LISCA_MCP_URL = url;
 
-    const ok = await byName
-      .get("studio_list_label_free_references")!
-      .handler({ product: "annotator", workspacePath: "/w" });
+    const ok = await byName.get("app_list_label_free_references")!.handler({ workspacePath: "/w" });
     expect(resultJson(ok)).toEqual([]);
-    expect(seen[0].url).toBe("/studio/label-free/references?workspacePath=%2Fw");
-
-    const rejected = await byName
-      .get("studio_list_label_free_references")!
-      .handler({ product: "aligner", workspacePath: "/w" });
-    expect(rejected.isError).toBe(true);
-    expect((rejected.content[0] as { text: string }).text).toMatch(/annotator or studio/i);
+    expect(seen[0].url).toBe("/app/label-free/references?workspacePath=%2Fw");
   });
 });
 

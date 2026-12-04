@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 
-import type { StudioAssaySamples } from "@lisca/contracts/assay";
+import type { AppAssaySamples } from "@lisca/contracts/assay";
 import {
   analysisChannelsFromSamples,
   collectAssayPositions,
@@ -17,7 +17,7 @@ import {
   samplePositionToDisplay,
   sampleRowFromDisk,
   sampleRowToDisk,
-} from "../src/studio/sample-positions";
+} from "../src/app/sample-positions";
 
 describe("sample positions", () => {
   test("formats single position and inclusive ranges", () => {
@@ -141,7 +141,7 @@ describe("sample positions", () => {
   });
 
   test("collects union of assay sample positions", () => {
-    const samples: StudioAssaySamples = {
+    const samples: AppAssaySamples = {
       samples: [
         {
           id: "sample:0",

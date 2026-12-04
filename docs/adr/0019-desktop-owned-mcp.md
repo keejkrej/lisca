@@ -1,7 +1,8 @@
 # ADR-0019: Desktop apps own their local MCP server
 
-- **Status:** accepted
+- **Status:** superseded
 - **Date:** 2026-11-05
+- **Superseded by:** [ADR-0035](0035-one-lisca-app.md)
 
 ## Decision
 

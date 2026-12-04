@@ -1,5 +1,5 @@
 import tailwindcss from "@tailwindcss/vite";
-import { copyFileSync, createReadStream, existsSync, statSync } from "node:fs";
+import { createReadStream, existsSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,51 +27,6 @@ export { liscaDevBackendPort, LISCA_DEV_BACKEND_PORT_OFFSET };
 
 const brandPublicDir = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../assets/brand");
 const modelsDir = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../models");
-
-export type LiscaViteProduct = "aligner" | "annotator" | "studio";
-
-const PRODUCT_FAVICON_FILES = ["favicon.ico", "favicon.png", "icon.png", "icon.ico"] as const;
-
-function contentTypeForPublicFile(name: string): string {
-  if (name.endsWith(".ico")) return "image/x-icon";
-  if (name.endsWith(".png")) return "image/png";
-  return "application/octet-stream";
-}
-
-/** Overlay product-specific favicons on top of the shared `assets/brand` public dir. */
-function liscaProductFaviconPlugin(product: LiscaViteProduct): PluginOption {
-  const dir = resolve(brandPublicDir, "apps", product);
-  return {
-    name: "lisca-product-favicon",
-    configureServer(server) {
-      server.middlewares.use((req, res, next) => {
-        const name = (req.url?.split("?")[0] ?? "").replace(/^\//, "");
-        if (!PRODUCT_FAVICON_FILES.includes(name as (typeof PRODUCT_FAVICON_FILES)[number])) {
-          next();
-          return;
-        }
-        const filePath = join(dir, name);
-        if (!existsSync(filePath) || !statSync(filePath).isFile()) {
-          next();
-          return;
-        }
-        res.statusCode = 200;
-        res.setHeader("Content-Type", contentTypeForPublicFile(name));
-        res.setHeader("Content-Length", String(statSync(filePath).size));
-        createReadStream(filePath).pipe(res);
-      });
-    },
-    writeBundle(options) {
-      const outDir = options.dir;
-      if (!outDir) return;
-      for (const name of PRODUCT_FAVICON_FILES) {
-        const src = join(dir, name);
-        if (!existsSync(src)) continue;
-        copyFileSync(src, join(outDir, name));
-      }
-    },
-  };
-}
 
 function contentTypeForPath(path: string): string {
   if (path.endsWith(".json")) return "application/json";
@@ -169,8 +124,8 @@ function liscaDevProxy(backendPort: number): Record<string, ProxyOptions> {
 }
 
 /**
- * Shared Vite configuration for every Lisca web app. Apps supply the public dev
- * port (18765/18766/18767); API traffic is proxied to the Rust backend on port + 1000.
+ * Shared Vite configuration for the LiSCA web app. The app supplies the public
+ * dev port (18767); API traffic is proxied to the Rust backend on port + 1000.
  */
 export function createLiscaViteConfig(options: {
   port: number;
@@ -180,13 +135,10 @@ export function createLiscaViteConfig(options: {
   strictPort?: boolean;
   /** Open the dev URL in a browser. Browser mock uses this; ordinary dev does not. */
   open?: boolean;
-  /** Extra Vite plugins from the app. Untyped so Studio tsc does not compare two Vite copies. */
+  /** Extra Vite plugins from the app. Untyped so app tsc does not compare two Vite copies. */
   plugins?: readonly unknown[];
-  /** When set, favicon/icon files come from `assets/brand/apps/<product>/`. */
-  product?: LiscaViteProduct;
 }): UserConfig {
   const backendPort = options.backendPort ?? liscaDevBackendPort(options.port);
-  const productFavicon = options.product ? liscaProductFaviconPlugin(options.product) : null;
   const extraPlugins = (options.plugins ?? []) as PluginOption[];
   const tailwindPlugin = tailwindcss() as unknown as PluginOption;
 
@@ -201,12 +153,7 @@ export function createLiscaViteConfig(options: {
         },
       },
     },
-    plugins: [
-      ...extraPlugins,
-      tailwindPlugin,
-      liscaModelsPlugin(),
-      ...(productFavicon ? [productFavicon] : []),
-    ],
+    plugins: [...extraPlugins, tailwindPlugin, liscaModelsPlugin()],
     server: {
       host: true,
       port: options.port,

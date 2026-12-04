@@ -7,7 +7,7 @@ import type { ClientEffect } from "../infra/runtime";
 import { ReactivityKeys } from "./reactivity";
 import { cacheSessionQuery, type AppRuntime } from "./runtime";
 
-/** Port surface shared by the aligner and studio source-scan query atoms. */
+/** Port surface shared by the aligner and app source-scan query atoms. */
 export type SourceQueryPort = {
   scanSource(source: AlignerSource): ClientEffect<WorkspaceScan>;
 };
@@ -18,7 +18,7 @@ export type SourceQueryAtoms = {
   ) => Atom.Atom<AsyncResult.AsyncResult<WorkspaceScan, ClientError>>;
 };
 
-/** Source-scan query atoms shared by the aligner and studio runtimes. */
+/** Source-scan query atoms shared by the aligner and app runtimes. */
 export function createSourceQueryAtoms(
   runtime: AppRuntime,
   port: SourceQueryPort,

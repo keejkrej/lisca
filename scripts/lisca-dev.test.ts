@@ -1,6 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -38,7 +37,7 @@ async function waitForTcpPort(port: number, timeoutMs = 10_000): Promise<void> {
 }
 
 describe("lisca dev ports", () => {
-  it("assigns unique public and backend ports per product", () => {
+  it("assigns unique public and backend ports", () => {
     const publicPorts = Object.values(LISCA_APP_PORTS).map((entry) => entry.publicPort);
     const backendPorts = Object.values(LISCA_APP_PORTS).map((entry) => entry.backendPort);
 
@@ -53,18 +52,21 @@ describe("lisca dev ports", () => {
     }
   });
 
-  it("keeps desktop products aligned with shared port map", () => {
-    for (const scope of ["aligner", "annotator", "studio"] as const) {
-      const desktop = DESKTOP_PRODUCTS[scope];
-      const ports = LISCA_APP_PORTS[scope];
-      expect(desktop.port).toBe(ports.publicPort);
-      expect(desktop.backendPort).toBe(ports.backendPort);
-    }
+  it("uses 18767/19767 for LiSCA and 18777/19777 for the mock", () => {
+    expect(LISCA_APP_PORTS.lisca).toEqual({ publicPort: 18767, backendPort: 19767 });
+    expect(LISCA_APP_PORTS.mock).toEqual({ publicPort: 18777, backendPort: 19777 });
   });
 
-  it("gives the studio browser mock its own ports and no desktop product", () => {
-    expect(LISCA_APP_PORTS.studioMock).toEqual({ publicPort: 18777, backendPort: 19777 });
-    expect(DESKTOP_PRODUCTS).not.toHaveProperty("studioMock");
+  it("keeps the desktop product aligned with the shared port map", () => {
+    const desktop = DESKTOP_PRODUCTS.lisca;
+    const ports = LISCA_APP_PORTS.lisca;
+    expect(desktop.port).toBe(ports.publicPort);
+    expect(desktop.backendPort).toBe(ports.backendPort);
+  });
+
+  it("gives the browser mock its own ports and no desktop product", () => {
+    expect(DESKTOP_PRODUCTS).not.toHaveProperty("mock");
+    expect(Object.keys(DESKTOP_PRODUCTS)).toEqual(["lisca"]);
   });
 });
 
@@ -76,6 +78,13 @@ describe("lisca API proxy path matching", () => {
       expect(isLiscaApiProxyPath(`${prefix}?q=1`)).toBe(true);
     });
   }
+
+  it("matches the /app namespace, not the old /studio one", () => {
+    expect(LISCA_API_PROXY_PREFIXES).toContain("/app");
+    expect(LISCA_API_PROXY_PREFIXES).not.toContain("/studio");
+    expect(isLiscaApiProxyPath("/app/save-assay-json")).toBe(true);
+    expect(isLiscaApiProxyPath("/studio/save-assay-json")).toBe(false);
+  });
 
   it("does not match UI routes", () => {
     expect(isLiscaApiProxyPath("/")).toBe(false);
@@ -109,7 +118,7 @@ describe("benign vite proxy errors", () => {
 
 describe("live rust server smoke", () => {
   const repoRoot = root;
-  const serverBinary = path.join(repoRoot, "target/debug/aligner-server");
+  const serverBinary = path.join(repoRoot, "target/debug/lisca-server");
   let child: ChildProcess | undefined;
   let port = 0;
 
@@ -188,20 +197,10 @@ describe("vite dev config", () => {
 describe("desktop app icons", () => {
   const required = ["32x32.png", "128x128.png", "128x128@2x.png", "icon.png", "icon.ico"] as const;
 
-  it("gives each product a distinct icon that packaging already lists", () => {
-    const hashes = new Set<string>();
-    for (const product of Object.keys(DESKTOP_PRODUCTS)) {
-      const icons = path.join(root, "apps", product, "desktop", "src-tauri", "icons");
-      for (const name of required) {
-        const filePath = path.join(icons, name);
-        expect(existsSync(filePath), `${product} missing ${name}`).toBe(true);
-      }
-      hashes.add(
-        createHash("sha256")
-          .update(readFileSync(path.join(icons, "icon.png")))
-          .digest("hex"),
-      );
+  it("ships the LiSCA desktop icon set that packaging lists", () => {
+    const icons = path.join(root, "apps", "desktop", "src-tauri", "icons");
+    for (const name of required) {
+      expect(existsSync(path.join(icons, name)), `LiSCA missing ${name}`).toBe(true);
     }
-    expect(hashes.size).toBe(Object.keys(DESKTOP_PRODUCTS).length);
   });
 });

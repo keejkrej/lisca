@@ -16,15 +16,11 @@ describe("design tokens", () => {
     expect(generated).toBe(renderVariablesCss());
   });
 
-  it("keeps runtime brand fills on the icon hex in both schemes", () => {
+  it("keeps the runtime brand fill on the icon hex in both schemes", () => {
     const css = renderVariablesCss();
-    expect(css).toContain(`--lisca-brand: ${tokens.brand.studio};`);
-    expect(css).toContain(`--lisca-brand: ${tokens.brand.aligner};`);
-    expect(css).toContain(`--lisca-brand: ${tokens.brand.annotator};`);
-    expect(css).not.toContain(tokens.brandOnWhite.studio);
-    expect(css).not.toContain(tokens.brandOnWhite.aligner);
-    expect(css).not.toContain(tokens.brandOnWhite.annotator);
-    expect(css).not.toContain('.dark[data-lisca-app="studio"]');
+    expect(css).toContain(`--lisca-brand: ${tokens.brand.lisca};`);
+    expect(css).not.toContain(tokens.brandOnWhite.lisca);
+    expect(css).not.toContain('.dark[data-lisca-app="lisca"]');
   });
 
   it("does not repeat semantic color assignments in the UI theme", () => {

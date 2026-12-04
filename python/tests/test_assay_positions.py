@@ -108,5 +108,5 @@ def test_missing_samples_points_at_metadata(tmp_path: Path) -> None:
         {"data": {"type": "nd2", "path": str(tmp_path / "missing.nd2")}, "samples": []},
     )
 
-    with pytest.raises(ValueError, match="Studio Metadata"):
+    with pytest.raises(ValueError, match="LiSCA Metadata"):
         load_assay_positions(workspace)

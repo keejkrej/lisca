@@ -63,9 +63,9 @@
       "types": "./src/ports/annotator.ts",
       "import": "./src/ports/annotator.ts"
     },
-    "./ports/studio": {
-      "types": "./src/ports/studio.ts",
-      "import": "./src/ports/studio.ts"
+    "./ports/app": {
+      "types": "./src/ports/app.ts",
+      "import": "./src/ports/app.ts"
     },
     "./ports/types": {
       "types": "./src/ports/types.ts",
@@ -83,13 +83,9 @@
       "types": "./src/atoms/align-ui.ts",
       "import": "./src/atoms/align-ui.ts"
     },
-    "./atoms/align-ui-aligner": {
-      "types": "./src/atoms/align-ui-aligner.ts",
-      "import": "./src/atoms/align-ui-aligner.ts"
-    },
-    "./atoms/align-ui-studio": {
-      "types": "./src/atoms/align-ui-studio.ts",
-      "import": "./src/atoms/align-ui-studio.ts"
+    "./atoms/align-ui-app": {
+      "types": "./src/atoms/align-ui-app.ts",
+      "import": "./src/atoms/align-ui-app.ts"
     },
     "./atoms/annotator-ui": {
       "types": "./src/atoms/annotator-ui.ts",
@@ -111,17 +107,9 @@
       "types": "./src/session/work-session-gate.ts",
       "import": "./src/session/work-session-gate.ts"
     },
-    "./session/aligner-work-session-restore": {
-      "types": "./src/session/aligner-work-session-restore.ts",
-      "import": "./src/session/aligner-work-session-restore.ts"
-    },
-    "./session/annotator-work-session-restore": {
-      "types": "./src/session/annotator-work-session-restore.ts",
-      "import": "./src/session/annotator-work-session-restore.ts"
-    },
-    "./session/studio-work-session-restore": {
-      "types": "./src/session/studio-work-session-restore.ts",
-      "import": "./src/session/studio-work-session-restore.ts"
+    "./session/app-work-session-restore": {
+      "types": "./src/session/app-work-session-restore.ts",
+      "import": "./src/session/app-work-session-restore.ts"
     },
     "./session/resume-pending-runs": {
       "types": "./src/session/resume-pending-runs.ts",
@@ -143,41 +131,41 @@
       "types": "./src/hooks/annotate-selection-guard.ts",
       "import": "./src/hooks/annotate-selection-guard.ts"
     },
-    "./atoms/studio-ui": {
-      "types": "./src/atoms/studio-ui.ts",
-      "import": "./src/atoms/studio-ui.ts"
+    "./atoms/app-ui": {
+      "types": "./src/atoms/app-ui.ts",
+      "import": "./src/atoms/app-ui.ts"
     },
-    "./studio-assay-json": {
-      "types": "./src/studio/studio-assay-json.ts",
-      "import": "./src/studio/studio-assay-json.ts"
+    "./app-assay-json": {
+      "types": "./src/app/app-assay-json.ts",
+      "import": "./src/app/app-assay-json.ts"
     },
-    "./studio/sample-positions": {
-      "types": "./src/studio/sample-positions.ts",
-      "import": "./src/studio/sample-positions.ts"
+    "./app/sample-positions": {
+      "types": "./src/app/sample-positions.ts",
+      "import": "./src/app/sample-positions.ts"
     },
-    "./studio/position-index": {
-      "types": "./src/studio/position-index.ts",
-      "import": "./src/studio/position-index.ts"
+    "./app/position-index": {
+      "types": "./src/app/position-index.ts",
+      "import": "./src/app/position-index.ts"
     },
-    "./studio/assay-validation": {
-      "types": "./src/studio/assay-validation.ts",
-      "import": "./src/studio/assay-validation.ts"
+    "./app/assay-validation": {
+      "types": "./src/app/assay-validation.ts",
+      "import": "./src/app/assay-validation.ts"
     },
-    "./studio/source": {
-      "types": "./src/studio/source.ts",
-      "import": "./src/studio/source.ts"
+    "./app/source": {
+      "types": "./src/app/source.ts",
+      "import": "./src/app/source.ts"
     },
-    "./studio/wizard-state": {
-      "types": "./src/studio/wizard-state.ts",
-      "import": "./src/studio/wizard-state.ts"
+    "./app/wizard-state": {
+      "types": "./src/app/wizard-state.ts",
+      "import": "./src/app/wizard-state.ts"
     },
     "./session/recent-memory": {
       "types": "./src/session/recent-memory.ts",
       "import": "./src/session/recent-memory.ts"
     },
-    "./studio/wizard-memory": {
-      "types": "./src/studio/wizard-memory.ts",
-      "import": "./src/studio/wizard-memory.ts"
+    "./app/wizard-memory": {
+      "types": "./src/app/wizard-memory.ts",
+      "import": "./src/app/wizard-memory.ts"
     },
     "./webmcp": "./src/webmcp.ts"
   },

@@ -2,7 +2,7 @@
 //!
 //! Transfection production kernels live in `lisca-transfection`. This module
 //! keeps Frame2D / quantiles / trapz used by crop viewers, killing plots, and
-//! Studio ONNX segment. Quantile interpolation is `marray::np::percentile`
+//! LiSCA ONNX segment. Quantile interpolation is `marray::np::percentile`
 //! and trapezoidal integrals are `marray::sp::integrate::trapz`. Non-finite
 //! samples are dropped here first. Do not switch the quantile path to
 //! `ndarray-stats` quickselect: a tied plate of traces overflows the worker stack.
@@ -136,7 +136,7 @@ pub fn quantile(values: &[f64], q: f64) -> f64 {
 /// non-finite values. `q` outside `[0, 1]` is clamped; a non-finite `q` yields `0.0`.
 ///
 /// This sorts on the heap. `ndarray-stats` quickselect recurses once per tied
-/// value and overflowed the Studio analyze worker on transfection trace plots.
+/// value and overflowed the LiSCA analyze worker on transfection trace plots.
 pub fn quantile_linear(values: &[f64], q: f64) -> f64 {
     if values.is_empty() {
         return 0.0;

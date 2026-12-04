@@ -1,6 +1,6 @@
 # Models in this monorepo
 
-`models/` holds **product / any-assay** tools that Studio and Annotator share.
+`models/` holds **product / any-assay** tools that LiSCA uses.
 Assay-specific analysis brains live in assay sidecars and on Hugging Face.
 Do not add assay-specific weights here.
 

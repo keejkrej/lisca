@@ -5,12 +5,8 @@ members = [
   "crates/lisca-workspace",
   "crates/lisca-server",
   "crates/lisca-tauri",
-  "apps/aligner/server",
-  "apps/annotator/server",
-  "apps/studio/server",
-  "apps/aligner/desktop/src-tauri",
-  "apps/annotator/desktop/src-tauri",
-  "apps/studio/desktop/src-tauri",
+  "apps/server",
+  "apps/desktop/src-tauri",
 ]
 
 [workspace.package]

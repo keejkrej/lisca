@@ -27,16 +27,12 @@ export const tokens = {
     railInset: "1.75rem",
   },
   brand: {
-    studio: "#3ddc97",
-    aligner: "#4ea3ff",
-    annotator: "#f24b4b",
+    lisca: "#3ddc97",
     foreground: "#171717",
   },
   /** Recorded only. Not emitted as the runtime brand fill. */
   brandOnWhite: {
-    studio: "#00ab69",
-    aligner: "#4298f3",
-    annotator: "#e94244",
+    lisca: "#00ab69",
   },
   instrument: {
     gfp: "#10b981",

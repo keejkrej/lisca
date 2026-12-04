@@ -1,7 +1,8 @@
 # ADR-0025: Standalone Aligner and Annotator share agent control and stage-scoped MCP tools
 
-- **Status:** accepted
+- **Status:** superseded
 - **Date:** 2026-11-12
+- **Superseded by:** [ADR-0035](0035-one-lisca-app.md)
 
 ## Decision
 

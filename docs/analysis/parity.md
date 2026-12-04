@@ -6,7 +6,7 @@ Most **analysis science** is developed outside this monorepo, in focused
 `lisca-*-assay` packages. Once a package is **mature** (stable library surface:
 workspace paths, CSV columns, and scientific definitions, trusted on real
 experiments), this repo **imports** it rather than keeping a second copy of the
-pipeline. Once Studio enables the assay, `lisca-analyze` grows one command
+pipeline. Once LiSCA enables the assay, `lisca-analyze` grows one command
 named for the product. Transfection's stage CLI is the historical shape for
 that assay only. Killing (death reporter) is `killing-death-reporter` on
 `lisca-analyze` and in `assay.json`.
@@ -15,7 +15,7 @@ that assay only. Killing (death reporter) is `killing-death-reporter` on
 | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`lisca-transfection-assay`](https://github.com/keejkrej/lisca-transfection-assay) | Transfection analysis: Python `transfection` + Rust `lisca-transfection` (git URL). Parity: that repo’s [`docs/parity.md`](https://github.com/keejkrej/lisca-transfection-assay/blob/main/docs/parity.md).    |
 | [`lisca-killing-assay`](https://github.com/keejkrej/lisca-killing-assay)           | Death-reporter fluorescence, fluorescent engagement, and the killing classifier (predict, clean, kill curve): Python `killing` + Rust `lisca-killing` (git URL). Label-free viability stays in that repo too. |
-| `lisca-binding-assay` (planned)                                                    | Binding / LNP-style assays. Until that crate exists, Studio/`lisca-analyze lnp-binding` call Picasso from this repo.                                                                                          |
+| `lisca-binding-assay` (planned)                                                    | Binding / LNP-style assays. Until that crate exists, LiSCA/`lisca-analyze lnp-binding` call Picasso from this repo.                                                                                           |
 
 **Crop** (`lisca-crop`, ND2/CZI, bbox → `roi/`) stays in this monorepo. It is
 shared across assays and is not part of `lisca-transfection-assay`.
@@ -28,13 +28,13 @@ shared across assays and is not part of `lisca-transfection-assay`.
 | Smart segment (`smart-segment-slimsam`)    | Killing ResNet: HF `keejkrej/killing-assay-resnet18`; local cache or `LISCA_KILL_MODEL`, not in the installer |
 | `mupattern-resnet18` (legacy reference)    | Do not add new assay-specific weights under `models/`                                                         |
 
-Studio still hosts a **transfection ONNX segment adapter** (`segment_onnx.rs`)
+LiSCA still hosts a **transfection ONNX segment adapter** (`segment_onnx.rs`)
 until `lisca-transfection` un-stubs its ONNX backend. That adapter must resolve
 weights from the env var / HF, not treat `models/single-cell-pattern-unet` as
 the product brain. The sidecar’s ONNX backend is a stub; Otsu is its
 Python-parity default.
 
-Day-to-day Studio chart wiring stays in [`analysis.md`](./analysis.md). Agent
+Day-to-day LiSCA chart wiring stays in [`analysis.md`](./analysis.md). Agent
 workflow: [`/lisca-parity`](../../.agents/skills/lisca-parity/SKILL.md).
 
 ## Roles
@@ -42,10 +42,10 @@ workflow: [`/lisca-parity`](../../.agents/skills/lisca-parity/SKILL.md).
 | Layer                                                                 | Responsibility                                                                                                                                                                                               |
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Goal source** (Python `lisca-*-assay`)                              | Scientific definitions, output paths, CSV columns, and plot names. Flags in this file are transfection stage flags.                                                                                          |
-| **Imported crate** (`lisca-transfection`, `lisca-killing`, `picasso`) | Idiomatic Rust kernels. Studio and `lisca-analyze` call the crate.                                                                                                                                           |
+| **Imported crate** (`lisca-transfection`, `lisca-killing`, `picasso`) | Idiomatic Rust kernels. LiSCA and `lisca-analyze` call the crate.                                                                                                                                            |
 | **In-tree port** (`crates/lisca`)                                     | Crop, killing dispatch and plots, and LNP-binding workspace I/O until `lisca-binding-assay` exists.                                                                                                          |
 | **Parity cage**                                                       | Transfection shell-out tests stay in the sidecar. Killing unit tests are `pytest` and `cargo test -p lisca-killing` in the side repo, plus the Lisca dispatch tests. Killing does not gain a shell-out cage. |
-| **Studio UI** (`@lisca/analysis`, Studio web)                         | Consume workspace outputs; chart catalogs must match file/column contracts                                                                                                                                   |
+| **LiSCA UI** (`@lisca/analysis`, LiSCA web)                           | Consume workspace outputs; chart catalogs must match file/column contracts                                                                                                                                   |
 
 **Not required:** matching Python module trees, NumPy evaluation order, process
 pools, or bitwise float identity.
@@ -65,14 +65,14 @@ pools, or bitwise float identity.
  this monorepo depends on the crate via git URL (no cycle back to lisca)
         │
         ▼
- Studio / contracts only after the library is green
+ LiSCA / contracts only after the library is green
 ```
 
 1. **Develop the library** until semantics and I/O are trusted.
 2. **Port to Rust** in the assay sidecar crate.
 3. **Prove parity** by importing functions (synthetic + real workspace). This
    repo should not keep a second full pipeline.
-4. **Wire Studio** only after contract + scientific parity hold.
+4. **Wire LiSCA** only after contract + scientific parity hold.
 5. **Transfection only.** Keep Python as the oracle in that sidecar:
    `uv run transfection …` vs `lisca-analyze` / `lisca-transfection`’s own
    `lisca-analyze`. That shell-out is not the killing oracle and not the rule
@@ -80,14 +80,14 @@ pools, or bitwise float identity.
 
 ## Assay map
 
-| Studio `assayId`                                        | Goal source + Rust                                                                                           | This repo                                                             | Parity CLI                             | Notes                                                                                                                                                                                                                                                    |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `transfection` (Studio wire id; science = transfection) | `lisca-transfection-assay` (`transfection` CLI + `lisca-transfection` crate)                                 | Thin dispatch in `analysis/assays/transfection/` + local ONNX segment | `lisca-analyze` (calls the git crate)  | Crop stays here. Python+Rust parity: sidecar `docs/parity.md`.                                                                                                                                                                                           |
-| `killing-death-reporter`                                | `lisca-killing-assay` (`lisca-killing` + `killing.core` / `killing.services`)                                | Thin dispatch and plots in `analysis/assays/killing/`                 | `lisca-analyze killing-death-reporter` | Per-cell traces and sample-mean figures. The command and `assay.json` type are both `killing-death-reporter`. Analyze does not run the classifier. The kill curve is `lisca_killing::run_clean` / `killing.services.classifier.run_clean`, library only. |
-| `killing-engagement`                                    | `lisca-killing-assay` (`lisca-killing` + `killing.core` / `killing.services`)                                | Thin dispatch and plots in `analysis/assays/killing_engagement.rs`    | `lisca-analyze killing-engagement`     | Spot counts. Tumor touch is recorded and is not proof of contact.                                                                                                                                                                                        |
-| `lnp-binding`                                           | [picasso-rs](https://github.com/keejkrej/picasso-rs) (`picasso::binding`) until `lisca-binding-assay` exists | In-tree dispatch in `analysis/assays/binding.rs`                      | `lisca-analyze lnp-binding`            | Spot counts and intensities per ROI. No Python oracle. See [ADR-0015](../adr/0015-in-tree-lnp-binding.md).                                                                                                                                               |
+| LiSCA `assayId`                                        | Goal source + Rust                                                                                           | This repo                                                             | Parity CLI                             | Notes                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `transfection` (LiSCA wire id; science = transfection) | `lisca-transfection-assay` (`transfection` CLI + `lisca-transfection` crate)                                 | Thin dispatch in `analysis/assays/transfection/` + local ONNX segment | `lisca-analyze` (calls the git crate)  | Crop stays here. Python+Rust parity: sidecar `docs/parity.md`.                                                                                                                                                                                           |
+| `killing-death-reporter`                               | `lisca-killing-assay` (`lisca-killing` + `killing.core` / `killing.services`)                                | Thin dispatch and plots in `analysis/assays/killing/`                 | `lisca-analyze killing-death-reporter` | Per-cell traces and sample-mean figures. The command and `assay.json` type are both `killing-death-reporter`. Analyze does not run the classifier. The kill curve is `lisca_killing::run_clean` / `killing.services.classifier.run_clean`, library only. |
+| `killing-engagement`                                   | `lisca-killing-assay` (`lisca-killing` + `killing.core` / `killing.services`)                                | Thin dispatch and plots in `analysis/assays/killing_engagement.rs`    | `lisca-analyze killing-engagement`     | Spot counts. Tumor touch is recorded and is not proof of contact.                                                                                                                                                                                        |
+| `lnp-binding`                                          | [picasso-rs](https://github.com/keejkrej/picasso-rs) (`picasso::binding`) until `lisca-binding-assay` exists | In-tree dispatch in `analysis/assays/binding.rs`                      | `lisca-analyze lnp-binding`            | Spot counts and intensities per ROI. No Python oracle. See [ADR-0015](../adr/0015-in-tree-lnp-binding.md).                                                                                                                                               |
 
-Adding a Studio assay id is a **cross-cutting** change (`@lisca/contracts`,
+Adding a LiSCA assay id is a **cross-cutting** change (`@lisca/contracts`,
 Rust, generated types). Unsupported ids fail explicitly — see `PRODUCT.md`.
 
 Cargo (this workspace):
@@ -146,7 +146,7 @@ crates); do not silently rewrite the sidecar to match this workspace.
   bg = median of `~mask`; `analysis.skipSegment` bg = 10th percentile.
 - Slim `index.json`: always `TCZYX`; keep `zCount`; drop `source` /
   `pageOrder` / per-ROI `shape` (derive from counts + bbox).
-- Output basenames Studio and Python both expect (`analysis/PosN/auc.csv`,
+- Output basenames LiSCA and Python both expect (`analysis/PosN/auc.csv`,
   `fit.csv`, `results/<sample>/traces.png`, workspace `auc.png`, …).
 - Analysis AUC / fit identity columns: `roi` (`channel` on auc/fit only when
   a Pos has more than one signal channel). Fit public columns:
@@ -183,14 +183,14 @@ success-flag mismatches before changing code. Kernel fixes belong in
 
 ## Parity CLI
 
-Rust stages must stay invocable **without** the Studio HTTP server so agents
+Rust stages must stay invocable **without** the LiSCA HTTP server so agents
 and humans can run differential loops.
 
 ### Transfection: `lisca-analyze`
 
 This binary lives in the `lisca` crate and **calls `lisca-transfection`**.
 Otsu segment / traces / AUC / fit / plots come from the git crate. `--backend onnx`
-uses the local Studio ONNX segmenter.
+uses the local LiSCA ONNX segmenter.
 
 ```sh
 cargo build -p lisca --release --bin lisca-analyze
@@ -206,7 +206,7 @@ Stage names mirror `transfection`:
 | `auc`                                   | `analysis/Pos*/auc.csv`                                                                                                                                                                     |
 | `fit`                                   | `analysis/Pos*/fit.csv`                                                                                                                                                                     |
 | `plot-traces` / `plot-auc` / `plot-fit` | PNG packs + workspace boxplots. CLI/`pipeline` call `publish_sample_*_xlsx` first so one-shot still writes `results/<sample>/{traces,auc,fit}.xlsx`. Plot services themselves are PNG-only. |
-| `pipeline` (`analyze`, `all`)           | full Studio order from `assay.json`                                                                                                                                                         |
+| `pipeline` (`analyze`, `all`)           | full LiSCA order from `assay.json`                                                                                                                                                          |
 
 Common flags: `--assay` (default `<workspace>/assay.json`), `--interval`,
 segment `--force` / radius / sigma. Parallel stages
@@ -282,7 +282,7 @@ Support kernels for tests: `crates/lisca/tests/support/transfection_reference.rs
 ## Design stance for ports
 
 - Transfection science: **`lisca-transfection`** (git). Do not copy the
-  pipeline back into `assays/transfection/` beyond dispatch + Studio ONNX
+  pipeline back into `assays/transfection/` beyond dispatch + LiSCA ONNX
   adapter. Pattern-U-Net weights are the sidecar/HF’s, not a new `models/`
   brain.
 - Shared ROI I/O in this crate: `analysis/roi_stack.rs`, `csv_io.rs`, crop.
@@ -290,7 +290,7 @@ Support kernels for tests: `crates/lisca/tests/support/transfection_reference.rs
   dispatch, plots, and scheduling. Death-reporter fluorescence and
   fluorescent-engagement spot counts are plotted with mplot-rs. Analyze does not
   load a classifier. Desktop packaging does not download or bundle ONNX weights.
-- Progress + HTTP remain in Studio; parity CLI calls the same stage functions.
+- Progress + HTTP remain in LiSCA; parity CLI calls the same stage functions.
 
 Sibling repos describe **goals** and, once imported, **own the kernels**.
 They are not a licence to transliterate Python line-by-line.
@@ -302,16 +302,16 @@ They are not a licence to transliterate Python line-by-line.
    when ready to import.
 2. Depend on that crate via git URL (no cycle back to this repo). Keep crop
    here until it is truly shared infrastructure.
-3. Register in `assays.rs` + contracts enum when ready for Studio.
+3. Register in `assays.rs` + contracts enum when ready for LiSCA.
 4. Extend `lisca-analyze` with one command per enabled assay. The command
    names the product and takes a workspace path only. Killing (death reporter)
    is `killing-death-reporter`, which is also the `assay.json` type.
 5. Run synthetic + one real workspace differential before enabling in
-   `ENABLED_STUDIO_ASSAY_IDS`.
+   `ENABLED_APP_ASSAY_IDS`.
 
 ## Related docs
 
-- Studio analysis layout and chart packages: [`analysis.md`](./analysis.md)
+- LiSCA analysis layout and chart packages: [`analysis.md`](./analysis.md)
 - Product assay non-goals / closed enum: [`PRODUCT.md`](../../PRODUCT.md)
 - Domain language: [`CONTEXT.md`](../../CONTEXT.md)
 - Agent skill: [`.agents/skills/lisca-parity/SKILL.md`](../../.agents/skills/lisca-parity/SKILL.md)

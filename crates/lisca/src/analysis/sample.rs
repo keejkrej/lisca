@@ -1,6 +1,6 @@
 //! In-memory Sample mapping used by analysis stages.
 //!
-//! Built from Studio `assay.json` (`samples[]` + `analysis.channels` /
+//! Built from LiSCA `assay.json` (`samples[]` + `analysis.channels` /
 //! `analysis.sampleChannels`). A Sample is identified by its name, which is
 //! non-empty and unique within the assay. The mapping keeps assay order.
 //! Mirrors `lisca_transfection::sample` (separate type; converted at the seam).
@@ -246,7 +246,7 @@ pub fn resolve_assay_path(workspace: &Path, assay: Option<&Path>) -> PathBuf {
         .unwrap_or_else(|| workspace.join("assay.json"))
 }
 
-/// Load sample mapping from Studio-format `assay.json`.
+/// Load sample mapping from LiSCA-format `assay.json`.
 pub fn load_mapping_for_workspace(
     workspace: &Path,
     assay: Option<&Path>,

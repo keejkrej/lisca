@@ -30,14 +30,8 @@ export function formatWorkSessionWhen(lastOpenedAt: string): string {
   return new Date(parsed).toLocaleString();
 }
 
-export function workSessionPickerDescription(appId: LiscaAppId): string {
-  if (appId === "studio") {
-    return "Pick a recent assay.json, or start fresh.";
-  }
-  if (appId === "aligner") {
-    return "Pick a recent workspace and source, or start fresh.";
-  }
-  return "Pick a recent workspace, or start fresh.";
+export function workSessionPickerDescription(_appId: LiscaAppId): string {
+  return "Pick a recent assay.json or workspace, or start fresh.";
 }
 
 function sourcePathLabel(source: AlignerSource | null | undefined): string | undefined {
@@ -47,7 +41,7 @@ function sourcePathLabel(source: AlignerSource | null | undefined): string | und
 }
 
 export function toWorkSessionPickerItems(
-  appId: LiscaAppId,
+  _appId: LiscaAppId,
   sessions: Array<{
     id: string;
     label?: string;
@@ -59,13 +53,9 @@ export function toWorkSessionPickerItems(
 ): WorkSessionPickerItem[] {
   return sessions.map((session) => ({
     id: session.id,
-    label:
-      session.label ??
-      (appId === "studio"
-        ? (session.assayJsonPath ?? "Assay")
-        : (session.workspacePath ?? "Workspace")),
-    path: appId === "studio" ? (session.assayJsonPath ?? "") : (session.workspacePath ?? ""),
-    sourcePath: appId === "aligner" ? sourcePathLabel(session.source) : undefined,
+    label: session.label ?? session.assayJsonPath ?? session.workspacePath ?? "Workspace",
+    path: session.assayJsonPath ?? session.workspacePath ?? "",
+    sourcePath: sourcePathLabel(session.source),
     lastOpenedAt: session.lastOpenedAt,
   }));
 }

@@ -192,14 +192,6 @@ function contractTool(
     }
   }
   const products = productsForOperation(operationId);
-  if (products.length > 1) {
-    properties.product = {
-      type: "string",
-      enum: products,
-      default: "studio",
-      description: `Which product server to call. "studio" (default) serves everything; "aligner" and "annotator" serve their own flows.`,
-    };
-  }
   const inputSchema: ContractTool["inputSchema"] = {
     type: "object",
     properties,

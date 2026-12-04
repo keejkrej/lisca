@@ -52,22 +52,22 @@ export function createAnnotatorPort(
       return toClientEffect(client.annotate.smartSegment({ payload: request }));
     },
     labelFreeHealth() {
-      return toClientEffect(client.studio.labelFreeHealth());
+      return toClientEffect(client.app.labelFreeHealth());
     },
     saveLabelFreeKey(apiKey, provider) {
-      return toClientEffect(client.studio.saveLabelFreeKey({ payload: { apiKey, provider } }));
+      return toClientEffect(client.app.saveLabelFreeKey({ payload: { apiKey, provider } }));
     },
     listLabelFreeReferences(workspacePath) {
-      return toClientEffect(client.studio.listLabelFreeReferences({ query: { workspacePath } }));
+      return toClientEffect(client.app.listLabelFreeReferences({ query: { workspacePath } }));
     },
     buildLabelFreeReferences(workspacePath, name) {
       return toClientEffect(
-        client.studio.buildLabelFreeReferences({ payload: { workspacePath, name } }),
+        client.app.buildLabelFreeReferences({ payload: { workspacePath, name } }),
       );
     },
     classifyLabelFree(workspacePath, name, limit = 4096) {
       return toClientEffect(
-        client.studio.classifyLabelFree({ payload: { workspacePath, name, limit } }),
+        client.app.classifyLabelFree({ payload: { workspacePath, name, limit } }),
       );
     },
   };

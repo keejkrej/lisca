@@ -39,7 +39,7 @@ def require_trace_coverage(
     if extra:
         problems.append(
             f"Outside assay scope: {_examples(extra)}. "
-            "Move these CSVs out of analysis/ or correct the Studio sample assignments."
+            "Move these CSVs out of analysis/ or correct the LiSCA sample assignments."
         )
     raise ValueError("\n".join(problems))
 

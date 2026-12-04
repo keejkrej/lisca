@@ -686,7 +686,7 @@ export function createAlignSessionController(
   };
 
   const cropDisabledMessage =
-    "ROI crop is not available in Aligner. Use Studio, lisca-crop, or the notebooks zip.";
+    "ROI crop is not available in this host. Use the LiSCA app, lisca-crop, or the notebooks zip.";
 
   const runCrop = async (positions: number[], overwrite: boolean) => {
     if (policy.enableCrop === false) {

@@ -90,7 +90,7 @@ function tiffEntry(tag: number, type: number, count: number, value: number): Buf
 
 /**
  * Uncompressed little-endian multi-page Gray8 TIFF (TCZYX ROI / mask stacks).
- * Readable by the crate `tiff` decoder Studio/CLI use.
+ * Readable by the crate `tiff` decoder LiSCA/CLI use.
  */
 export function encodeGrayTiffPages(width: number, height: number, pages: Uint8Array[]): Buffer {
   if (pages.length === 0) throw new Error("TIFF stack needs at least one page");

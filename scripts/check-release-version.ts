@@ -1,21 +1,19 @@
 #!/usr/bin/env node
 /**
- * Verify that a Git release tag matches every release-bearing desktop manifest.
+ * Verify that a Git release tag matches every release-bearing LiSCA desktop manifest.
  *
  * Usage:
- *   node --experimental-strip-types scripts/check-release-version.ts studio-v0.4.9
- *   node --experimental-strip-types scripts/check-release-version.ts aligner-v0.4.7
- *   node --experimental-strip-types scripts/check-release-version.ts annotator-v0.4.7
+ *   node --experimental-strip-types scripts/check-release-version.ts lisca-v0.6.1
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const DESKTOP_PRODUCTS = ["studio", "aligner", "annotator"] as const;
+const RELEASE_TAG_PREFIX = "lisca";
 const SEMVER =
   /(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?/;
 
-export type DesktopProduct = (typeof DESKTOP_PRODUCTS)[number];
+export type DesktopProduct = typeof RELEASE_TAG_PREFIX;
 
 export interface ParsedReleaseTag {
   product: DesktopProduct;
@@ -28,14 +26,14 @@ export interface ReleaseVersionEntry {
 }
 
 function releaseTagPattern(): RegExp {
-  return new RegExp(`^(?<product>aligner|annotator|studio)-v${SEMVER.source}$`);
+  return new RegExp(`^(?<product>${RELEASE_TAG_PREFIX})-v${SEMVER.source}$`);
 }
 
 export function parseReleaseTag(tag: string): ParsedReleaseTag {
   const match = releaseTagPattern().exec(tag);
   if (!match?.groups?.product) {
     throw new Error(
-      `Release tag must be valid SemVer prefixed with the app (studio-vX.Y.Z, aligner-vX.Y.Z, or annotator-vX.Y.Z). Notebook tags are notebooks-vX.Y.Z and are not a desktop release; received "${tag}".`,
+      `Release tag must be valid SemVer prefixed with lisca (lisca-vX.Y.Z). Notebook tags are notebooks-vX.Y.Z and are not a desktop release; received "${tag}".`,
     );
   }
   const product = match.groups.product as DesktopProduct;
@@ -72,11 +70,8 @@ function readCargoPackageVersion(path: string): string {
   return version;
 }
 
-export function desktopReleaseVersions(
-  root: string,
-  product: DesktopProduct = "studio",
-): ReleaseVersionEntry[] {
-  const desktopRoot = resolve(root, "apps", product, "desktop");
+export function desktopReleaseVersions(root: string): ReleaseVersionEntry[] {
+  const desktopRoot = resolve(root, "apps", "desktop");
   const packageJson = resolve(desktopRoot, "package.json");
   const cargoToml = resolve(desktopRoot, "src-tauri", "Cargo.toml");
   const tauriConfig = resolve(desktopRoot, "src-tauri", "tauri.conf.json");
@@ -100,17 +95,15 @@ export function assertReleaseVersions(tag: string, entries: ReleaseVersionEntry[
 function main(): void {
   const tag = process.argv[2];
   if (!tag) {
-    console.error(
-      "Usage: check-release-version.ts <studio-vX.Y.Z|aligner-vX.Y.Z|annotator-vX.Y.Z>",
-    );
+    console.error("Usage: check-release-version.ts <lisca-vX.Y.Z>");
     process.exit(2);
   }
 
   const root = resolve(import.meta.dirname, "..");
   try {
-    const parsed = parseReleaseTag(tag);
-    const version = assertReleaseVersions(tag, desktopReleaseVersions(root, parsed.product));
-    console.log(`${parsed.product} release manifests match ${tag} (${version}).`);
+    parseReleaseTag(tag);
+    const version = assertReleaseVersions(tag, desktopReleaseVersions(root));
+    console.log(`LiSCA release manifests match ${tag} (${version}).`);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);

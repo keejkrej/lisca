@@ -2,10 +2,10 @@ import { configureLiscaStorage, type LiscaStorageAdapter } from "@lisca/utils";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
-  forgetStudioAssay,
-  readStudioWizardMemoryRecent,
-  touchStudioWizardMemory,
-} from "../src/studio/wizard-memory";
+  forgetAppAssay,
+  readAppWizardMemoryRecent,
+  touchAppWizardMemory,
+} from "../src/app/wizard-memory";
 
 function createMemoryStorage(): LiscaStorageAdapter {
   const items = new Map<string, string>();
@@ -20,7 +20,7 @@ function createMemoryStorage(): LiscaStorageAdapter {
   };
 }
 
-describe("studio wizard memory", () => {
+describe("app wizard memory", () => {
   let storage: LiscaStorageAdapter;
 
   beforeEach(() => {
@@ -29,50 +29,50 @@ describe("studio wizard memory", () => {
   });
 
   it("records and returns recent workspaces", () => {
-    touchStudioWizardMemory({ kind: "workspace", path: "/data/run-a", label: "Run A" });
-    touchStudioWizardMemory({ kind: "workspace", path: "/data/run-b" });
+    touchAppWizardMemory({ kind: "workspace", path: "/data/run-a", label: "Run A" });
+    touchAppWizardMemory({ kind: "workspace", path: "/data/run-b" });
 
-    expect(readStudioWizardMemoryRecent("workspace").workspaces).toEqual([
+    expect(readAppWizardMemoryRecent("workspace").workspaces).toEqual([
       { path: "/data/run-b", label: undefined },
       { path: "/data/run-a", label: "Run A" },
     ]);
 
-    const stored = JSON.parse(storage.getItem("lisca.studio.wizardMemory") ?? "null") as {
+    const stored = JSON.parse(storage.getItem("lisca.recentMemory") ?? "null") as {
       workspaces: Array<{ lastUsedAt: unknown }>;
     };
     expect(stored.workspaces[0]?.lastUsedAt).toEqual(expect.any(Number));
   });
 
   it("dedupes sources and assays by identity", () => {
-    touchStudioWizardMemory({
+    touchAppWizardMemory({
       kind: "source",
       source: { kind: "nd2", path: "/data/sample.nd2" },
       label: "first",
     });
-    touchStudioWizardMemory({
+    touchAppWizardMemory({
       kind: "source",
       source: { kind: "nd2", path: "/data/sample.nd2" },
       label: "again",
     });
-    touchStudioWizardMemory({
+    touchAppWizardMemory({
       kind: "assay",
       path: "/data/run/assay.json",
       assayLabel: "Gene expr",
       workspacePath: "/data/run",
     });
-    touchStudioWizardMemory({
+    touchAppWizardMemory({
       kind: "assay",
       path: "/data/run/assay.json",
       assayLabel: "Updated",
     });
 
-    expect(readStudioWizardMemoryRecent("source").sources).toEqual([
+    expect(readAppWizardMemoryRecent("source").sources).toEqual([
       {
         source: { kind: "nd2", path: "/data/sample.nd2" },
         label: "again",
       },
     ]);
-    expect(readStudioWizardMemoryRecent("assay").assays).toEqual([
+    expect(readAppWizardMemoryRecent("assay").assays).toEqual([
       {
         path: "/data/run/assay.json",
         assayLabel: "Updated",
@@ -82,35 +82,35 @@ describe("studio wizard memory", () => {
   });
 
   it("forgets one recent assay and leaves workspace memory", () => {
-    touchStudioWizardMemory({
+    touchAppWizardMemory({
       kind: "assay",
       path: "/data/a/assay.json",
       assayLabel: "A",
       workspacePath: "/data/a",
     });
-    touchStudioWizardMemory({
+    touchAppWizardMemory({
       kind: "assay",
       path: "/data/b/assay.json",
       assayLabel: "B",
     });
-    touchStudioWizardMemory({ kind: "workspace", path: "/data/a", label: "A" });
+    touchAppWizardMemory({ kind: "workspace", path: "/data/a", label: "A" });
 
-    forgetStudioAssay("  /data/a/assay.json  ");
+    forgetAppAssay("  /data/a/assay.json  ");
 
-    expect(readStudioWizardMemoryRecent("assay").assays).toEqual([
+    expect(readAppWizardMemoryRecent("assay").assays).toEqual([
       {
         path: "/data/b/assay.json",
         assayLabel: "B",
         workspacePath: undefined,
       },
     ]);
-    expect(readStudioWizardMemoryRecent("workspace").workspaces).toEqual([
+    expect(readAppWizardMemoryRecent("workspace").workspaces).toEqual([
       { path: "/data/a", label: "A" },
     ]);
 
-    forgetStudioAssay("/data/missing/assay.json");
-    forgetStudioAssay("  ");
-    expect(readStudioWizardMemoryRecent("assay").assays).toEqual([
+    forgetAppAssay("/data/missing/assay.json");
+    forgetAppAssay("  ");
+    expect(readAppWizardMemoryRecent("assay").assays).toEqual([
       {
         path: "/data/b/assay.json",
         assayLabel: "B",

@@ -19,7 +19,7 @@ export type ResultPlot = {
   path: string;
   title: string;
   section: ResultPlotSection;
-  /** Data URL or HTTP URL. Fixtures set this; Studio fills it from the file server. */
+  /** Data URL or HTTP URL. Fixtures set this; LiSCA fills it from the file server. */
   src?: string;
 };
 

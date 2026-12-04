@@ -17,17 +17,13 @@ pub type ImageSource = AlignerSource;
 impl AppId {
     pub const fn as_str(self) -> &'static str {
         match self {
-            AppId::Aligner => "aligner",
-            AppId::Annotator => "annotator",
-            AppId::Studio => "studio",
+            AppId::Lisca => "lisca",
         }
     }
 
     pub fn from_product(product: &str) -> Option<Self> {
         match product {
-            "aligner" => Some(Self::Aligner),
-            "annotator" => Some(Self::Annotator),
-            "studio" => Some(Self::Studio),
+            "lisca" => Some(Self::Lisca),
             _ => None,
         }
     }
@@ -51,6 +47,19 @@ mod contract_tests {
     //! (`vp run --filter @lisca/contracts rust-types`).
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn app_id_roundtrips_the_single_lisca_product() {
+        assert_eq!(AppId::Lisca.as_str(), "lisca");
+        assert_eq!(AppId::from_product("lisca"), Some(AppId::Lisca));
+        assert_eq!(AppId::from_product("studio"), None);
+        assert_eq!(serde_json::to_value(AppId::Lisca).unwrap(), json!("lisca"));
+        assert_eq!(
+            serde_json::from_value::<AppId>(json!("lisca")).unwrap(),
+            AppId::Lisca
+        );
+        assert!(serde_json::from_value::<AppId>(json!("aligner")).is_err());
+    }
 
     #[test]
     fn aligner_source_is_internally_tagged() {

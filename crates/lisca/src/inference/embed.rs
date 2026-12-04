@@ -1,6 +1,6 @@
 //! Label-free image embeddings for reference sets and trajectory classification.
 //!
-//! Two providers, selected at runtime from Studio Settings or
+//! Two providers, selected at runtime from LiSCA Settings or
 //! `LISCA_EMBEDDING_PROVIDER`:
 //!
 //! - `openrouter`: `google/gemini-embedding-2` over `POST /api/v1/embeddings`

@@ -1,16 +1,7 @@
 #!/bin/sh
 set -eu
 
-case "${PRODUCT:-aligner}" in
-  aligner) PUBLIC_PORT="${PUBLIC_PORT:-8765}" ;;
-  annotator) PUBLIC_PORT="${PUBLIC_PORT:-8766}" ;;
-  studio) PUBLIC_PORT="${PUBLIC_PORT:-8767}" ;;
-  *)
-    echo "Unknown PRODUCT: ${PRODUCT}" >&2
-    exit 1
-    ;;
-esac
-
+PUBLIC_PORT="${PUBLIC_PORT:-18767}"
 export PUBLIC_PORT
 
 envsubst '${PUBLIC_PORT} ${PORT}' < /etc/nginx/templates/default.conf.template > /etc/nginx/conf.d/default.conf

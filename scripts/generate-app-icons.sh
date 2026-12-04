@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Rasterize assets/brand/apps/{aligner,annotator,studio}/icon.svg into web
-# favicons and the Tauri icon sets that desktop packaging / GitHub Releases use.
+# Rasterize assets/brand/apps/lisca/icon.svg into web favicons and the Tauri icon
+# set that desktop packaging / GitHub Releases use.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 brand="$root/assets/brand"
-products=(aligner annotator studio)
+product="lisca"
 
 need() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -166,44 +166,42 @@ write_tauri_pngs() {
   write_png "$src" "$icons/icon.png" 512
 }
 
-for product in "${products[@]}"; do
-  app="$brand/apps/$product"
-  svg="$app/icon.svg"
-  if [ ! -f "$svg" ]; then
-    echo "missing $svg" >&2
-    exit 1
-  fi
-
-  rasterize "$svg" "$app/icon-1024.png" 1024
-  round_dir="$(mktemp -d)"
-  rounded="$round_dir/rounded.png"
-  mask_rounded_icon "$app/icon-1024.png" "$rounded" 1024
-  write_png "$rounded" "$app/icon.png" 512
-  # Browser favicons stay square; the desktop shortcut uses the rounded plate.
-  write_png "$app/icon-1024.png" "$app/favicon.png" 48
-  write_ico "$rounded" "$app/icon.ico" 256 128 64 48 32 16
-  write_ico "$app/favicon.png" "$app/favicon.ico" 48 32 16
-
-  icons="$root/apps/$product/desktop/src-tauri/icons"
-  mkdir -p "$icons"
-  write_tauri_pngs "$rounded" "$icons"
-  write_ico "$rounded" "$icons/icon.ico" 256 128 64 48 32 16
-  # icns applies the Swift mask itself, so it starts from the square master.
-  write_icns "$app/icon-1024.png" "$icons/icon.icns"
-  rm -rf "$round_dir"
-
-  echo "generated $product icons"
-done
-
-# Landing and shared Vite publicDir fall back to Studio.
-cp "$brand/apps/studio/icon.png" "$brand/icon.png"
-cp "$brand/apps/studio/icon.png" "$brand/adaptive-icon.png"
-cp "$brand/apps/studio/icon.png" "$brand/splash-icon.png"
-cp "$brand/apps/studio/favicon.png" "$brand/favicon.png"
-cp "$brand/apps/studio/icon.ico" "$brand/icon.ico"
-cp "$brand/apps/studio/favicon.ico" "$brand/favicon.ico"
-if [ -f "$root/apps/studio/desktop/src-tauri/icons/icon.icns" ]; then
-  cp "$root/apps/studio/desktop/src-tauri/icons/icon.icns" "$brand/AppIcon.icns"
+app="$brand/apps/$product"
+svg="$app/icon.svg"
+if [ ! -f "$svg" ]; then
+  echo "missing $svg" >&2
+  exit 1
 fi
 
-echo "Done. Desktop packaging reads apps/<product>/desktop/src-tauri/icons."
+rasterize "$svg" "$app/icon-1024.png" 1024
+round_dir="$(mktemp -d)"
+rounded="$round_dir/rounded.png"
+mask_rounded_icon "$app/icon-1024.png" "$rounded" 1024
+write_png "$rounded" "$app/icon.png" 512
+# Browser favicons stay square; the desktop shortcut uses the rounded plate.
+write_png "$app/icon-1024.png" "$app/favicon.png" 48
+write_ico "$rounded" "$app/icon.ico" 256 128 64 48 32 16
+write_ico "$app/favicon.png" "$app/favicon.ico" 48 32 16
+
+icons="$root/apps/desktop/src-tauri/icons"
+mkdir -p "$icons"
+write_tauri_pngs "$rounded" "$icons"
+write_ico "$rounded" "$icons/icon.ico" 256 128 64 48 32 16
+# icns applies the Swift mask itself, so it starts from the square master.
+write_icns "$app/icon-1024.png" "$icons/icon.icns"
+rm -rf "$round_dir"
+
+echo "generated LiSCA icons"
+
+# Landing and shared Vite publicDir fall back to the app icon.
+cp "$brand/apps/lisca/icon.png" "$brand/icon.png"
+cp "$brand/apps/lisca/icon.png" "$brand/adaptive-icon.png"
+cp "$brand/apps/lisca/icon.png" "$brand/splash-icon.png"
+cp "$brand/apps/lisca/favicon.png" "$brand/favicon.png"
+cp "$brand/apps/lisca/icon.ico" "$brand/icon.ico"
+cp "$brand/apps/lisca/favicon.ico" "$brand/favicon.ico"
+if [ -f "$root/apps/desktop/src-tauri/icons/icon.icns" ]; then
+  cp "$root/apps/desktop/src-tauri/icons/icon.icns" "$brand/AppIcon.icns"
+fi
+
+echo "Done. Desktop packaging reads apps/desktop/src-tauri/icons."

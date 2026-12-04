@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import { PIXEL_TYPES } from "../constants";
 import { NumArray, StrArray, U32 } from "./primitives";
 
-export const AppIdSchema = Schema.Literals(["aligner", "annotator", "studio"]).annotate({
+export const AppIdSchema = Schema.Literal("lisca").annotate({
   identifier: "AppId",
 });
 

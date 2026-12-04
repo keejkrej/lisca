@@ -3,11 +3,10 @@
  * Build the web frontend and the Tauri app with its embedded Rust backend.
  *
  * Usage:
- *   pnpm run dist:studio
- *   node --experimental-strip-types scripts/package-tauri.ts [product]
+ *   pnpm dist
+ *   node --experimental-strip-types scripts/package-tauri.ts
  *
- * Omitting `product` packages Studio, which bundles the Aligner and Annotator
- * flows and is the default development check.
+ * LiSCA is the only desktop product, so no product argument is needed.
  */
 import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -15,24 +14,9 @@ import { DESKTOP_PRODUCTS } from "./lisca-desktop-products.cjs";
 import { runVpSync } from "./node-run.ts";
 import { tauriUpdaterBuildConfig } from "./updater-manifest.ts";
 
-type LiscaProduct = "aligner" | "annotator" | "studio";
-type DesktopProductConfig = (typeof DESKTOP_PRODUCTS)[LiscaProduct];
-
 const root = resolve(import.meta.dirname, "..");
 
-function usage(): void {
-  console.error(`
-Usage: node --experimental-strip-types scripts/package-tauri.ts [product]
-
-  product  aligner | annotator | studio (default: studio)
-
-Example:
-  pnpm run dist:aligner
-`);
-}
-
-function stageArtifacts(product: LiscaProduct, cfg: DesktopProductConfig): string {
-  const desktopDir = join(root, "apps", product, "desktop");
+function stageArtifacts(desktopDir: string): void {
   const resourcesDir = join(desktopDir, "src-tauri", "resources");
 
   rmSync(resourcesDir, { recursive: true, force: true });
@@ -47,21 +31,10 @@ function stageArtifacts(product: LiscaProduct, cfg: DesktopProductConfig): strin
 
   // ONNX weights stay off the installer. Smart tools are deferred to a hosted
   // service, and killing predict resolves a local cache or LISCA_KILL_MODEL.
-  return desktopDir;
 }
 
-const arg = process.argv[2];
-if (arg === "-h" || arg === "--help") {
-  usage();
-  process.exit(0);
-}
-const product = (arg ?? "studio") as LiscaProduct;
-
-const cfg = DESKTOP_PRODUCTS[product];
-if (!cfg) {
-  console.error(`Unknown product "${product}". Use: aligner | annotator | studio`);
-  process.exit(1);
-}
+const cfg = DESKTOP_PRODUCTS.lisca;
+const desktopDir = resolve(root, cfg.desktopDir);
 
 console.log(`Building ${cfg.productName} for ${process.platform}...`);
 
@@ -70,7 +43,7 @@ runVpSync(["run", "--filter", cfg.webPkg, "build"], {
   env: { ...process.env, VITE_DESKTOP: "1" },
 });
 
-const desktopDir = stageArtifacts(product, cfg);
+stageArtifacts(desktopDir);
 
 const releaseUpdater = process.env.LISCA_UPDATER_ARTIFACTS === "1";
 runVpSync(

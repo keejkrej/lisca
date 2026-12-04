@@ -1,4 +1,4 @@
-# Effect, Effect Atom, and SolidJS state
+# Effect, Effect Atom, and UI state
 
 LiSCA uses each reactive tool at a different seam. The goal is not to make every operation an
 Effect or every value an atom; it is to keep ownership and cancellation unambiguous.
@@ -11,8 +11,8 @@ Effect or every value an atom; it is to keep ownership and cancellation unambigu
 | Client I/O and multi-step async workflows | Effect                    | Typed failures, interruption, parallelism, retries, and tracing |
 | Shared remote queries and mutations       | Effect Atom               | Registry-scoped caching, result states, and invalidation        |
 | App/session state shared across routes    | Writable Effect Atom      | One registry-owned value with explicit actions and persistence  |
-| Component or hook-local transient state   | Solid `createSignal`      | The owner and lifetime are already the Solid owner              |
-| Derived view state                        | Solid `createMemo`        | It should not become another writable source of truth           |
+| Component or hook-local transient state   | UI-local state            | The owner and lifetime are already the component owner          |
+| Derived view state                        | Derived values            | It should not become another writable source of truth           |
 
 Use the deletion test: an Effect or atom wrapper should hide real behavior. A wrapper that only
 forwards one concrete dependency is a shallow module and should be removed.
@@ -23,16 +23,16 @@ App ports are concrete adapters captured by the atom factories. The Effect Atom 
 provides the Effect reactivity module:
 
 ```typescript
-import { createAlignerQueryAtoms, createAppRuntime } from "@lisca/client/atoms";
+import { createAppQueryAtoms, createAppRuntime } from "@lisca/client/atoms";
 
 export const runtime = createAppRuntime();
-export const { scanSourceAtom } = createAlignerQueryAtoms(runtime, port);
+export const { scanSourceAtom } = createAppQueryAtoms(runtime, port);
 ```
 
 Do not add a `Context.Tag` and `Layer` for a port unless the Effect program actually has multiple
 adapters selected through its environment. Tests can pass a fake port directly to the factory.
 
-## Cross-product data access
+## Shared data access
 
 **Query atoms** cache shared reads and use `ReactivityKeys`. Inactive family members have a
 five-minute idle TTL: this preserves short navigation churn without retaining every source,
@@ -45,16 +45,16 @@ checkpoints, and long-running Tasks. Cancellation is attached once, where an Eff
 a Promise. Effect-returning ports do not also accept `AbortSignal`; fiber interruption propagates
 to the HTTP client.
 
-| Concern                | Aligner                    | Annotator                  | Studio                                   |
-| ---------------------- | -------------------------- | -------------------------- | ---------------------------------------- |
-| Source scan            | `scanSourceAtom`           | —                          | `scanSourceAtom`                         |
-| ROI workspace scan     | —                          | `roiWorkspaceScanAtom`     | `roiWorkspaceScanAtom`                   |
-| Annotation labels      | —                          | `annotationLabelsAtom`     | `annotationLabelsAtom`                   |
-| Label/annotation saves | —                          | `save*Atom` + invalidation | `save*Atom` + invalidation               |
-| Analysis index/CSV     | —                          | —                          | `analysisResultsAtom`, `analysisCsvAtom` |
-| Frame pixels           | `loadFrameEffect`          | `loadRoiFrameEffect`       | both                                     |
-| Align checkpoint       | port Effect                | —                          | port Effect                              |
-| Crop/analysis progress | interruptible Effect fiber | —                          | interruptible Effect fiber               |
+| Concern                | LiSCA                                    |
+| ---------------------- | ---------------------------------------- |
+| Source scan            | `scanSourceAtom`                         |
+| ROI workspace scan     | `roiWorkspaceScanAtom`                   |
+| Annotation labels      | `annotationLabelsAtom`                   |
+| Label/annotation saves | `save*Atom` + invalidation               |
+| Analysis index/CSV     | `analysisResultsAtom`, `analysisCsvAtom` |
+| Frame pixels           | `loadFrameEffect`, `loadRoiFrameEffect`  |
+| Align checkpoint       | port Effect                              |
+| Crop/analysis progress | interruptible Effect fiber               |
 
 Frame loads, per-navigation align state, bbox save/list, crop tasks, and one-off file or assay saves
 are deliberately not query-backed.
@@ -65,18 +65,19 @@ Use `Atom.family` for parameterized queries. Serialize composite keys with `JSON
 the parameter is an object. Query atoms use `Atom.withReactivity([ReactivityKeys.…])`; successful
 mutations call `invalidateAfter(effect, [ReactivityKeys.…])`.
 
-## Effect Atom versus Solid signals
+## Effect Atom versus UI-local state
 
-Use a writable Effect Atom when state must outlive one Solid owner, be read by unrelated routes,
+Use a writable Effect Atom when state must outlive one component owner, be read by unrelated routes,
 or be initialized at the app registry. App/session atoms use `Atom.keepAlive` intentionally because
 the registry, not a route component, owns their lifetime. Persistence still belongs in explicit
 actions or boot hydration.
 
-Use a Solid signal for dialog visibility, in-flight UI affordances, draft values, and other state
-owned by one component or session hook. Keep derived values in memos. Do not promote local state to
-an atom merely to avoid prop passing, and do not mirror an atom into a long-lived signal.
+Use UI-local state for dialog visibility, in-flight UI affordances, draft values, and other state
+owned by one component or session hook. Keep derived values derived. Do not promote local state to
+an atom merely to avoid passing it through the component tree, and do not mirror an atom into a
+long-lived local value.
 
-`useSelectedAtomValue` is the narrow adapter for a Solid-reactive family key: it unsubscribes from
+`useSelectedAtomValue` is the narrow adapter for a reactive family key: it unsubscribes from
 the old Effect Atom and subscribes to the newly selected one under the current registry.
 
 ## Result handling

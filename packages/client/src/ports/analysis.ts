@@ -17,10 +17,10 @@ export function createAnalysisPort(
 ): AnalysisDataPort {
   return {
     startAnalysis(request: AnalysisStartRequest) {
-      return toClientEffect(client.studio.startAnalysis({ payload: request }));
+      return toClientEffect(client.app.startAnalysis({ payload: request }));
     },
     getAnalysisProgress(requestId: string) {
-      return toClientEffect(client.studio.getAnalysisProgress({ query: { requestId } }));
+      return toClientEffect(client.app.getAnalysisProgress({ query: { requestId } }));
     },
     onAnalysisProgress(requestId: string, onProgress: (progress: AnalysisProgress) => void) {
       return createAnalysisProgressSubscription(client, requestId, onProgress);
@@ -35,7 +35,7 @@ export function createAnalysisProgressSubscription(
 ) {
   return pollProgressLoop({
     onProgress,
-    pollProgress: () => toClientEffect(client.studio.getAnalysisProgress({ query: { requestId } })),
+    pollProgress: () => toClientEffect(client.app.getAnalysisProgress({ query: { requestId } })),
     isTerminal: (progress) => ANALYSIS_TERMINAL_STATUSES.has(progress.status),
     createErrorProgress: (cause) => ({
       requestId,

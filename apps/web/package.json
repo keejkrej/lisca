@@ -1,0 +1,41 @@
+{
+  "name": "@lisca/web",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./analysis": {
+      "types": "./src/analysis/analysis-plot-gallery.ts",
+      "import": "./src/analysis/analysis-plot-gallery.ts"
+    }
+  },
+  "scripts": {
+    "dev": "vp dev",
+    "build": "tsc -p tsconfig.json --noEmit && vp build",
+    "preview": "vp preview",
+    "test": "vp test run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@effect/ui": "catalog:",
+    "@effect/ui-kit": "catalog:",
+    "@lisca/analysis": "workspace:*",
+    "@lisca/client": "workspace:*",
+    "@lisca/contracts": "workspace:*",
+    "@lisca/instrument": "workspace:*",
+    "@lisca/smart": "workspace:*",
+    "@lisca/ui": "workspace:*",
+    "@lisca/utils": "workspace:*",
+    "@lisca/web-app": "workspace:*",
+    "effect": "catalog:",
+    "jspdf": "^4.2.1"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@tailwindcss/vite": "catalog:",
+    "happy-dom": "catalog:",
+    "tailwindcss": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:"
+  }
+}

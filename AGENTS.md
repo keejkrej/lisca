@@ -4,7 +4,7 @@
 
 LiSCA is live-cell single-cell analysis for time-lapse microscopy on micropattern arrays. An acquisition (ND2, CZI, or a templated image folder) becomes one workspace: pattern alignment, ROI crops, annotations, and per-cell assay results.
 
-This repository is the product monorepo for Studio, Aligner, and Annotator (Effect UI web, Axum server, Tauri desktop). Studio includes the Aligner and Annotator flows. GitHub Releases ship one desktop app per tag. Assay definitions and kernels live in the sibling repositories below. This repo schedules the work, owns the workspace layout, and renders figures.
+This repository is the product monorepo for LiSCA, one app (Effect UI web, Axum server, Tauri desktop). Assay setup, Metadata, Align, Annotate, and Analysis are stages in that app. GitHub Releases ship LiSCA from `lisca-v*` tags. Assay definitions and kernels live in the sibling repositories below. This repo schedules the work, owns the workspace layout, and renders figures.
 
 Human install and run steps are in `README.md`. Domain language is in `CONTEXT.md`. Decisions are in `docs/adr/`.
 
@@ -39,16 +39,15 @@ cd python && uv sync --extra crop
 ## Use
 
 ```sh
-pnpm run dev:studio          # web + server, port 18767
-pnpm run dev:studio-mock     # same Studio UI on 18777, fixture workspace already open
-pnpm run dev:aligner         # port 18765
-pnpm run dev:annotator       # port 18766
-pnpm run dev:studio-desktop
-pnpm run dist:studio         # Studio installer
-pnpm run fixture:workspace -- --assay transfection --stage cropped --out ./tf-analyze
+pnpm dev             # web + server, ports 18767 and 19767
+pnpm dev:mock        # same LiSCA UI on 18777, fixture workspace already open
+pnpm dev:desktop     # Tauri desktop shell
+pnpm serve           # built web app with its Rust server
+pnpm dist            # LiSCA desktop installer
+pnpm fixture:workspace -- --assay transfection --stage cropped --out ./tf-analyze
 ```
 
-`pnpm run dev:studio-mock` materializes `@lisca/fixtures` into `.mock/studio` and opens that assay on Metadata in the real Studio web app (ADR-0010). It is not a demo package. `dev:studio` does not load the fixture. `pnpm run dist:aligner` and `pnpm run dist:annotator` still build those apps. An unnamed desktop package is Studio. Each dev UI proxies its Rust server at the public port plus 1000 (`scripts/lisca-dev-ports.cjs`). The mock UI uses 18777 and 19777.
+`pnpm dev:mock` materializes `@lisca/fixtures` into `.mock/` and opens that assay on Metadata in the real LiSCA web app (ADR-0010). It is not a demo package. `pnpm dev` does not load the fixture. The dev UI proxies its Rust server at the public port plus 1000 (`scripts/lisca-dev-ports.cjs`). The mock UI uses 18777 and 19777.
 
 ```sh
 cargo run -p lisca --bin lisca-analyze -- pipeline WORKSPACE
@@ -63,7 +62,7 @@ Transfection stage names match `lisca-transfection`. Killing commands take a wor
 
 ## Project structure
 
-Product applications live under `apps/{aligner,annotator,studio}/`, each split into Effect UI `web/`, Rust `server/`, and Tauri `desktop/`. Shared TypeScript belongs in `packages/`: contracts and schemas in `contracts`, client I/O in `client`, reusable logic in `utils` and `ui-headless`, visual tokens in `design-tokens`, LiSCA-owned controls built with `@effect/ui` and `@effect/ui-kit`, patterns, and the app shell in `ui`, and align, annotate, and task-center UI in `instrument`. The ownership map is `docs/design/architecture.md`. Rust libraries are in `crates/`. Python utilities, ROI crop (`lisca.services.crop`), and training code are in `python/`. Canonical Jupyter notebooks for Hub and zip users live under `notebooks/` (independent SemVer; tags `notebooks-v*`). Keep documentation in the matching `docs/<domain>/` directory. The user-facing manual is `docs/manual/` (MkDocs Material, GitHub Pages); do not replace that folder with developer notes, and do not publish ADRs through `mkdocs.yml`. Product model metadata (Smart segment, downloaded on demand into the user config cache) belongs in `models/`. Shared brand assets belong in `assets/brand/`. Assay weights belong on Hugging Face or in the assay repository. See `models/README.md`.
+The one product app lives under `apps/{web,server,desktop}/`: `@lisca/web` (Effect UI), `@lisca/server` (Axum), and `@lisca/desktop` (Tauri). Assay, Metadata, Align, Annotate, and Analysis are stages in `@lisca/web`; the Rust crate `lisca-app` owns the app server. Shared TypeScript belongs in `packages/`: contracts and schemas in `contracts`, client I/O in `client`, reusable logic in `utils` and `ui-headless`, visual tokens in `design-tokens`, LiSCA-owned controls built with `@effect/ui` and `@effect/ui-kit`, patterns, and the app shell in `ui`, and align, annotate, and task-center UI in `instrument`. The ownership map is `docs/design/architecture.md`. Rust libraries are in `crates/`. Python utilities, ROI crop (`lisca.services.crop`), and training code are in `python/`. Canonical Jupyter notebooks for Hub and zip users live under `notebooks/` (independent SemVer; tags `notebooks-v*`). Keep documentation in the matching `docs/<domain>/` directory. The user-facing manual is `docs/manual/` (MkDocs Material, GitHub Pages); do not replace that folder with developer notes, and do not publish ADRs through `mkdocs.yml`. Product model metadata (Smart segment, downloaded on demand into the user config cache) belongs in `models/`. Shared brand assets belong in `assets/brand/`. Assay weights belong on Hugging Face or in the assay repository. See `models/README.md`.
 
 Wire types are Effect Schemas in `packages/contracts`. After a schema change, regenerate with `pnpm --filter @lisca/contracts generate` and run `cargo test -p lisca`.
 
@@ -71,12 +70,12 @@ Wire types are Effect Schemas in `packages/contracts`. After a schema change, re
 
 JavaScript workspace tasks are plain `pnpm run` scripts. Per-app dev, build, and test commands use the Vite+ `vp` CLI (`vite-plus/core` is the `vite` catalog alias). Repo-wide lint and format go through `vp lint` and `vp fmt`.
 
-- `pnpm run build` builds shared packages and all web apps.
+- `pnpm run build` builds shared packages and the LiSCA web app.
 - `pnpm run check` runs lint, TypeScript, contract validation, Rust check and Clippy, and workspace tests.
 - `pnpm run fmt` formats supported files. `pnpm run fmt:check` verifies formatting.
 - GitHub Actions `Checks` runs `pnpm run fmt:check` and `pnpm run check` on pull requests and `main`. Copilot reviews every non-draft pull request (repository ruleset). Review guidance is in `.github/copilot-instructions.md`.
-- A `studio-v*` tag publishes Studio. `aligner-v*` publishes Aligner. `annotator-v*` publishes Annotator. A tag ships only that app. Linux ships an AppImage, not a deb. `scripts/get-studio.sh` and `scripts/get-studio.ps1` install the latest release. The manual `Desktop build` workflow uploads an Actions artifact and stops there. The `release-jupyternotebook` workflow publishes `lisca-notebooks-X.Y.Z.zip` and tags `notebooks-v*`. Procedure: `docs/agents/releases.md`.
-- `cargo test --workspace` runs Rust tests.
+- A `lisca-v*` tag publishes LiSCA. Linux ships an AppImage, not a deb. `scripts/get-lisca.sh` and `scripts/get-lisca.ps1` install the latest release. The manual `Desktop build` workflow uploads an Actions artifact and stops there. The `release-jupyternotebook` workflow publishes `lisca-notebooks-X.Y.Z.zip` and tags `notebooks-v*`. Procedure: `docs/agents/releases.md`.
+- `cargo test --workspace` runs Rust tests. App-server tests use `cargo test -p lisca-app`; the analysis crate, CLI binaries, and generated protocol tests stay in `cargo test -p lisca`.
 - `cd python && uv run pytest` runs the Python suite.
 
 ## Coding style

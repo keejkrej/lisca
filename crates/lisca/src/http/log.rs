@@ -263,22 +263,11 @@ mod tests {
     }
 
     #[test]
-    fn studio_log_is_under_config_logs() {
+    fn app_log_is_under_config_logs() {
         let _guard = TEST_CONFIG_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("lisca-log-dir-{}", uuid::Uuid::new_v4()));
         let _restore = RestoreConfig::set(&dir);
-        assert_eq!(
-            log_directory(AppId::Studio),
-            dir.join("logs").join("studio")
-        );
-        assert_eq!(
-            log_directory(AppId::Aligner),
-            dir.join("logs").join("aligner")
-        );
-        assert_eq!(
-            log_directory(AppId::Annotator),
-            dir.join("logs").join("annotator")
-        );
+        assert_eq!(log_directory(AppId::Lisca), dir.join("logs").join("lisca"));
     }
 
     #[test]

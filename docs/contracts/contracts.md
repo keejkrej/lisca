@@ -11,21 +11,21 @@ Node, FastAPI, or other backend implementations.
 
 ## Layout
 
-| File / directory       | Role                                                                        |
-| ---------------------- | --------------------------------------------------------------------------- |
-| `src/schema/`          | Wire schemas by domain (`shared`, `host`, `align`, `annotate`, `studio`, …) |
-| `src/assay.schema.ts`  | Canonical schemas for the on-disk `assay.json` contract                     |
-| `src/assay-ui.ts`      | Wizard / Studio UI assay types (not wire protocol)                          |
-| `src/assay.ts`         | Barrel for `@lisca/contracts/assay` subpath                                 |
-| `src/http-api.ts`      | Effect `HttpApi` definition (groups, endpoints, error envelope)             |
-| `src/decode.ts`        | Schema decode helpers                                                       |
-| `openapi.json`         | Generated OpenAPI 3.1 spec (`OpenApi.fromApi`)                              |
-| `contract.schema.json` | Generated JSON Schema bundle fed to `typify`                                |
+| File / directory       | Role                                                                     |
+| ---------------------- | ------------------------------------------------------------------------ |
+| `src/schema/`          | Wire schemas by domain (`shared`, `host`, `align`, `annotate`, `app`, …) |
+| `src/assay.schema.ts`  | Canonical schemas for the on-disk `assay.json` contract                  |
+| `src/assay-ui.ts`      | Wizard / app UI assay types (not wire protocol)                          |
+| `src/assay.ts`         | Barrel for `@lisca/contracts/assay` subpath                              |
+| `src/http-api.ts`      | Effect `HttpApi` definition (groups, endpoints, error envelope)          |
+| `src/decode.ts`        | Schema decode helpers                                                    |
+| `openapi.json`         | Generated OpenAPI 3.1 spec (`OpenApi.fromApi`)                           |
+| `contract.schema.json` | Generated JSON Schema bundle fed to `typify`                             |
 
 ## Import paths
 
 - **`@lisca/contracts`** — wire types, decode, on-disk assay schema symbols re-exported from `assay.schema.ts`.
-- **`@lisca/contracts/assay`** — wizard constants and UI types (`ASSAY_TYPE`, `StudioBasicInfoStep*`, `StudioAssayJson`, etc.).
+- **`@lisca/contracts/assay`** — wizard constants and UI types (`ASSAY_TYPE`, the `*BasicInfoStep*` and `*AssayJson` types, etc.).
 
 Client-side frame decoding types (`FrameResult`, `PixelArray`) live in **`@lisca/utils`**, not contracts.
 Canvas status lives in **`@lisca/ui-headless`**; `HostFilePickerMode` lives in **`@lisca/utils`**.
@@ -60,7 +60,7 @@ pnpm run --filter @lisca/contracts rust-types
 - Give every named schema an `identifier` so OpenAPI/typify emit clean names.
 - Pin Rust numerics with JSON Schema `format` annotations: `uint32` → `u32`,
   `int32` → `i32`, `double` → `f64` (see the `U32`/`I32`/`F64` helpers).
-- Discriminated unions (`AlignerSource`, etc.): Effect emits `anyOf` + `$ref`;
+- Discriminated unions (for example the image-source union): Effect emits `anyOf` + `$ref`;
   `gen-rust-schema.ts` rewrites to inline `oneOf` so typify emits
   `#[serde(tag = "kind")]` enums (same wire JSON, typify-friendly encoding).
 - The HTTP error envelope is `RequestError` → `{ "_tag": "RequestError",
@@ -72,6 +72,6 @@ lisca` (the `protocol::contract_tests` lock the key wire shapes).
 ## Transport and style
 
 - **One JSON contract, two transports:** Effect `HttpApi` defines the JSON client↔server contract; hosted builds call it over HTTP, desktop builds over in-process Tauri IPC (ADR-0002). `GET /fs/file` is the raw-byte exception to that contract: workspace files such as plots, loaded by URL rather than the generated client.
-- **Long-running Tasks** (ROI crop, Analysis run): clients poll the existing progress GET endpoints (`/align/crop-roi-progress`, `/studio/analysis-progress`).
-- **Connection health:** each app injects its host-port `userHomeDirectory()` probe into `ShellServerProvider`; the shell does not call `fetch` itself.
+- **Long-running Tasks** (ROI crop, Analysis run): clients poll the existing progress GET endpoints (`/align/crop-roi-progress`, `/app/analysis-progress`).
+- **Connection health:** the app injects its host-port `userHomeDirectory()` probe into `ShellServerProvider`; the shell does not call `fetch` itself.
 - **API style:** typed action-oriented HTTP RPC (named endpoints like `/align/load-frame`), not REST resources and not a separate RPC framework.

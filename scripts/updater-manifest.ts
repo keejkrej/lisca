@@ -1,9 +1,13 @@
 /**
- * Build the static updater manifest for one desktop app.
+ * Build the static updater manifest for the LiSCA desktop app.
  *
- * Studio, Aligner, and Annotator each have their own version and their own
- * GitHub Release feed (`studio-update`, `aligner-update`, `annotator-update`).
+ * LiSCA has one version and one canonical GitHub Release feed (`lisca-update`).
  * A version tag uploads installers; this manifest points at those files.
+ *
+ * Existing Studio installs still check `studio-update`, so every manifest is
+ * also published unchanged to that temporary legacy feed. Both feeds therefore
+ * point at the same `lisca-v*` signed assets. Do not reintroduce `studio-v*`
+ * release tags, Studio app builds, or any other legacy product channel.
  */
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -26,15 +30,56 @@ export interface UpdaterManifest {
 }
 
 const PRODUCT_LABEL: Record<DesktopProduct, string> = {
-  aligner: "Aligner",
-  annotator: "Annotator",
-  studio: "Studio",
+  lisca: "LiSCA",
 };
 
 const REQUIRED_PLATFORMS = ["darwin-aarch64", "windows-x86_64", "linux-x86_64"] as const;
 
+/**
+ * Temporary legacy feed for already-installed Studio clients. It receives the
+ * exact same `latest.json` as `lisca-update`, so its assets stay on `lisca-v*`
+ * releases. Remove it once those clients have migrated.
+ */
+export const LEGACY_STUDIO_UPDATE_CHANNEL = "studio-update";
+
+/** One GitHub Release used as a static updater feed. */
+export interface UpdaterFeed {
+  /** GitHub Release tag that holds `latest.json`. */
+  tag: string;
+  /** Release title used only when the feed release is first created. */
+  title: string;
+  /** Release notes used only when the feed release is first created. */
+  notes: string;
+  /** True for the temporary old-client feed. */
+  legacy: boolean;
+}
+
 export function updateChannelTag(product: DesktopProduct): string {
   return `${product}-update`;
+}
+
+/**
+ * Every feed that receives the same generated `latest.json`. The canonical
+ * LiSCA feed comes first; the temporary Studio feed follows it. Keeping this as
+ * data (rather than a shell loop in the workflow) means tests can lock the set
+ * and the upload step stays a single pass.
+ */
+export function updaterFeeds(product: DesktopProduct): UpdaterFeed[] {
+  const label = PRODUCT_LABEL[product];
+  return [
+    {
+      tag: updateChannelTag(product),
+      title: `${label} updates`,
+      notes: `Update feed for ${label}. Installers stay on the versioned release.`,
+      legacy: false,
+    },
+    {
+      tag: LEGACY_STUDIO_UPDATE_CHANNEL,
+      title: "Studio updates (legacy)",
+      notes: `Temporary legacy Studio update feed. It points at the same ${label} installers so existing Studio clients discover the ${label} release. Installers stay on the versioned release.`,
+      legacy: true,
+    },
+  ];
 }
 
 /** Release builds sign updater artifacts. Every other build clears the feed. */
@@ -127,6 +172,31 @@ function gh(args: string[]): string {
   return result.stdout;
 }
 
+function ensureRelease(feed: UpdaterFeed, ownerRepo: string): void {
+  const view = spawnSync("gh", ["release", "view", feed.tag, "--repo", ownerRepo], {
+    encoding: "utf8",
+  });
+  if (view.status === 0) return;
+  const target = process.env.GITHUB_SHA;
+  if (!target) {
+    throw new Error(`GITHUB_SHA is required to create the ${feed.tag} update feed.`);
+  }
+  gh([
+    "release",
+    "create",
+    feed.tag,
+    "--repo",
+    ownerRepo,
+    "--target",
+    target,
+    "--latest=false",
+    "--title",
+    feed.title,
+    "--notes",
+    feed.notes,
+  ]);
+}
+
 function main(): void {
   const tag = arg("--tag");
   const parsed = parseReleaseTag(tag);
@@ -171,30 +241,14 @@ function main(): void {
   const manifestPath = join(sigDir, "latest.json");
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
-  const channel = updateChannelTag(parsed.product);
-  const view = spawnSync("gh", ["release", "view", channel, "--repo", ownerRepo], {
-    encoding: "utf8",
-  });
-  if (view.status !== 0) {
-    const target = process.env.GITHUB_SHA;
-    if (!target) throw new Error("GITHUB_SHA is required to create the update feed.");
-    gh([
-      "release",
-      "create",
-      channel,
-      "--repo",
-      ownerRepo,
-      "--target",
-      target,
-      "--latest=false",
-      "--title",
-      `${PRODUCT_LABEL[parsed.product]} updates`,
-      "--notes",
-      `Update feed for ${PRODUCT_LABEL[parsed.product]}. Installers stay on the versioned release.`,
-    ]);
+  for (const feed of updaterFeeds(parsed.product)) {
+    ensureRelease(feed, ownerRepo);
+    // The same manifest, with the same lisca-v* asset URLs, goes to every feed.
+    gh(["release", "upload", feed.tag, manifestPath, "--repo", ownerRepo, "--clobber"]);
+    console.log(
+      `Published ${feed.tag}/latest.json for ${tag}${feed.legacy ? " (legacy Studio feed)" : ""}.`,
+    );
   }
-  gh(["release", "upload", channel, manifestPath, "--repo", ownerRepo, "--clobber"]);
-  console.log(`Published ${channel}/latest.json for ${tag}.`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -218,13 +218,11 @@ mod tests {
 
     #[test]
     fn models_dirs_near_packaged_server_include_resource_models() {
-        let exe = Path::new("/usr/lib/lisca-studio/server/studio-server");
+        let exe = Path::new("/usr/lib/lisca/server/lisca-server");
         let dirs = models_dirs_near_executable(exe);
-        assert!(dirs.contains(&PathBuf::from("/usr/lib/lisca-studio/models")));
-        assert!(dirs.contains(&PathBuf::from("/usr/lib/lisca-studio/server/models")));
-        assert!(dirs.contains(&PathBuf::from(
-            "/usr/lib/lisca-studio/server/resources/models"
-        )));
+        assert!(dirs.contains(&PathBuf::from("/usr/lib/lisca/models")));
+        assert!(dirs.contains(&PathBuf::from("/usr/lib/lisca/server/models")));
+        assert!(dirs.contains(&PathBuf::from("/usr/lib/lisca/server/resources/models")));
     }
 
     #[test]

@@ -73,7 +73,7 @@ class TestNotebooksBundle(unittest.TestCase):
         self.assertIn("transfection", text)
         self.assertIn("package = false", text)
         self.assertIn('version = "0.1.4"', text)
-        self.assertNotIn("apps/studio", text)
+        self.assertNotIn("apps/", text)
         self.assertNotIn("git =", text)
         self.assertNotIn("git+", text)
         self.assertNotIn("github.com/keejkrej", text)
@@ -463,16 +463,25 @@ class TestNotebooksBundle(unittest.TestCase):
         self.assertNotIn("xlsx", plots.lower())
         self.assertNotIn("publish_sample", plots)
 
-    def test_notebooks_follow_the_studio_assay(self) -> None:
+    def test_notebooks_follow_the_lisca_assay(self) -> None:
         crop = (BUNDLE / "notebooks" / "crop.ipynb").read_text(encoding="utf-8")
         analyze = (BUNDLE / "notebooks" / "analyze.ipynb").read_text(encoding="utf-8")
         results = (BUNDLE / "notebooks" / "results.ipynb").read_text(encoding="utf-8")
         readme = (BUNDLE / "README.md").read_text(encoding="utf-8")
-        self.assertIn("Align in Studio", crop)
+        self.assertIn("Align in LiSCA", crop)
         self.assertIn("Otsu", analyze)
         self.assertIn("does not name samples", results)
         self.assertIn("assay.json", readme)
         self.assertIn("Skip segmentation", readme)
+        for name, text in (
+            ("crop", crop),
+            ("analyze", analyze),
+            ("results", results),
+            ("README", readme),
+        ):
+            self.assertNotIn("Studio", text, f"Studio in {name}")
+            self.assertNotIn("Aligner", text, f"Aligner in {name}")
+            self.assertNotIn("Annotator", text, f"Annotator in {name}")
 
 
 if __name__ == "__main__":

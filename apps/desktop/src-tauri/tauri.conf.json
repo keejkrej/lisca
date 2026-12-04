@@ -1,0 +1,41 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "LiSCA",
+  "mainBinaryName": "lisca",
+  "version": "0.6.1",
+  "identifier": "com.lisca.app",
+  "build": {
+    "beforeDevCommand": "pnpm run --filter @lisca/web dev",
+    "beforeBuildCommand": "",
+    "devUrl": "http://127.0.0.1:18767",
+    "frontendDist": "../../web/dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": false,
+    "targets": ["dmg", "nsis", "appimage"],
+    "resources": {
+      "resources/": ""
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ2NEMyQjUxMzlDMkQwQTAKUldTZzBNSTVVU3RNMW9QWlNYTDBNZDQ2U2t6b3ZpejZGYkRUMjVOTkU0L2N5ay9vZkRsZG05cTAK",
+      "endpoints": ["https://github.com/keejkrej/lisca/releases/download/lisca-update/latest.json"]
+    }
+  }
+}

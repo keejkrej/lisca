@@ -3,10 +3,10 @@ import * as Schema from "effect/Schema";
 import { F64, U32 } from "./schema/primitives";
 
 /**
- * Effect Schema source of truth for the studio `assay.json` on-disk contract.
- * The studio web wizard authors this shape and the Rust analysis pipeline
+ * Effect Schema source of truth for the LiSCA `assay.json` on-disk contract.
+ * The LiSCA web wizard authors this shape and the Rust analysis pipeline
  * parses it. It is not an HTTP endpoint payload (it travels as a serialized
- * string through `/studio/save-assay-json`), so it lives here rather than in
+ * string through `/app/save-assay-json`), so it lives here rather than in
  * the HttpApi, and is emitted as JSON Schema for the Rust type generator.
  */
 

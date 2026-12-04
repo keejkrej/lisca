@@ -115,7 +115,7 @@ export type AnnotationControlRailOptions<M, R = never> = {
   readonly setActiveLabelId: (id: string) => M;
   readonly openLabelDialog: M;
   readonly sectionAppearance?: "framed" | "rail" | undefined;
-  /** Rendered after Mode and before Labels. Studio uses this for the Tool list. */
+  /** Rendered after Mode and before Labels. LiSCA uses this for the Tool list. */
   readonly insertAfterMode?: View.Input<M, R> | undefined;
 };
 

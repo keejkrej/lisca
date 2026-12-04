@@ -136,7 +136,7 @@ describe("Effect UI bugfix regressions", () => {
     }).make({
       init: () => ({}),
       update: ($) => $.model,
-      view: (h) => ShellSettingsDialog(h, { productName: "Studio" }),
+      view: (h) => ShellSettingsDialog(h, { productName: "LiSCA" }),
     });
 
     const view = await mountTest(Host, {});

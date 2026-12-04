@@ -43,5 +43,5 @@ jobs:
     with:
       upload_target: artifact
       oses: ${{ needs.guard.outputs.oses }}
-      products: '["studio"]'
+      products: '["lisca"]'
     secrets: inherit

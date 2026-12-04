@@ -18,7 +18,7 @@ new RuleTester({ cwd: repoRoot }).run("lisca-boundaries/imports", rule, {
     {
       name: "allows a declared public workspace subpath",
       filename: repoFile("packages", "client", "src", "fixture.ts"),
-      code: 'import type { StudioAssayJson } from "@lisca/contracts/assay";',
+      code: 'import type { AppAssayJson } from "@lisca/contracts/assay";',
     },
     {
       name: "allows legitimate root wire types",
@@ -73,7 +73,7 @@ new RuleTester({ cwd: repoRoot }).run("lisca-boundaries/imports", rule, {
     {
       name: "allows a shadowed namespace name that is not the contracts binding",
       filename: repoFile("packages", "client", "src", "fixture.ts"),
-      code: 'import type * as Contracts from "@lisca/contracts"; function read(Contracts: { StudioAssayJson: string }) { return Contracts.StudioAssayJson; }',
+      code: 'import type * as Contracts from "@lisca/contracts"; function read(Contracts: { AppAssayJson: string }) { return Contracts.AppAssayJson; }',
     },
     {
       name: "allows a root wire inline import-type qualifier",
@@ -84,14 +84,14 @@ new RuleTester({ cwd: repoRoot }).run("lisca-boundaries/imports", rule, {
   invalid: [
     {
       name: "rejects deep package source imports",
-      filename: repoFile("apps", "studio", "web", "src", "fixture.ts"),
+      filename: repoFile("apps", "web", "src", "fixture.ts"),
       code: 'import { defaultContrastDomain } from "@lisca/utils/src/contrast";',
       errors: [{ messageId: "deepPackageImport" }],
     },
     {
       name: "rejects assay UI symbols from the root contracts barrel",
       filename: repoFile("packages", "client", "src", "fixture.ts"),
-      code: 'import type { StudioAssayJson } from "@lisca/contracts";',
+      code: 'import type { AppAssayJson } from "@lisca/contracts";',
       errors: [{ messageId: "assayUiImport" }],
     },
     {
@@ -103,14 +103,14 @@ new RuleTester({ cwd: repoRoot }).run("lisca-boundaries/imports", rule, {
     {
       name: "rejects shared package source imports from apps",
       filename: repoFile("packages", "utils", "src", "fixture.ts"),
-      code: 'import { studioClient } from "../../../apps/studio/web/src/api/studio-port";',
+      code: 'import { appClient } from "../../../apps/web/src/api/app-port";',
       errors: [{ messageId: "packageToApp" }],
     },
     {
       name: "rejects absolute shared package source imports from apps",
       filename: repoFile("packages", "utils", "src", "fixture.ts"),
-      code: `import { studioClient } from "${normalizePath(
-        repoFile("apps", "studio", "web", "src", "api", "studio-port"),
+      code: `import { appClient } from "${normalizePath(
+        repoFile("apps", "web", "src", "api", "app-port"),
       )}";`,
       errors: [{ messageId: "packageToApp" }],
     },
@@ -135,7 +135,7 @@ new RuleTester({ cwd: repoRoot }).run("lisca-boundaries/imports", rule, {
     {
       name: "rejects package test imports from apps",
       filename: repoFile("packages", "utils", "test", "fixture.ts"),
-      code: 'import { studioClient } from "../../../apps/studio/web/src/api/studio-port";',
+      code: 'import { appClient } from "../../../apps/web/src/api/app-port";',
       errors: [{ messageId: "packageToApp" }],
     },
     {
@@ -153,7 +153,7 @@ new RuleTester({ cwd: repoRoot }).run("lisca-boundaries/imports", rule, {
     {
       name: "rejects assay UI inline import-type qualifiers from root contracts",
       filename: repoFile("packages", "client", "src", "fixture.ts"),
-      code: 'type Assay = import("@lisca/contracts").StudioAssayJson;',
+      code: 'type Assay = import("@lisca/contracts").AppAssayJson;',
       errors: [{ messageId: "assayUiImport" }],
     },
     {
@@ -225,7 +225,7 @@ new RuleTester({ cwd: repoRoot }).run("lisca-boundaries/imports", rule, {
     {
       name: "rejects restricted type members through a contracts namespace",
       filename: repoFile("packages", "client", "src", "fixture.ts"),
-      code: 'import type * as Contracts from "@lisca/contracts"; type Assay = Contracts.StudioAssayJson;',
+      code: 'import type * as Contracts from "@lisca/contracts"; type Assay = Contracts.AppAssayJson;',
       errors: [{ messageId: "assayUiImport" }],
     },
     {
@@ -237,7 +237,7 @@ new RuleTester({ cwd: repoRoot }).run("lisca-boundaries/imports", rule, {
     {
       name: "rejects restricted members through a contracts import-equals namespace",
       filename: repoFile("packages", "client", "src", "fixture.ts"),
-      code: 'import Contracts = require("@lisca/contracts"); type Assay = Contracts.StudioAssayJson;',
+      code: 'import Contracts = require("@lisca/contracts"); type Assay = Contracts.AppAssayJson;',
       errors: [{ messageId: "assayUiImport" }],
     },
     {
@@ -290,7 +290,7 @@ new RuleTester({ cwd: repoRoot }).run("lisca-boundaries/imports", rule, {
     },
     {
       name: "rejects application imports of button style recipes",
-      filename: repoFile("apps", "studio", "web", "src", "fixture.ts"),
+      filename: repoFile("apps", "web", "src", "fixture.ts"),
       code: 'import { buttonVariants } from "@lisca/ui/button";',
       errors: [{ messageId: "styleRecipe" }],
     },

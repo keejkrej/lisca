@@ -1,6 +1,6 @@
-//! Label-free handlers on the Studio router.
+//! Label-free handlers on the LiSCA router.
 //!
-//! Desktop dispatches these through Tauri IPC. Hosted Studio uses same-origin
+//! Desktop dispatches these through Tauri IPC. Hosted LiSCA uses same-origin
 //! HTTP. This module does not bind a socket.
 
 use axum::extract::Query;

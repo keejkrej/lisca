@@ -158,22 +158,12 @@
 }
 
 /*
- * Per-app accents. The same fill in light and dark: primary actions, focus
+ * App accent. The same fill in light and dark: primary actions, focus
  * rings, selected nav, and pressed Show/Edit/Expert toggles. The label stays
  * ink. GFP and destructive stay separate.
  */
-[data-lisca-app="studio"] {
+[data-lisca-app="lisca"] {
   --lisca-brand: #3ddc97;
-  --lisca-brand-foreground: #171717;
-}
-
-[data-lisca-app="aligner"] {
-  --lisca-brand: #4ea3ff;
-  --lisca-brand-foreground: #171717;
-}
-
-[data-lisca-app="annotator"] {
-  --lisca-brand: #f24b4b;
   --lisca-brand-foreground: #171717;
 }
 

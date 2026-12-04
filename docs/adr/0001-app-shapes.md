@@ -1,5 +1,8 @@
 # Aligner and Annotator are single-page apps; only Studio routes
 
+- **Status:** superseded
+- **Superseded by:** [ADR-0035](0035-one-lisca-app.md)
+
 Aligner and Annotator each present one screen and have no second destination, so they mount their
 root component directly and carry no router. Studio (6 routes) genuinely navigates and keeps
 TanStack Router. `packages/web-app` therefore takes a root component (`App`) rather than a router,
