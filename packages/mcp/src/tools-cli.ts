@@ -136,7 +136,7 @@ export function cliLiscaTools(): LiscaTool[] {
       description:
         "Run lisca-analyze on a workspace: transfection stages (segment, traces, auc, fit, plot-*, or `pipeline` " +
         "for all of them), the killing assays (killing-death-reporter, killing-engagement), and lnp-binding. Killing and " +
-        "lnp-binding require a matching assay.json type. Prefer this over studio_start_analysis when you want the CLI's own stage " +
+        "lnp-binding require a matching assay.json type. Prefer this over app_start_analysis when you want the CLI's own stage " +
         "flags (extraArgs) or to run analysis without a server. Writes masks to mask/, tables to analysis/, " +
         "and figures to results/.",
       inputSchema: {
@@ -229,10 +229,10 @@ export function cliLiscaTools(): LiscaTool[] {
       title: "Detect the micropattern grid (auto-align)",
       description:
         "Detect the micropattern lattice on one frame and return the AlignGridState plus a bbox CSV, so an " +
-        "agent can align a Position without the Aligner canvas. Segments the pattern islands, fits the " +
+        "agent can align a Position without the Align canvas. Segments the pattern islands, fits the " +
         "hexagonal or rectangular lattice by least squares, and reports confidence/residualPx so a bad " +
         "frame can be rejected. apply=true persists bbox/Pos{n}.csv and align/Pos{n}.json exactly like the " +
-        "Aligner's Save bbox action (use --shape/pattern to override the inference). Run lisca-align through " +
+        "Align Save bbox action (use --shape/pattern to override the inference). Run lisca-align through " +
         "cargo when the binary is not built yet.",
       inputSchema: {
         type: "object",

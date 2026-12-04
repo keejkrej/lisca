@@ -1,0 +1,9 @@
+{
+  "name": "@lisca/server",
+  "private": true,
+  "scripts": {
+    "build": "cargo build --release -p lisca-app",
+    "dev": "node ../../scripts/kill-tcp-listener.cjs 19767 && PORT=19767 cargo watch -w . -w ../../crates/lisca -w ../../Cargo.toml -w ../../Cargo.lock -x \"run -p lisca-app\"",
+    "typecheck": "cargo check -p lisca-app"
+  }
+}

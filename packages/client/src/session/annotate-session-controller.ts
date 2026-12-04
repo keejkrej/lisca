@@ -71,7 +71,7 @@ export type AnnotateTimePreference = "first" | "last";
 /**
  * Frame to show before the user picks one.
  * "first" leaves the stored index alone, clamped into the scan. "last" snaps
- * an untouched 0 to the final frame. Studio leaves this unset: Annotate walks
+ * an untouched 0 to the final frame. App leaves this unset: Annotate walks
  * every frame and does not inherit Align's first or last frame.
  */
 export function resolveAnnotateTimeIndex(input: {

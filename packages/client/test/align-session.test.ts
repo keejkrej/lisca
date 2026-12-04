@@ -28,7 +28,7 @@ describe("align-session helpers", () => {
     expect(cropPositionsAfterSkip([1, 2, 3], [2])).toEqual([1, 3]);
   });
 
-  it("resolves Studio's first-unaligned target and falls back to the final position", () => {
+  it("resolves App's first-unaligned target and falls back to the final position", () => {
     expect(resolveFirstUnalignedTarget([2, 4, 6], new Set([2]))).toBe(4);
     expect(resolveFirstUnalignedTarget([2, 4, 6], new Set([2, 4, 6]))).toBe(6);
     expect(resolveFirstUnalignedTarget([], new Set())).toBeNull();
@@ -209,7 +209,7 @@ describe("align-session helpers", () => {
   });
 });
 
-describe("Studio Continue helpers", () => {
+describe("App Continue helpers", () => {
   const positions = [67, 78, 90, 102];
 
   it("nextUnsavedAlignPosition searches forward from the current position and wraps", () => {

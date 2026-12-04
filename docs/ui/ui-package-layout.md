@@ -1,6 +1,6 @@
 # UI package layout
 
-Source layout for the SolidJS web UI. Ownership and public imports are in [design architecture](../design/architecture.md).
+Source layout for the Effect UI web app. Ownership and public imports are in [design architecture](../design/architecture.md).
 
 ## Packages
 
@@ -8,21 +8,21 @@ Source layout for the SolidJS web UI. Ownership and public imports are in [desig
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `@lisca/design-tokens` | Canonical colors, type, radius, and stage geometry. Edit `src/tokens.ts`, then run `pnpm --filter @lisca/design-tokens generate`.                     |
 | `@lisca/utils`         | Framework-free logic: navigation and grid math, storage, annotation tools, shortcuts, task-center reconciliation, host and work-session picker models |
-| `@lisca/ui-headless`   | SolidJS signals and interaction logic, plus the structural types and policies those modules use                                                       |
-| `@lisca/ui`            | LiSCA-owned UI SDK controls, shared patterns, and the app shell                                                                                       |
+| `@lisca/ui-headless`   | UI state and interaction logic, plus the structural types and policies those modules use                                                              |
+| `@lisca/ui`            | LiSCA-owned Effect UI controls, shared patterns, and the app shell                                                                                    |
 | `@lisca/instrument`    | Align, annotate, canvas, contrast, host, navigation, and task-center UI                                                                               |
 
-Pattern: headless hooks expose derived state and handlers for web components to render. A support module may remain beside those hooks when it defines their structural types or interaction policy. Reusable modules with no SolidJS coupling belong in `@lisca/utils`.
+Pattern: headless hooks expose derived state and handlers for web components to render. A support module may remain beside those hooks when it defines their structural types or interaction policy. Reusable modules with no UI coupling belong in `@lisca/utils`.
 
 ## `@lisca/ui`
 
-| Path                 | Role                                                                                                            |
-| -------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `src/components/ui/` | LiSCA-owned controls. Edit directly; use UI SDK core for interaction behavior and native HTML for presentation. |
-| `src/lib/`           | `cn`                                                                                                            |
-| `src/patterns/`      | Rails, sections, dialogs, path fields, and the state toggle                                                     |
-| `src/shell/`         | App shell, stage frame, navbar, theme, server and workspace providers                                           |
-| `theme.css`          | Component classes. Color values come from `@lisca/design-tokens/variables.css`.                                 |
+| Path                 | Role                                                                                                                       |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `src/components/ui/` | LiSCA-owned controls. Edit directly; use `@effect/ui-kit` for interaction behavior and `@effect/ui/html` for presentation. |
+| `src/lib/`           | `cn`                                                                                                                       |
+| `src/patterns/`      | Rails, sections, dialogs, path fields, and the state toggle                                                                |
+| `src/shell/`         | App shell, stage frame, navbar, theme, server and workspace providers                                                      |
+| `theme.css`          | Component classes. Color values come from `@lisca/design-tokens/variables.css`.                                            |
 
 A verified zero-consumer primitive may be removed together with its barrel and theme references.
 
@@ -75,13 +75,13 @@ Each domain is a subfolder of `packages/instrument/src` with one responsibility:
 Files used only inside a domain (not re-exported from `packages/instrument/src/index.ts`) include:
 
 - `canvas/canvas-theme.ts`
-- `host/host-file-picker-row.tsx`
+- `host/host-file-picker-row.ts`
 
 Apps import the package barrel `@lisca/instrument`.
 
 ## Import rules for apps
 
-```tsx
+```ts
 import { Button } from "@lisca/ui/button";
 import { AppShell, StageCanvas } from "@lisca/ui/shell";
 import { PanelSection, RailSidebar } from "@lisca/ui/patterns";
@@ -96,16 +96,16 @@ Test domain logic independently, and mount shared controls to verify keyboard in
 
 | Logic kind                                     | Package              | Test with                     |
 | ---------------------------------------------- | -------------------- | ----------------------------- |
-| Framework-free math, models, parsing, policies | `@lisca/utils`       | Vitest, no SolidJS            |
-| SolidJS UI state and render props              | `@lisca/ui-headless` | `@solidjs/testing-library`    |
-| Session atoms, frame-load policy, studio utils | `@lisca/client`      | Reducer runner + Effect mocks |
+| Framework-free math, models, parsing, policies | `@lisca/utils`       | Vitest, no DOM                |
+| UI state and render props                      | `@lisca/ui-headless` | Effect UI test harness        |
+| Session atoms, frame-load policy, app utils    | `@lisca/client`      | Reducer runner + Effect mocks |
 | Shell and pattern DOM                          | `@lisca/ui`          | One targeted smoke test       |
 | Feature DOM                                    | `@lisca/instrument`  | One targeted smoke test       |
 
 Decision tree for new code:
 
-1. No SolidJS imports → `@lisca/utils` (or `@lisca/client/studio/*` for studio wizard helpers).
-2. SolidJS state without DOM widgets → `@lisca/ui-headless`.
+1. No UI imports → `@lisca/utils` (or `@lisca/client` for app wizard helpers).
+2. UI state without DOM widgets → `@lisca/ui-headless`.
 3. Atoms, session effects, API wiring → `@lisca/client`.
 4. Shared chrome or a recurring presentation rule → `@lisca/ui`.
 5. A product workflow surface → `@lisca/instrument`.

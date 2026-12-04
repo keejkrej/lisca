@@ -123,15 +123,10 @@ _Avoid_: Task (for the piece), subtask
 
 ### Products
 
-**Aligner**:
-The product that hosts an Align session.
-
-**Annotator**:
-The product that hosts an Annotation session.
-
-**Studio**:
-The product that composes Assay setup, Align and Annotation sessions, an Analysis
-run, and result review in one workflow.
+**LiSCA**:
+The one product app. It composes Assay setup, Metadata, an Align session, an
+Annotation session, an Analysis run, and result review in one workflow. Align and
+Annotate are stages inside LiSCA, not separate products.
 
 ### Transfection kinetics
 

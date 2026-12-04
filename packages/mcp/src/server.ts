@@ -56,12 +56,12 @@ export function createLiscaMcpServer(): Server {
     {
       capabilities: { tools: {} },
       instructions: [
-        "Drive the whole LiSCA lineup from one place.",
+        "Drive LiSCA from one place.",
         "",
-        "Servers: contract tools call the product JSON APIs. Call server_status first — align_*/fs_* need the Aligner (19765) or Studio (19767) server, annotate_* the Annotator (19766) or Studio, and studio_*/profile_*/memory_* Studio only. server_start boots one.",
+        "Server: contract tools call the app's JSON API on port 19767. Call server_status first; server_start boots the lisca-app binary for a local checkout.",
         "CLI: cli_analyze, cli_crop, and cli_fixture_workspace work straight off the repo without any server.",
         "Workspace: workspace_overview, workspace_read_file, and workspace_read_plot read a workspace folder directly.",
-        "Long jobs: follow align_crop_roi, studio_start_analysis, and task-heavy work with crop_wait, analysis_wait, or task_wait.",
+        "Long jobs: follow align_crop_roi, app_start_analysis, and task-heavy work with crop_wait, analysis_wait, or task_wait.",
         `Repo root: ${repoRoot()} (override with LISCA_REPO_ROOT).`,
       ].join("\n"),
     },

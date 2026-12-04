@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { installWebMcp, type WebMcpTool } from "../src/webmcp";
 
-function setup(product: "aligner" | "annotator" | "studio") {
+function setup(product: "lisca" = "lisca") {
   const tools = new Map<string, WebMcpTool>();
   const signals: AbortSignal[] = [];
   const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response('{"ok":true}'));
@@ -20,26 +20,22 @@ const execution = () => ({ signal: new AbortController().signal });
 
 describe("WebMCP", () => {
   it("does nothing when the browser does not support WebMCP", () => {
-    expect(() => installWebMcp("studio")()).not.toThrow();
+    expect(() => installWebMcp("lisca")()).not.toThrow();
   });
 
-  it("scopes each catalog to the current product without a product selector", () => {
-    const aligner = setup("aligner");
-    const annotator = setup("annotator");
-    const studio = setup("studio");
-    expect(aligner.tools.has("align_detect_grid")).toBe(true);
-    expect(aligner.tools.has("annotate_save_labels")).toBe(false);
-    expect(aligner.tools.has("align_crop_roi")).toBe(false);
-    expect(annotator.tools.has("studio_classify_label_free")).toBe(true);
-    expect(annotator.tools.has("align_detect_grid")).toBe(false);
-    expect(studio.tools.has("align_crop_roi")).toBe(true);
-    for (const tool of studio.tools.values()) {
+  it("registers every app operation without a product selector", () => {
+    const { tools } = setup();
+    expect(tools.has("align_detect_grid")).toBe(true);
+    expect(tools.has("align_crop_roi")).toBe(true);
+    expect(tools.has("annotate_save_labels")).toBe(true);
+    expect(tools.has("app_classify_label_free")).toBe(true);
+    for (const tool of tools.values()) {
       expect(tool.inputSchema.properties).not.toHaveProperty("product");
     }
   });
 
   it("routes query arguments to this instance and marks calls as agent work", async () => {
-    const { tools, fetch } = setup("studio");
+    const { tools, fetch } = setup();
     const tool = tools.get("fs_list_directory")!;
     const input = { path: "/a b" };
     await tool.execute(input, execution());
@@ -55,7 +51,7 @@ describe("WebMCP", () => {
   });
 
   it("encodes mutation bodies and reports backend failures", async () => {
-    const { tools, fetch } = setup("annotator");
+    const { tools, fetch } = setup();
     const tool = tools.get("annotate_save_labels")!;
     const input = Object.fromEntries(
       (tool.inputSchema.required as string[]).map((name) => [
@@ -70,7 +66,7 @@ describe("WebMCP", () => {
   });
 
   it("aborts tool registrations and pending requests on disposal", async () => {
-    const { tools, signals, fetch, dispose } = setup("studio");
+    const { tools, signals, fetch, dispose } = setup();
     const call = execution();
     await tools.get("fs_user_home_directory")!.execute({}, call);
     const signal = fetch.mock.calls[0][1]?.signal;
@@ -84,11 +80,11 @@ describe("WebMCP", () => {
     const request = vi.fn().mockResolvedValue({ status: 200, headers: {}, body: '{"ok":true}' });
     vi.stubGlobal("window", {
       location: { href: "http://tauri.localhost/" },
-      liscaDesktop: { product: "aligner", request },
+      liscaDesktop: { product: "lisca", request },
     });
     try {
       const tools = new Map<string, WebMcpTool>();
-      const dispose = installWebMcp("aligner", {
+      const dispose = installWebMcp("lisca", {
         context: {
           registerTool: (tool) => {
             tools.set(tool.name, tool);
@@ -111,7 +107,7 @@ describe("WebMCP", () => {
   it("rolls back partial registration on failure", () => {
     let signal: AbortSignal | undefined;
     expect(() =>
-      installWebMcp("studio", {
+      installWebMcp("lisca", {
         context: {
           registerTool(_tool, options) {
             signal = options.signal;

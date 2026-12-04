@@ -4,6 +4,4 @@ from enum import Enum
 
 
 class AppId(str, Enum):
-    ALIGNER = "aligner"
-    ANNOTATOR = "annotator"
-    STUDIO = "studio"
+    LISCA = "lisca"

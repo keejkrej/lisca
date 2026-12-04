@@ -1,0 +1,16 @@
+{
+  "name": "@lisca/desktop",
+  "version": "0.6.1",
+  "private": true,
+  "scripts": {
+    "build": "node --experimental-strip-types ../../scripts/build-tauri-frontend.ts lisca",
+    "dev": "node --experimental-strip-types ../../scripts/prepare-tauri-resources.ts lisca && tauri dev",
+    "dist": "node --experimental-strip-types ../../scripts/package-tauri.ts lisca",
+    "typecheck": "node --experimental-strip-types ../../scripts/prepare-tauri-resources.ts lisca && cargo check -p lisca-desktop"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@lisca/web": "workspace:*",
+    "@tauri-apps/cli": "catalog:"
+  }
+}

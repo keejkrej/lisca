@@ -1,7 +1,6 @@
 import { callProductApi } from "./http.ts";
 import { prettyJson } from "./content.ts";
 import { errorFrom, type LiscaTool } from "./tool.ts";
-import type { ProductId } from "./config.ts";
 import { sleep } from "./tools-servers.ts";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 10 * 60_000;
@@ -32,11 +31,6 @@ export function waitLiscaTools(): LiscaTool[] {
         type: "object",
         properties: {
           taskId: { type: "string", description: "Task id from tasks_list_tasks or a start tool." },
-          product: {
-            type: "string",
-            enum: ["annotator", "studio"],
-            description: "Server owning the task. Default studio.",
-          },
           timeoutMs: {
             type: "integer",
             minimum: 1000,
@@ -48,9 +42,8 @@ export function waitLiscaTools(): LiscaTool[] {
       },
       handler: async (args) => {
         try {
-          const product: ProductId = args.product === "annotator" ? "annotator" : "studio";
           return await pollUntil(async () => {
-            const detail = await callProductApi(product, "GET", "/tasks/task", {
+            const detail = await callProductApi("GET", "/tasks/task", {
               query: { taskId: args.taskId },
             });
             const status = (detail as TaskDetail)?.task?.status;
@@ -66,14 +59,14 @@ export function waitLiscaTools(): LiscaTool[] {
       title: "Wait for an analysis run",
       description:
         "Poll an Analysis run (transfection pipeline or killing assay) until it completes or errors, then return " +
-        "the final progress with its result files. Track it by requestId from studio_start_analysis, or by " +
-        "workspacePath to follow the latest run. Use studio_get_analysis_results for the CSV contents.",
+        "the final progress with its result files. Track it by requestId from app_start_analysis, or by " +
+        "workspacePath to follow the latest run. Use app_get_analysis_results for the CSV contents.",
       inputSchema: {
         type: "object",
         properties: {
           requestId: {
             type: "string",
-            description: "Analysis requestId from studio_start_analysis.",
+            description: "Analysis requestId from app_start_analysis.",
           },
           workspacePath: {
             type: "string",
@@ -95,10 +88,10 @@ export function waitLiscaTools(): LiscaTool[] {
           return await pollUntil(async () => {
             const byRequest = typeof args.requestId === "string";
             const progress = byRequest
-              ? await callProductApi("studio", "GET", "/studio/analysis-progress", {
+              ? await callProductApi("GET", "/app/analysis-progress", {
                   query: { requestId: args.requestId },
                 })
-              : await callProductApi("studio", "GET", "/studio/latest-analysis", {
+              : await callProductApi("GET", "/app/latest-analysis", {
                   query: { workspacePath: args.workspacePath },
                 });
             if (progress === null || progress === undefined) {
@@ -120,7 +113,7 @@ export function waitLiscaTools(): LiscaTool[] {
       title: "Wait for an ROI crop",
       description:
         "Poll an ROI crop run by requestId until it completes, is cancelled, or errors, then return the final " +
-        "progress (positions and ROIs done). Follows the crop started by align_crop_roi on the Studio server.",
+        "progress (positions and ROIs done). Follows the crop started by align_crop_roi.",
       inputSchema: {
         type: "object",
         properties: {
@@ -137,7 +130,7 @@ export function waitLiscaTools(): LiscaTool[] {
       handler: async (args) => {
         try {
           return await pollUntil(async () => {
-            const progress = await callProductApi("studio", "GET", "/align/crop-roi-progress", {
+            const progress = await callProductApi("GET", "/align/crop-roi-progress", {
               query: { requestId: args.requestId },
             });
             if (progress === null || progress === undefined) {

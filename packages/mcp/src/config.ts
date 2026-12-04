@@ -1,25 +1,21 @@
 import path from "node:path";
 
-/** The Lisca product line this MCP server can drive. */
-export type ProductId = "aligner" | "annotator" | "studio";
+/** The single LiSCA product this MCP server can drive. */
+export type ProductId = "lisca";
 
-export const PRODUCTS: readonly ProductId[] = ["aligner", "annotator", "studio"] as const;
+export const PRODUCTS: readonly ProductId[] = ["lisca"] as const;
 
 export const PRODUCT_TITLES: Record<ProductId, string> = {
-  aligner: "Aligner",
-  annotator: "Annotator",
-  studio: "Studio",
+  lisca: "LiSCA",
 };
 
-/**
- * JSON API ports of the standalone server binaries (ADR-0002). The public web
- * dev ports are these plus 1000 (18765/18766/18767 via `scripts/serve.ts`).
- */
-export const DEFAULT_PORTS: Record<ProductId, number> = {
-  aligner: 19765,
-  annotator: 19766,
-  studio: 19767,
-};
+/** JSON API port of the LiSCA app server (ADR-0002). The public web dev port is
+ * this plus 1000 (18767 via `scripts/serve.ts`). */
+export const DEFAULT_PORT = 19767;
+
+/** Cargo package (`apps/server`) and binary that serve the JSON API. */
+export const SERVER_PACKAGE = "lisca-app";
+export const SERVER_BINARY = "lisca-server";
 
 /** Repo root this server operates on. Defaults to the monorepo it lives in. */
 export function repoRoot(): string {
@@ -30,23 +26,23 @@ export function repoRoot(): string {
   return path.resolve(import.meta.dirname, "..", "..", "..");
 }
 
-export function productPort(product: ProductId): number {
-  const raw = process.env[`LISCA_MCP_${product.toUpperCase()}_PORT`];
+export function productPort(): number {
+  const raw = process.env.LISCA_MCP_PORT;
   const parsed = raw === undefined ? NaN : Number(raw);
-  return Number.isInteger(parsed) && parsed > 0 && parsed < 65536 ? parsed : DEFAULT_PORTS[product];
+  return Number.isInteger(parsed) && parsed > 0 && parsed < 65536 ? parsed : DEFAULT_PORT;
 }
 
 export function mcpHost(): string {
   return process.env.LISCA_MCP_HOST ?? "127.0.0.1";
 }
 
-/** Base URL of a product's JSON API server. */
-export function productBaseUrl(product: ProductId): string {
-  const override = process.env[`LISCA_MCP_${product.toUpperCase()}_URL`];
+/** Base URL of the LiSCA app's JSON API server. */
+export function productBaseUrl(): string {
+  const override = process.env.LISCA_MCP_URL;
   if (override) {
     return override.replace(/\/+$/, "");
   }
-  return `http://${mcpHost()}:${productPort(product)}`;
+  return `http://${mcpHost()}:${productPort()}`;
 }
 
 /** Path to the canonical OpenAPI document that describes every JSON route. */
@@ -84,7 +80,7 @@ export function httpPath(): string {
 }
 
 /**
- * Bearer token guarding the remote MCP endpoint itself (not the product API).
+ * Bearer token guarding the remote MCP endpoint itself (not the app API).
  * Set `LISCA_MCP_HTTP_TOKEN` whenever the endpoint is reachable off-loopback.
  */
 export function httpToken(): string | undefined {
@@ -92,9 +88,9 @@ export function httpToken(): string | undefined {
 }
 
 /**
- * True when the product base URL points at this machine, so spawning and
- * stopping product binaries here actually manages that endpoint. Remote
- * deployments (containers, LAN hosts) are managed with deployment tooling.
+ * True when the app base URL points at this machine, so spawning and stopping
+ * app binaries here actually manages that endpoint. Remote deployments
+ * (containers, LAN hosts) are managed with deployment tooling.
  */
 export function isLoopbackTarget(url: string): boolean {
   try {

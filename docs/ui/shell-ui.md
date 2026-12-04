@@ -1,6 +1,6 @@
 # Shell UI
 
-Owned layout and theme for the Lisca SolidJS web shell (`@lisca/ui`).
+Owned layout and theme for the LiSCA web shell (`@lisca/ui`).
 
 The repository-wide visual contract is [`DESIGN.md`](../../DESIGN.md). This document describes
 how the shell modules implement that contract; it does not define app-specific alternatives.
@@ -9,13 +9,13 @@ how the shell modules implement that contract; it does not define app-specific a
 
 Edit colors in `packages/design-tokens/src/tokens.ts`, then run `pnpm --filter @lisca/design-tokens generate`. `packages/ui/theme.css` keeps the `z-*` component classes (button, input, field, select, toggle, etc.) and imports the generated variables.
 
-Studio, Aligner, and Annotator set `data-lisca-app` on the document root so `--primary`, `--ring`, and `--sidebar-primary` resolve to that app's icon color. GFP (`--instrument-gfp`) and destructive stay separate from brand chrome.
+LiSCA sets `data-lisca-app` on the document root so `--primary`, `--ring`, and `--sidebar-primary` resolve to its brand color. GFP (`--instrument-gfp`) and destructive stay separate from brand chrome.
 
 Do not scatter layout tint tokens (`railChrome`, `panel`, `stat`, etc.); shell surfaces use `background` + `border`.
 
 ## Instrument stage shell
 
-Studio, Aligner, and Annotator share one `AppShell`: muted stage surround, 16px gutters, floating paper main sheet, 256px rails, and a 56px `AppShell.TopBar`. There is no classic Header variant. The reference desktop is 1440×900 with fixed columns **256px / 928px / 256px** (`w-rail` rails, `h-topbar` top bar). The top bar and paper sheet are flat (`rounded-none border border-border`); rails stay flat. Frames come from `@lisca/ui/shell`. Rails, sections, and dialogs come from `@lisca/ui/patterns`.
+Every LiSCA stage uses one `AppShell`: muted stage surround, 16px gutters, floating paper main sheet, 256px rails, and a 56px `AppShell.TopBar`. There is no classic Header variant. The reference desktop is 1440×900 with fixed columns **256px / 928px / 256px** (`w-rail` rails, `h-topbar` top bar). The top bar and paper sheet are flat (`rounded-none border border-border`); rails stay flat. Frames come from `@lisca/ui/shell`. Rails, sections, and dialogs come from `@lisca/ui/patterns`.
 
 ```tsx
 <AppShell>
@@ -54,18 +54,20 @@ Do **not** put instrument tools or save actions in `AppShell.Dock` / `DockStrip`
 
 Stage shells keep both 256px rails inline at 1024px and wider. Below 1024px—or in portrait orientation—the same mounted rail content moves into body-owned overlays so the scientific workspace retains at least 512px.
 
-### App rail mapping
+### Stage rail mapping
 
-- **Aligner:** left — Navigation, Contrast, Tool; right — Grid, Geometry, Selection, Action.
-- **Annotator:** left — Navigation, Contrast, segmentation Tool; right — Mode, Labels, Edit, optional Brush, Action.
-- **Studio:** left — workflow navigation; center — active task; right — basic/expert instrument stacks. Embedded Align/Annotate stages reuse the standalone component rules, names, and order.
+- **Assay / Metadata / Analysis:** left — workflow navigation; center — active task or result document; right — basic/expert instrument stacks.
+- **Align:** left — Navigation, Contrast, Tool; right — Grid, Geometry, Selection, Action.
+- **Annotate:** left — Navigation, Contrast, segmentation Tool; right — Mode, Labels, Edit, optional Brush, Action.
 
-### Studio help and Expert
+Every stage reuses the same component rules, names, and order.
 
-Studio’s top-bar information button opens the page's quick guide. The right rail contains controls rather than a duplicate Instruction section. Expert mode is a workspace-level setting: render its compact checkmark toggle (Show/Edit family: persistent indicator, `aria-pressed`, brand fill when on) in the Studio top bar only on routes with an expert body. Place it immediately after Tasks in the left cluster; the right cluster contains the server alert (only when unreachable), information button, settings, and theme. Never put Expert at the bottom of a scrolling rail.
+### LiSCA help and Expert
 
-Studio Align basic rail shows Navigation (Channel and Frame), Contrast, Grid, Tool, Selection, and
-Action. Expert adds Position, Z, Geometry, and Drift. Studio Annotate basic rail shows Navigation
+LiSCA’s top-bar information button opens the page's quick guide. The right rail contains controls rather than a duplicate Instruction section. Expert mode is a workspace-level setting: render its compact checkmark toggle (Show/Edit family: persistent indicator, `aria-pressed`, brand fill when on) in the LiSCA top bar only on routes with an expert body. Place it immediately after Tasks in the left cluster; the right cluster contains the server alert (only when unreachable), information button, settings, and theme. Never put Expert at the bottom of a scrolling rail.
+
+The LiSCA Align basic rail shows Navigation (Channel and Frame), Contrast, Grid, Tool, Selection, and
+Action. Expert adds Position, Z, Geometry, and Drift. The Annotate basic rail shows Navigation
 (Channel and Frame) and Contrast with the annotation controls. Expert adds Position, ROI, and Z.
 
 ### Action vocabulary
@@ -115,7 +117,7 @@ Compose apps from shell primitives, not exported class strings:
 | `RailSectionStack`             | Canonical 16px vertical rhythm between independently collapsible stage-rail sections                                                                                              |
 | `RailSidebar`                  | Full-width stage-rail scroller with a centered fixed 200px section measure and symmetric scrollbar gutters                                                                        |
 | `SidebarStack`                 | Full-height scrolling sidebar region container (classic non-stage sidebars)                                                                                                       |
-| `DockStrip`                    | Classic horizontal dock band — not used by the live Align/Annotate/Studio instrument stages                                                                                       |
+| `DockStrip`                    | Classic horizontal dock band — not used by the live Align or Annotate instrument stages                                                                                           |
 | `DockSection`                  | Dock placement variant of `Section`; horizontal carets; `fit="hug"` (default) or `fit="panel"` for instruction copy                                                               |
 | `DialogSurface` / `ModalScrim` | Modal chrome                                                                                                                                                                      |
 | `useKeyboardShortcuts`         | Web keyboard bindings; pair with `dockToolShortcuts()` from `@lisca/ui-headless/dock` for digit tool keys                                                                         |
@@ -139,7 +141,7 @@ Frame styling lives inside `panel.tsx` (`panelFrameClass`); not exported from th
 2. **Section variant** — `PanelSection` or `DockSection`
 3. **Body layout** — inline `flex` / `grid`
 
-App-owned instrument composition lives in the stage rails (`AlignerLeft` / `AlignerRight`, `AnnotatorLeft` / `AnnotatorRight`, Studio nav + `StudioRightPanel` with instrument stacks). Do not revive bottom `*-dock` wrappers as product chrome.
+Stage-owned instrument composition lives in the stage rails (Align left and right, Annotate left and right, and the workflow nav plus right instrument stacks for Assay, Metadata, and Analysis). Do not revive bottom `*-dock` wrappers as product chrome.
 
 ### DockSection fit
 
@@ -153,7 +155,7 @@ App-owned instrument composition lives in the stage rails (`AlignerLeft` / `Alig
 <DockSection title="Action">…</DockSection>
 ```
 
-Use Studio’s information button for stage guidance; use `fit="panel"` only when composing a classic horizontal dock.
+Use LiSCA’s information button for stage guidance; use `fit="panel"` only when composing a classic horizontal dock.
 
 ### PanelSection
 
@@ -228,7 +230,7 @@ Do not put `overflow-y-auto` on the constrained content column. A nested scroll 
 for an independently navigable bounded widget such as a file list, task queue, or select menu—not a
 form section, sample collection, or result gallery.
 
-The Studio top bar groups workspace controls by function. Its left cluster contains Tasks followed
+The LiSCA top bar groups workspace controls by function. Its left cluster contains Tasks followed
 immediately by the optional Expert checkmark toggle (Show/Edit family); its right cluster contains
 only the theme toggle, plus a server alert when the server is unreachable. Expert is rendered only on
 routes with an expert body and never belongs in a scrolling rail.
@@ -243,7 +245,7 @@ Classic sidebars and horizontal docks keep their established layouts when still 
 instrument stage:
 
 ```tsx
-// Vertical action list (studio wizard) — DockSection fit="hug" (default); no centering hacks
+// Vertical action list (app wizard) — DockSection fit="hug" (default); no centering hacks
 <div className="flex flex-col gap-2">
   <Button className="w-full justify-center" size="sm" variant="outline">…</Button>
 </div>
@@ -270,4 +272,4 @@ instrument stage:
 
 ## Out of scope
 
-Maintain controls directly in `packages/ui/src/components/ui/`, composing UI SDK core behaviors where interaction needs them. Keep public imports stable where practical. Remove unused controls and dependencies instead of retaining a full upstream catalog. Shell, patterns, and `@lisca/instrument` consume these shared controls.
+Maintain controls directly in `packages/ui/src/components/ui/`, composing `@effect/ui-kit` behaviors where interaction needs them. Keep public imports stable where practical. Remove unused controls and dependencies instead of retaining a full upstream catalog. Shell, patterns, and `@lisca/instrument` consume these shared controls.

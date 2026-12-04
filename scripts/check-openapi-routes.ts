@@ -65,11 +65,17 @@ export function hasRouteMismatch(mismatch: RouteMismatch): boolean {
 
 function findRouteFiles(root: string): string[] {
   const files: string[] = [];
-  const appsDir = join(root, "apps");
-  for (const app of readdirSync(appsDir)) {
-    const routesPath = join(appsDir, app, "server", "src", "routes.rs");
-    if (statSync(routesPath, { throwIfNoEntry: false })?.isFile()) {
-      files.push(routesPath);
+  // The single app server keeps its route modules under apps/server/src.
+  const serverSrc = join(root, "apps", "server", "src");
+  let serverFiles: string[] = [];
+  try {
+    serverFiles = readdirSync(serverSrc, { recursive: true }) as string[];
+  } catch {
+    serverFiles = [];
+  }
+  for (const entry of serverFiles) {
+    if (String(entry).endsWith(".rs")) {
+      files.push(join(serverSrc, String(entry)));
     }
   }
   for (const fileName of ["fs.rs", "profile.rs"]) {

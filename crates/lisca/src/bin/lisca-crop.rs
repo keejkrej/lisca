@@ -1,7 +1,7 @@
 //! CLI for batch ROI cropping and benchmarking.
 //!
-//! Uses the same `aligner::crop_roi` path as the aligner/studio servers.
-//! Build without studio deps: `cargo build -p lisca --release --bin lisca-crop --no-default-features`
+//! Uses the same `aligner::crop_roi` path as the aligner/app servers.
+//! Build without app deps: `cargo build -p lisca --release --bin lisca-crop --no-default-features`
 
 use std::{
     env,
@@ -263,7 +263,7 @@ Source:
 Positions: --positions list, or all bbox/Pos*.csv under the workspace.
 Env: LISCA_CROP_WORKERS overrides --workers (upper bound; default is 1)
 
-ROI crop is Studio/CLI-owned; the Aligner app only saves bbox/align."
+ROI crop is LiSCA/CLI-owned; Align only saves bbox/align."
 }
 
 fn parse_flag(args: &[String], name: &str) -> Option<String> {

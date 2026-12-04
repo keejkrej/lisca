@@ -1,52 +1,43 @@
 #!/usr/bin/env node
 /**
- * Build the web frontend + Rust backend for a product, then serve both on a
- * single public port so you can access it from another machine on the LAN.
+ * Build the LiSCA web frontend + Rust backend, then serve both on a single
+ * public port so you can access it from another machine on the LAN.
  *
- *   pnpm run serve:aligner [--host 0.0.0.0] [--port 18765] [--skip-build]
+ *   pnpm serve [--host 0.0.0.0] [--port 18767] [--skip-build]
  *
  * A tiny HTTP proxy serves the static dist/ for non-API routes and forwards
- * /fs, /align, /annotate, /studio, /profile, /memory, /tasks to the Rust backend
+ * /fs, /align, /annotate, /app, /profile, /memory, /tasks to the Rust backend
  * (same layout as the Docker nginx config).
  */
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { LISCA_API_PROXY_PREFIXES } from "./lisca-dev-ports.cjs";
+import { LISCA_APP_PORTS, LISCA_API_PROXY_PREFIXES } from "./lisca-dev-ports.cjs";
 import { runSync, runVpSync, spawnInherit } from "./node-run.ts";
-
-type LiscaProduct = "aligner" | "annotator" | "studio";
 
 const root = resolve(import.meta.dirname, "..");
 
-const product = (process.argv[2] as LiscaProduct) ?? "aligner";
 const skipBuild = process.argv.includes("--skip-build");
 const hostArg = process.argv.find((a) => a.startsWith("--host="));
 const portArg = process.argv.find((a) => a.startsWith("--port="));
 
-const PORTS: Record<LiscaProduct, number> = { aligner: 18765, annotator: 18766, studio: 18767 };
-const publicPort = portArg ? Number(portArg.slice(7)) : (PORTS[product] ?? 18765);
+const publicPort = portArg ? Number(portArg.slice(7)) : LISCA_APP_PORTS.lisca.publicPort;
 const host = hostArg ? hostArg.slice(7) : "0.0.0.0";
 
-if (!(product in PORTS)) {
-  console.error(`Unknown product "${product}". Use: aligner | annotator | studio`);
-  process.exit(1);
-}
-
-const distDir = resolve(root, "apps", product, "web", "dist");
+const distDir = resolve(root, "apps", "web", "dist");
 const serverBinary = resolve(
   root,
   "target",
   "release",
-  process.platform === "win32" ? `${product}-server.exe` : `${product}-server`,
+  process.platform === "win32" ? "lisca-server.exe" : "lisca-server",
 );
 
 if (!skipBuild) {
-  console.log(`[serve] building @lisca/${product}-web…`);
-  runVpSync(["run", "--filter", `@lisca/${product}-web`, "build"], { cwd: root });
-  console.log(`[serve] building ${product}-server (release)…`);
-  runSync("cargo", ["build", "--release", "-p", `${product}-server`], { cwd: root });
+  console.log(`[serve] building @lisca/web…`);
+  runVpSync(["run", "--filter", "@lisca/web", "build"], { cwd: root });
+  console.log(`[serve] building lisca-app (release)…`);
+  runSync("cargo", ["build", "--release", "-p", "lisca-app"], { cwd: root });
 }
 
 if (!existsSync(distDir)) {
@@ -60,7 +51,7 @@ if (!existsSync(serverBinary)) {
 
 const backendPort = publicPort + 1000;
 
-console.log(`[serve] ${product}-server on 127.0.0.1:${backendPort}`);
+console.log(`[serve] lisca-server on 127.0.0.1:${backendPort}`);
 console.log(`[serve] public on ${host}:${publicPort} (static + API proxy)`);
 
 const server = spawnInherit(serverBinary, [], {

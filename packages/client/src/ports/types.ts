@@ -53,7 +53,7 @@ export type TaskDataPort = {
   retryStep(stepId: string): ClientEffect<TaskDetail, TaskCommandError>;
 };
 
-export type StudioHostPort = HostPort & {
+export type AppHostPort = HostPort & {
   readTextFile(path: string): ClientEffect<string>;
   saveAssayJson(saveTo: string, contents: string): ClientEffect<SaveAssayJsonResponse>;
 };
@@ -132,10 +132,10 @@ export type AlignerDataPort = HostPort &
     roiPosExists(workspacePath: string, pos: number): ClientEffect<boolean>;
   };
 
-export type StudioDataPort = AlignerDataPort &
+export type AppDataPort = AlignerDataPort &
   AnnotatorDataPort &
   AnalysisDataPort &
-  StudioHostPort & {
+  AppHostPort & {
     getAnalysisResults(workspacePath: string): ClientEffect<AnalysisProgress | null>;
     getLatestAnalysisProgress(workspacePath: string): ClientEffect<AnalysisProgress | null>;
   };

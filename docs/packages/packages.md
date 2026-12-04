@@ -4,26 +4,26 @@ Shared libraries under `packages/*`. Apps import these via workspace protocol (`
 
 ## Package map
 
-| Package                | Role                                                                                                                                                     |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@lisca/contracts`     | Wire + on-disk assay schemas (Effect Schema). Subpath `@lisca/contracts/assay` for wizard/UI assay types.                                                |
-| `@lisca/utils`         | Framework-free client logic: imaging helpers, storage adapters, annotation tools, shortcuts, task-center and picker models.                              |
-| `@lisca/client`        | Effect runtime, HTTP/WS ports, session hooks, studio assay JSON helpers, Effect Atom query layers.                                                       |
-| `@lisca/analysis`      | Pure Studio results model: Rust PNG plot catalog, sectioning, and assay constants.                                                                       |
-| `@lisca/fixtures`      | On-disk sample sources and half-finished workspaces for e2e / agent tests (`pnpm run fixture:workspace`).                                                |
-| `@lisca/design-tokens` | Canonical colors, type, radius, and stage geometry. `pnpm --filter @lisca/design-tokens generate` writes `generated/variables.css`.                      |
-| `@lisca/ui-headless`   | Solid-coupled non-DOM state and interaction logic, plus the structural types and policies that directly support those modules.                           |
-| `@lisca/ui`            | LiSCA-owned UI SDK controls (`@lisca/ui/primitives`, `@lisca/ui/button`), shared patterns (`@lisca/ui/patterns`), and the app shell (`@lisca/ui/shell`). |
-| `@lisca/instrument`    | Align, annotate, canvas, contrast, host, navigation, and task-center UI. Public entry is `@lisca/instrument`.                                            |
-| `@lisca/web-app`       | Vite web shell: app mount (`createLiscaWebApp`), shared CSS entry, host operations.                                                                      |
-| `@lisca/smart`         | Browser ML via transformers.js: `./segment` (SAM masks), `./segment/browser` (hook), `./exclude/browser` (ResNet smart exclusion).                       |
+| Package                | Role                                                                                                                                                        |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@lisca/contracts`     | Wire + on-disk assay schemas (Effect Schema). Subpath `@lisca/contracts/assay` for wizard/UI assay types.                                                   |
+| `@lisca/utils`         | Framework-free client logic: imaging helpers, storage adapters, annotation tools, shortcuts, task-center and picker models.                                 |
+| `@lisca/client`        | Effect runtime, HTTP/WS ports, session hooks, app assay JSON helpers, Effect Atom query layers.                                                             |
+| `@lisca/analysis`      | Pure LiSCA results model: Rust PNG plot catalog, sectioning, and assay constants.                                                                           |
+| `@lisca/fixtures`      | On-disk sample sources and half-finished workspaces for e2e / agent tests (`pnpm run fixture:workspace`).                                                   |
+| `@lisca/design-tokens` | Canonical colors, type, radius, and stage geometry. `pnpm --filter @lisca/design-tokens generate` writes `generated/variables.css`.                         |
+| `@lisca/ui-headless`   | UI-coupled non-DOM state and interaction logic, plus the structural types and policies that directly support those modules.                                 |
+| `@lisca/ui`            | LiSCA-owned Effect UI controls (`@lisca/ui/primitives`, `@lisca/ui/button`), shared patterns (`@lisca/ui/patterns`), and the app shell (`@lisca/ui/shell`). |
+| `@lisca/instrument`    | Align, annotate, canvas, contrast, host, navigation, and task-center UI. Public entry is `@lisca/instrument`.                                               |
+| `@lisca/web-app`       | Vite web shell: app mount (`createLiscaWebApp`), shared CSS entry, host operations.                                                                         |
+| `@lisca/smart`         | Browser ML via transformers.js: `./segment` (SAM masks), `./segment/browser` (hook), `./exclude/browser` (ResNet smart exclusion).                          |
 
-Desktop Tauri wrappers live under `apps/*/desktop`, not in `packages/*`.
+The LiSCA app packages live in `apps/web` (`@lisca/web`), `apps/server` (`@lisca/server`), and `apps/desktop` (`@lisca/desktop`), not in `packages/*`.
 
 ## `@lisca/contracts` boundaries
 
 - **`@lisca/contracts`** — HTTP wire types from `src/schema/`, assay on-disk schema from `assay.schema.ts`, decode helpers.
-- **`@lisca/contracts/assay`** — Wizard and Studio UI assay types (`ASSAY_TYPE`, `StudioBasicInfoStep*`, `StudioAssayJson`, folder-source presets). Not part of the OpenAPI surface.
+- **`@lisca/contracts/assay`** — Wizard and app UI assay types (`ASSAY_TYPE`, the `*BasicInfoStep*` and `*AssayJson` types, folder-source presets). Not part of the OpenAPI surface.
 
 Do not import wizard types from the root contracts entry; use `/assay`.
 
@@ -34,8 +34,8 @@ packages/client/src/
   infra/          runtime, bootstrap, api-client, desktop, errors
   session/        align-session, annotate sessions, crop-status, progress-poll
   hooks/          use-align-state-core, use-annotate-state-core
-  studio/         studio-assay-json
-  ports/          aligner, annotator, studio, host, analysis
+  app/            app-assay-json
+  ports/          app, host, analysis
   atoms/          Effect Atom UI state + query atoms
 ```
 
@@ -53,8 +53,8 @@ packages/analysis/src/
     killing/catalog.ts
 ```
 
-Studio owns its runtime-coupled analysis atoms and PNG gallery under
-`apps/studio/web/src/{atoms,result}/`.
+LiSCA owns its runtime-coupled analysis atoms and PNG gallery under
+`apps/web/src/{atoms,analysis}/`.
 
 ## `@lisca/fixtures`
 
@@ -71,7 +71,7 @@ See `packages/fixtures/README.md`.
 | Module                   | Contents                                                             |
 | ------------------------ | -------------------------------------------------------------------- |
 | `storage.ts`             | Browser storage defaults, configurable adapters, JSON read/write     |
-| `app-id.ts`              | `LiscaAppId` (aligner, annotator, studio)                            |
+| `app-id.ts`              | `LiscaAppId` (the LiSCA app)                                         |
 | `frame.ts`               | `FrameResult`, `PixelArray`, decode/normalize contrast               |
 | `align-grid.ts`          | Grid geometry, wheel/pointer gestures, persistence                   |
 | `annotate.ts`            | Mask helpers, bbox CSV export                                        |

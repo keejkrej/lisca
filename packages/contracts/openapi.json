@@ -1948,12 +1948,12 @@
         }
       }
     },
-    "/studio/save-assay-json": {
+    "/app/save-assay-json": {
       "post": {
         "tags": [
-          "studio"
+          "app"
         ],
-        "operationId": "studio.saveAssayJson",
+        "operationId": "app.saveAssayJson",
         "parameters": [],
         "security": [],
         "responses": {
@@ -2000,12 +2000,12 @@
         }
       }
     },
-    "/studio/start-analysis": {
+    "/app/start-analysis": {
       "post": {
         "tags": [
-          "studio"
+          "app"
         ],
-        "operationId": "studio.startAnalysis",
+        "operationId": "app.startAnalysis",
         "parameters": [],
         "security": [],
         "responses": {
@@ -2052,12 +2052,12 @@
         }
       }
     },
-    "/studio/analysis-progress": {
+    "/app/analysis-progress": {
       "get": {
         "tags": [
-          "studio"
+          "app"
         ],
-        "operationId": "studio.getAnalysisProgress",
+        "operationId": "app.getAnalysisProgress",
         "parameters": [
           {
             "name": "requestId",
@@ -2103,12 +2103,12 @@
         }
       }
     },
-    "/studio/latest-analysis": {
+    "/app/latest-analysis": {
       "get": {
         "tags": [
-          "studio"
+          "app"
         ],
-        "operationId": "studio.getLatestAnalysisProgress",
+        "operationId": "app.getLatestAnalysisProgress",
         "parameters": [
           {
             "name": "workspacePath",
@@ -2161,12 +2161,12 @@
         }
       }
     },
-    "/studio/analysis-results": {
+    "/app/analysis-results": {
       "get": {
         "tags": [
-          "studio"
+          "app"
         ],
-        "operationId": "studio.getAnalysisResults",
+        "operationId": "app.getAnalysisResults",
         "parameters": [
           {
             "name": "workspacePath",
@@ -2219,12 +2219,12 @@
         }
       }
     },
-    "/studio/label-free/health": {
+    "/app/label-free/health": {
       "get": {
         "tags": [
-          "studio"
+          "app"
         ],
-        "operationId": "studio.labelFreeHealth",
+        "operationId": "app.labelFreeHealth",
         "parameters": [],
         "security": [],
         "responses": {
@@ -2261,12 +2261,12 @@
         }
       }
     },
-    "/studio/label-free/key": {
+    "/app/label-free/key": {
       "post": {
         "tags": [
-          "studio"
+          "app"
         ],
-        "operationId": "studio.saveLabelFreeKey",
+        "operationId": "app.saveLabelFreeKey",
         "parameters": [],
         "security": [],
         "responses": {
@@ -2313,12 +2313,12 @@
         }
       }
     },
-    "/studio/label-free/references": {
+    "/app/label-free/references": {
       "get": {
         "tags": [
-          "studio"
+          "app"
         ],
-        "operationId": "studio.listLabelFreeReferences",
+        "operationId": "app.listLabelFreeReferences",
         "parameters": [
           {
             "name": "workspacePath",
@@ -2365,9 +2365,9 @@
       },
       "post": {
         "tags": [
-          "studio"
+          "app"
         ],
-        "operationId": "studio.buildLabelFreeReferences",
+        "operationId": "app.buildLabelFreeReferences",
         "parameters": [],
         "security": [],
         "responses": {
@@ -2414,12 +2414,12 @@
         }
       }
     },
-    "/studio/label-free/classify": {
+    "/app/label-free/classify": {
       "post": {
         "tags": [
-          "studio"
+          "app"
         ],
-        "operationId": "studio.classifyLabelFree",
+        "operationId": "app.classifyLabelFree",
         "parameters": [],
         "security": [],
         "responses": {
@@ -5785,7 +5785,7 @@
       "name": "tasks"
     },
     {
-      "name": "studio"
+      "name": "app"
     }
   ]
 }

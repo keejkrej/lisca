@@ -1,4 +1,4 @@
-"""Resolve Studio ``samples[].positions`` to ``bbox/Pos{n}`` file ids.
+"""Resolve LiSCA ``samples[].positions`` to ``bbox/Pos{n}`` file ids.
 
 Version 1 stores 0-based indices into the source position list. Those indices
 are not the folder number. ND2 and CZI file ids are the 0-based indices
@@ -49,7 +49,7 @@ def load_assay_positions(workspace: Path, *, migrate: bool = True) -> AssayPosit
     path = workspace / "assay.json"
     if not path.is_file():
         raise FileNotFoundError(
-            f"Missing {path}. Define the assay on Studio Metadata and save it."
+            f"Missing {path}. Define the assay on LiSCA Metadata and save it."
         )
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
@@ -58,7 +58,7 @@ def load_assay_positions(workspace: Path, *, migrate: bool = True) -> AssayPosit
     source, source_type = _source(payload, path)
     samples = payload.get("samples")
     if not isinstance(samples, list) or not samples:
-        raise ValueError(f"{path} has no samples. Name each sample on Studio Metadata.")
+        raise ValueError(f"{path} has no samples. Name each sample on LiSCA Metadata.")
     ids = _catalog_ids(source, source_type, payload)
     version = _version(payload, path)
 
@@ -84,11 +84,11 @@ def load_assay_positions(workspace: Path, *, migrate: bool = True) -> AssayPosit
 def _source(payload: dict[str, object], path: Path) -> tuple[Path, str]:
     data = payload.get("data")
     if not isinstance(data, dict):
-        raise ValueError(f"{path} has no image source. Set it on Studio Metadata.")
+        raise ValueError(f"{path} has no image source. Set it on LiSCA Metadata.")
     source_type = str(data.get("type") or "")
     raw_path = str(data.get("path") or "").strip()
     if source_type not in {"nd2", "czi", "folder"} or not raw_path:
-        raise ValueError(f"{path} has no image source. Set it on Studio Metadata.")
+        raise ValueError(f"{path} has no image source. Set it on LiSCA Metadata.")
     return Path(raw_path).expanduser(), source_type
 
 
@@ -130,7 +130,7 @@ def _folder_ids(root: Path, subfolder: str) -> list[int]:
     if match is None:
         raise ValueError(
             f"Subfolder template {subfolder!r} has no {{p}} placeholder. "
-            "Studio Metadata sets this pattern."
+            "LiSCA Metadata sets this pattern."
         )
     prefix = subfolder[: match.start()]
     suffix = subfolder[match.end() :]

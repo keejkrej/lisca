@@ -20,7 +20,7 @@ import {
 } from "@lisca/utils";
 import { liscaSessionStorage, readStorageJson, writeStorageJson } from "@lisca/utils";
 import { Atom } from "effect/reactivity";
-import { touchAlignerWorkSessionFromState } from "../session/work-session";
+import { touchAlignWorkSessionFromState } from "../session/work-session";
 
 export type ExcludedByPosition = Record<number, AlignGridPatternCoord[]>;
 
@@ -126,11 +126,11 @@ export type AlignUiPersist = {
 export type AlignUiBehavior = {
   /** Clearing workspace also clears source/scan (aligner). */
   clearSourceOnWorkspaceChange: boolean;
-  /** After scan, keep prior selection dims when still valid (studio). */
+  /** After scan, keep prior selection dims when still valid (app). */
   preserveSelectionOnScan: boolean;
-  /** No-op setSource when serialized source unchanged (studio). */
+  /** No-op setSource when serialized source unchanged (app). */
   skipRedundantSourceSet: boolean;
-  /** Expose applySavedAlignState reducer (studio). */
+  /** Expose applySavedAlignState reducer (app). */
   includeApplySavedAlignState: boolean;
 };
 
@@ -486,7 +486,7 @@ export function createAlignerPersist(sessionKey: string): AlignUiPersist {
           patternZoomLocked: state.patternZoomLocked,
         },
       });
-      touchAlignerWorkSessionFromState(state);
+      touchAlignWorkSessionFromState(state);
     },
     read() {
       const parsed = readStorageJson<{
@@ -517,7 +517,7 @@ export function createAlignerPersist(sessionKey: string): AlignUiPersist {
   };
 }
 
-export function createStudioPersist(sessionKey: string): AlignUiPersist {
+export function createAppPersist(sessionKey: string): AlignUiPersist {
   return {
     write(state) {
       writeStorageJson(liscaSessionStorage(), sessionKey, {

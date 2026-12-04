@@ -37,9 +37,7 @@ type DesktopMcpBridge = {
 };
 
 const PRODUCT_LABEL: Record<string, string> = {
-  aligner: "Aligner",
-  annotator: "Annotator",
-  studio: "Studio",
+  lisca: "LiSCA",
 };
 
 function desktopMcpBridge(): DesktopMcpBridge | null {
@@ -383,7 +381,7 @@ export type ShellSettingsDialogOptions<M, R = never> = {
 export type ShellSettingsDialogProps<M = never, R = never> = ShellSettingsDialogOptions<M, R>;
 
 /**
- * Shared Settings modal across Studio, Aligner, and Annotator:
+ * Shared Settings modal for LiSCA:
  * startup update check, optional label-free inference, and local MCP agent access.
  */
 export function ShellSettingsDialog<M, R = never>(

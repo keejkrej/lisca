@@ -52,19 +52,19 @@ export const ASSAY_TYPE = {
 } as const;
 
 /** Wizard-facing assay id union (const object keys, not the on-disk schema type). */
-export type StudioAssayType = (typeof ASSAY_TYPE)[keyof typeof ASSAY_TYPE];
+export type AppAssayType = (typeof ASSAY_TYPE)[keyof typeof ASSAY_TYPE];
 export type TransfectionAssayType = typeof ASSAY_TYPE.TRANSFECTION;
 export type KillingDeathReporterAssayType = typeof ASSAY_TYPE.KILLING_DEATH_REPORTER;
 
 /** Assay types selectable in the wizard today. */
-export const ENABLED_STUDIO_ASSAY_IDS = [
+export const ENABLED_APP_ASSAY_IDS = [
   ASSAY_TYPE.TRANSFECTION,
   ASSAY_TYPE.LNP_BINDING,
   ASSAY_TYPE.KILLING_DEATH_REPORTER,
   ASSAY_TYPE.KILLING_ENGAGEMENT,
 ] as const;
 
-export type EnabledStudioAssayId = (typeof ENABLED_STUDIO_ASSAY_IDS)[number];
+export type EnabledAppAssayId = (typeof ENABLED_APP_ASSAY_IDS)[number];
 
 /**
  * Default frame interval (minutes) when the user has not set interval.*.
@@ -72,7 +72,7 @@ export type EnabledStudioAssayId = (typeof ENABLED_STUDIO_ASSAY_IDS)[number];
  * Death-reporter killing (drugs or T cells) defaults to 5.
  * Assays omitted here require an explicit interval before analysis.
  */
-export const ASSAY_DEFAULT_INTERVAL_MINUTES: Partial<Record<StudioAssayType, number>> = {
+export const ASSAY_DEFAULT_INTERVAL_MINUTES: Partial<Record<AppAssayType, number>> = {
   [ASSAY_TYPE.TRANSFECTION]: 10,
   [ASSAY_TYPE.KILLING_DEATH_REPORTER]: 5,
   [ASSAY_TYPE.KILLING_ENGAGEMENT]: 5,
@@ -89,22 +89,22 @@ export const BINDING_DEFAULT_BOX_SIZE = 7;
  * Whether the assay exposes skip-segmentation and the segmentation method.
  * Transfection and killing both segment a channel.
  */
-export function assayUsesSkipSegment(assayId: StudioAssayType | null): boolean {
+export function assayUsesSkipSegment(assayId: AppAssayType | null): boolean {
   return assayId === ASSAY_TYPE.TRANSFECTION || assayId === ASSAY_TYPE.KILLING_DEATH_REPORTER;
 }
 
 /** Whether the assay exposes Picasso spot-detection knobs (threshold, box size). */
-export function assayUsesBindingDetect(assayId: StudioAssayType | null): boolean {
+export function assayUsesBindingDetect(assayId: AppAssayType | null): boolean {
   return assayId === ASSAY_TYPE.LNP_BINDING;
 }
 
-export type StudioAssayId = StudioAssayType;
+export type AppAssayId = AppAssayType;
 
-export type StudioDataSourceKind = AlignerSource["kind"] | null;
+export type AppDataSourceKind = AlignerSource["kind"] | null;
 
-export type StudioIntervalUnit = AssayIntervalUnit;
+export type AppIntervalUnit = AssayIntervalUnit;
 
-export type StudioAssaySampleRow = {
+export type AppAssaySampleRow = {
   /** Stable UI row identity; not persisted to assay.json. */
   id: string;
   /** Sample name; identifies the sample (non-empty after trim, unique). */
@@ -124,16 +124,16 @@ export type StudioAssaySampleRow = {
 };
 
 /** Sample row fields loaded from assay.json before a UI row id is assigned. */
-export type StudioAssaySampleRowFields = Omit<StudioAssaySampleRow, "id">;
+export type AppAssaySampleRowFields = Omit<AppAssaySampleRow, "id">;
 
 /** Wizard sample list (UI rows carry a client-only `id`). */
-export type StudioAssaySamples = {
-  samples: StudioAssaySampleRow[];
+export type AppAssaySamples = {
+  samples: AppAssaySampleRow[];
 };
 
 /** Sample row as written to assay.json. */
-export type StudioAssaySampleRowOnDisk = AssaySampleRow;
+export type AppAssaySampleRowOnDisk = AssaySampleRow;
 
-export type StudioAssayJson = AssayJsonFile;
+export type AppAssayJson = AssayJsonFile;
 
-export type StudioAssayInterval = AssayInterval;
+export type AppAssayInterval = AssayInterval;

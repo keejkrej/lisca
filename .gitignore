@@ -26,10 +26,10 @@ python/checkpoints/
 .vscode/*.log
 
 # Tauri
-apps/*/desktop/src-tauri/resources
-apps/*/desktop/src-tauri/target
-apps/*/desktop/src-tauri/gen/schemas
-apps/*/desktop/release/
+apps/desktop/src-tauri/resources
+apps/desktop/src-tauri/target
+apps/desktop/src-tauri/gen/schemas
+apps/desktop/release/
 
 mcps/
 .repos/
@@ -37,7 +37,7 @@ mcps/
 # MkDocs Material build (user manual → GitHub Pages).
 /site/
 
-# Fixture workspace written by `pnpm run dev:studio-mock`.
+# Fixture workspace written by `pnpm run dev:mock`.
 .mock/
 
 # ONNX weights are gitignored. Product models (Smart exclude/segment) live

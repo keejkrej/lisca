@@ -25,7 +25,7 @@ pub fn detect_grid_from_source(
     detect::detect_grid(&frame, &options)
 }
 
-/// Preview the lattice for the Aligner Auto-detect control. Does not write bbox or align files.
+/// Preview the lattice for the Align Auto-detect control. Does not write bbox or align files.
 pub fn detect_grid_preview(payload: DetectGridRequest) -> Result<DetectGridResponse, String> {
     let detection = detect_grid_from_source(
         payload.source,

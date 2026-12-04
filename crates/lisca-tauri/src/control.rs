@@ -604,10 +604,10 @@ fn mutation_workspace(path: &str, payload: &Value) -> Option<String> {
             | "/align/crop-roi"
             | "/annotate/save-labels"
             | "/annotate/save-roi-frame-annotation"
-            | "/studio/save-assay-json"
-            | "/studio/start-analysis"
-            | "/studio/label-free/references"
-            | "/studio/label-free/classify"
+            | "/app/save-assay-json"
+            | "/app/start-analysis"
+            | "/app/label-free/references"
+            | "/app/label-free/classify"
     ) {
         return None;
     }
@@ -633,7 +633,7 @@ fn mutation_description(path: &str, payload: &Value) -> (String, OperationKind) 
                 .join(",");
             (format!("Cropping Pos{positions}"), OperationKind::Crop)
         }
-        "/studio/start-analysis" => ("Running analysis".to_string(), OperationKind::Analysis),
+        "/app/start-analysis" => ("Running analysis".to_string(), OperationKind::Analysis),
         "/align/save-bbox" => (
             format!(
                 "Saving alignment Pos{}",
@@ -661,15 +661,15 @@ fn mutation_description(path: &str, payload: &Value) -> (String, OperationKind) 
             "Saving annotation labels".to_string(),
             OperationKind::Mutation,
         ),
-        "/studio/save-assay-json" => ("Saving assay metadata".to_string(), OperationKind::Mutation),
-        "/studio/label-free/references" => (
+        "/app/save-assay-json" => ("Saving assay metadata".to_string(), OperationKind::Mutation),
+        "/app/label-free/references" => (
             format!(
                 "Building reference set {}",
                 payload.get("name").and_then(Value::as_str).unwrap_or("")
             ),
             OperationKind::Mutation,
         ),
-        "/studio/label-free/classify" => ("Classifying ROIs".to_string(), OperationKind::Mutation),
+        "/app/label-free/classify" => ("Classifying ROIs".to_string(), OperationKind::Mutation),
         _ => ("Updating workspace".to_string(), OperationKind::Mutation),
     }
 }
@@ -681,7 +681,7 @@ async fn progress(router: Router, permit: &Permit) -> Result<Option<(String, boo
             true,
         ),
         OperationKind::Analysis => (
-            format!("/studio/analysis-progress?requestId={}", permit.request_id),
+            format!("/app/analysis-progress?requestId={}", permit.request_id),
             false,
         ),
         OperationKind::Mutation => return Ok(None),

@@ -3,6 +3,11 @@
 - **Status:** accepted
 - **Date:** 2026-10-11
 
+> **Update (ADR-0035):** the single LiSCA app keeps this mock. The script is now
+> `pnpm dev:mock`, the packages are `@lisca/web` and `@lisca/server`, and the
+> fixture workspace lands under `.mock/`. The decision below is otherwise
+> unchanged.
+
 ## Decision
 
 `pnpm run dev:studio-mock` is a mode of the real Studio web app. It materializes

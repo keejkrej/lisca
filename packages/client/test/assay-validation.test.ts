@@ -1,17 +1,17 @@
-import { ASSAY_TYPE, type StudioAssaySampleRow } from "@lisca/contracts/assay";
+import { ASSAY_TYPE, type AppAssaySampleRow } from "@lisca/contracts/assay";
 import { describe, expect, it } from "vite-plus/test";
 
-import { createInitialStudioWizardState } from "../src/atoms/studio-ui";
+import { createInitialAppWizardState } from "../src/atoms/app-ui";
 import {
   duplicateSampleNames,
   validateAssayForAnalysis,
   validAssayIdentity,
   validAssaySamples,
-} from "../src/studio/assay-validation";
+} from "../src/app/assay-validation";
 
 describe("assay validation", () => {
   it("validates identity fields", () => {
-    const initial = createInitialStudioWizardState();
+    const initial = createInitialAppWizardState();
     expect(
       validAssayIdentity({
         name: initial.name,
@@ -29,7 +29,7 @@ describe("assay validation", () => {
   });
 
   it("validates sample rows", () => {
-    const initial = createInitialStudioWizardState();
+    const initial = createInitialAppWizardState();
     const samples = initial.samples.map((row, index) =>
       Object.assign({}, row, {
         name: row.name || `sample-${index}`,
@@ -42,7 +42,7 @@ describe("assay validation", () => {
   });
 
   it("reports missing assay and incomplete steps", () => {
-    const initial = createInitialStudioWizardState();
+    const initial = createInitialAppWizardState();
     const result = validateAssayForAnalysis({
       assayId: null,
       name: initial.name,
@@ -62,7 +62,7 @@ describe("assay validation", () => {
   });
 
   it("accepts a complete wizard snapshot", () => {
-    const initial = createInitialStudioWizardState();
+    const initial = createInitialAppWizardState();
     const samples = initial.samples.map((row, index) =>
       Object.assign({}, row, {
         name: row.name || `sample-${index}`,
@@ -132,6 +132,6 @@ describe("assay validation", () => {
   });
 });
 
-function sampleRow(id: string, name: string): StudioAssaySampleRow {
+function sampleRow(id: string, name: string): AppAssaySampleRow {
   return { id, name, positions: "0:1", segmentation: "0", signal: "1" };
 }

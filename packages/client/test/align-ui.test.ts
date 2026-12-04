@@ -6,10 +6,10 @@ import {
   createAlignUiActions,
   createAlignerPersist,
   createInitialAlignUiState,
-  createStudioPersist,
+  createAppPersist,
   type AlignUiState,
 } from "../src/atoms/align-ui";
-import { createInitialStudioAlignUiState } from "../src/atoms/align-ui-studio";
+import { createInitialAppAlignUiState } from "../src/atoms/align-ui-app";
 
 function createMemoryStorage(): LiscaStorageAdapter {
   const items = new Map<string, string>();
@@ -43,7 +43,7 @@ describe("align-ui actions", () => {
     skipRedundantSourceSet: false,
     includeApplySavedAlignState: false,
   });
-  const studioActions = createAlignUiActions(persist, {
+  const appActions = createAlignUiActions(persist, {
     clearSourceOnWorkspaceChange: true,
     preserveSelectionOnScan: false,
     skipRedundantSourceSet: false,
@@ -83,7 +83,7 @@ describe("align-ui actions", () => {
   });
 
   it("setWorkspacePath clears an in-progress crop so the next assay can crop", () => {
-    const studio = createAlignUiActions(persist, {
+    const app = createAlignUiActions(persist, {
       clearSourceOnWorkspaceChange: false,
       preserveSelectionOnScan: true,
       skipRedundantSourceSet: true,
@@ -103,11 +103,11 @@ describe("align-ui actions", () => {
         message: null,
       },
     };
-    const next = runReducer(running, (set) => studio.setWorkspacePath(set, "/ws-b"));
+    const next = runReducer(running, (set) => app.setWorkspacePath(set, "/ws-b"));
     expect(next.workspacePath).toBe("/ws-b");
     expect(next.cropProgress).toBeNull();
 
-    const same = runReducer(running, (set) => studio.setWorkspacePath(set, "/ws-a"));
+    const same = runReducer(running, (set) => app.setWorkspacePath(set, "/ws-a"));
     expect(same.cropProgress?.requestId).toBe("crop-1");
   });
 
@@ -236,7 +236,7 @@ describe("align-ui actions", () => {
       ],
     };
     const loaded = runReducer(createInitialAlignUiState(), (set) =>
-      studioActions.applySavedAlignState!(set, "ws:pos:61", 61, {
+      appActions.applySavedAlignState!(set, "ws:pos:61", 61, {
         grid: normalizeAlignGridState({ tx: -14.24, ty: -3.56 }),
         excludedPatterns: [],
         drift: pins,
@@ -245,7 +245,7 @@ describe("align-ui actions", () => {
     expect(loaded.drift).toEqual(pins);
 
     const next = runReducer(loaded, (set) =>
-      studioActions.applySavedAlignState!(set, "ws:pos:71", 71, {
+      appActions.applySavedAlignState!(set, "ws:pos:71", 71, {
         grid: normalizeAlignGridState({ tx: 96.13, ty: -1.78 }),
         excludedPatterns: [],
       }),
@@ -292,7 +292,7 @@ describe("align-ui actions", () => {
       status: "Loading frame",
     };
     const next = runReducer(initial, (set) =>
-      studioActions.applySavedAlignState!(set, "pos:1", 1, {
+      appActions.applySavedAlignState!(set, "pos:1", 1, {
         grid: normalizeAlignGridState({ opacity: 0.8 }),
         excludedPatterns: [{ i: 0, j: 0 }],
       }),
@@ -304,7 +304,7 @@ describe("align-ui actions", () => {
     expect(next.status).toBeNull();
 
     const repeated = runReducer(next, (set) =>
-      studioActions.applySavedAlignState!(set, "pos:1", 1, {
+      appActions.applySavedAlignState!(set, "pos:1", 1, {
         grid: normalizeAlignGridState({ opacity: 0.9 }),
         excludedPatterns: [{ i: 2, j: 2 }],
       }),
@@ -472,8 +472,8 @@ describe("align session persistence", () => {
     expect(persist.read()).toBeNull();
   });
 
-  it("round-trips workspace, source, selection, and both zoom locks in Studio session storage", () => {
-    const persist = createStudioPersist("test-studio-align-session");
+  it("round-trips workspace, source, selection, and both zoom locks in App session storage", () => {
+    const persist = createAppPersist("test-app-align-session");
     const source = {
       kind: "folder" as const,
       path: "/data/src",
@@ -501,7 +501,7 @@ describe("align session persistence", () => {
   });
 
   it("round-trips the last log-std threshold and treats a missing value as null", () => {
-    const persist = createStudioPersist("test-studio-align-session");
+    const persist = createAppPersist("test-app-align-session");
     const source = {
       kind: "folder" as const,
       path: "/data/src",
@@ -528,8 +528,8 @@ describe("align session persistence", () => {
     expect(persist.read()?.variationExcludeThreshold).toBeNull();
   });
 
-  it("restores a saved log-std threshold into the Studio align session", () => {
-    const persist = createStudioPersist("lisca-studio-align-session");
+  it("restores a saved log-std threshold into the App align session", () => {
+    const persist = createAppPersist("lisca-align-session");
     persist.write({
       ...createInitialAlignUiState(),
       workspacePath: "/data/ws",
@@ -541,12 +541,12 @@ describe("align session persistence", () => {
       },
       variationExcludeThreshold: 0.15,
     });
-    expect(createInitialStudioAlignUiState().variationExcludeThreshold).toBe(0.15);
+    expect(createInitialAppAlignUiState().variationExcludeThreshold).toBe(0.15);
     expect(createInitialAlignUiState().variationExcludeThreshold).toBeNull();
   });
 
-  it("Studio persist returns null when source is missing but workspace is set", () => {
-    const persist = createStudioPersist("test-studio-align-session");
+  it("App persist returns null when source is missing but workspace is set", () => {
+    const persist = createAppPersist("test-app-align-session");
     persist.write({
       ...createInitialAlignUiState(),
       workspacePath: "/data/ws",
@@ -555,8 +555,8 @@ describe("align session persistence", () => {
     expect(persist.read()).toBeNull();
   });
 
-  it("Studio persist returns null when workspacePath is missing", () => {
-    const persist = createStudioPersist("test-studio-align-session");
+  it("App persist returns null when workspacePath is missing", () => {
+    const persist = createAppPersist("test-app-align-session");
     persist.write({
       ...createInitialAlignUiState(),
       workspacePath: null,
@@ -570,8 +570,8 @@ describe("align session persistence", () => {
     expect(persist.read()).toBeNull();
   });
 
-  it("Studio persist returns null when workspacePath is blank", () => {
-    const persist = createStudioPersist("test-studio-align-session");
+  it("App persist returns null when workspacePath is blank", () => {
+    const persist = createAppPersist("test-app-align-session");
     persist.write({
       ...createInitialAlignUiState(),
       workspacePath: "   ",

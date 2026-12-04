@@ -1,7 +1,7 @@
 //! Desktop-owned MCP server.
 //!
-//! Packaged Studio must be usable by an agent without a source checkout, Node,
-//! pnpm, or a second product server. This module serves the MCP Streamable HTTP
+//! Packaged LiSCA must be usable by an agent without a source checkout, Node,
+//! pnpm, or a second server. This module serves the MCP Streamable HTTP
 //! protocol on loopback from inside the Tauri process and dispatches contract
 //! tools to the *same* Axum router the webview uses. Tasks, in-memory inference
 //! settings, and workspace mutations therefore belong to the running app.
@@ -237,21 +237,17 @@ impl McpManager {
     }
 }
 
-fn default_port(product: &str) -> u16 {
-    match product {
-        "aligner" => 19_768,
-        "annotator" => 19_769,
-        _ => 19_770,
-    }
+fn default_port(_product: &str) -> u16 {
+    19_770
 }
 
 fn new_token() -> String {
     format!("{}{}", uuid::Uuid::new_v4(), uuid::Uuid::new_v4())
 }
 
-fn claude_command(product: &str, url: &str, token: &str) -> String {
+fn claude_command(_product: &str, url: &str, token: &str) -> String {
     format!(
-        "claude mcp add --transport http lisca-{product} {url} --header \"Authorization: Bearer {token}\""
+        "claude mcp add --transport http lisca {url} --header \"Authorization: Bearer {token}\""
     )
 }
 
@@ -356,11 +352,11 @@ async fn dispatch_rpc(
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": { "tools": {} },
                 "serverInfo": {
-                    "name": format!("lisca-{product}-desktop"),
+                    "name": "lisca-desktop",
                     "version": env!("CARGO_PKG_VERSION")
                 },
                 "instructions": format!(
-                    "Drive the running LiSCA {product} desktop app. Contract tools use the same live backend and task state as its UI. Use align_detect_grid for Auto-detect (preview; persist with align_save_bbox), align_crop_roi to crop, annotate_* to label frames, and studio_* for inference and analysis. Changes are saved in the workspace; the UI may need a reload to show them."
+                    "Drive the running LiSCA desktop app. Contract tools use the same live backend and task state as its UI. Use align_detect_grid for Auto-detect (preview; persist with align_save_bbox), align_crop_roi to crop, annotate_* to label frames, and app_* for inference and analysis. Changes are saved in the workspace; the UI may need a reload to show them."
                 )
             }),
         ),
@@ -454,7 +450,7 @@ impl Tool {
     }
 }
 
-fn catalog(product: &str) -> Result<Vec<Tool>, String> {
+fn catalog(_product: &str) -> Result<Vec<Tool>, String> {
     let document: Value = serde_json::from_str(OPENAPI_JSON)
         .map_err(|error| format!("embedded OpenAPI document is invalid: {error}"))?;
     let paths = document
@@ -473,9 +469,6 @@ fn catalog(product: &str) -> Result<Vec<Tool>, String> {
             let Some(operation_id) = operation.get("operationId").and_then(Value::as_str) else {
                 continue;
             };
-            if !products_for_operation(operation_id).contains(&product) {
-                continue;
-            }
             tools.push(contract_tool(
                 &document,
                 path,
@@ -487,9 +480,7 @@ fn catalog(product: &str) -> Result<Vec<Tool>, String> {
     }
     tools.push(native_status_tool());
     tools.push(native_control_status_tool());
-    if matches!(product, "aligner" | "studio") {
-        tools.push(native_align_tool());
-    }
+    tools.push(native_align_tool());
     tools.sort_by(|left, right| left.name.cmp(&right.name));
     let mut names = std::collections::BTreeSet::new();
     for tool in &tools {
@@ -652,40 +643,6 @@ fn tool_name(operation_id: &str) -> String {
         .join("_")
 }
 
-fn products_for_operation(operation_id: &str) -> Vec<&'static str> {
-    let group = operation_id.split('.').next().unwrap_or("studio");
-    match group {
-        "fs" => vec!["aligner", "annotator", "studio"],
-        "align" => {
-            if matches!(
-                operation_id,
-                "align.cropRoi"
-                    | "align.cancelCropRoi"
-                    | "align.cropRoiProgress"
-                    | "align.getLatestCropProgress"
-            ) {
-                vec!["studio"]
-            } else {
-                vec!["aligner", "studio"]
-            }
-        }
-        "annotate" | "tasks" => vec!["annotator", "studio"],
-        "studio"
-            if matches!(
-                operation_id,
-                "studio.labelFreeHealth"
-                    | "studio.saveLabelFreeKey"
-                    | "studio.listLabelFreeReferences"
-                    | "studio.buildLabelFreeReferences"
-                    | "studio.classifyLabelFree"
-            ) =>
-        {
-            vec!["annotator", "studio"]
-        }
-        _ => vec!["studio"],
-    }
-}
-
 fn native_status_tool() -> Tool {
     Tool {
         name: "server_status".to_string(),
@@ -719,7 +676,7 @@ fn native_align_tool() -> Tool {
         operation_id: "cli_align".to_string(),
         method: String::new(),
         path: String::new(),
-        description: "Detect a micropattern grid from one frame. apply=true writes bbox/Pos{n}.csv and align/Pos{n}.json like the Aligner Save action.".to_string(),
+        description: "Detect a micropattern grid from one frame. apply=true writes bbox/Pos{n}.csv and align/Pos{n}.json like the Align Save action.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -1101,8 +1058,8 @@ mod tests {
     use tower::ServiceExt;
 
     #[test]
-    fn catalog_contains_studio_contract_and_native_tools() {
-        let tools = catalog("studio").expect("catalog");
+    fn catalog_contains_app_contract_and_native_tools() {
+        let tools = catalog("lisca").expect("catalog");
         let names = tools
             .iter()
             .map(|tool| tool.name.as_str())
@@ -1110,7 +1067,7 @@ mod tests {
         assert!(names.contains(&"align_crop_roi"));
         assert!(names.contains(&"align_detect_grid"));
         assert!(names.contains(&"annotate_load_roi_frame"));
-        assert!(names.contains(&"studio_classify_label_free"));
+        assert!(names.contains(&"app_classify_label_free"));
         assert!(names.contains(&"cli_align"));
         assert!(names.contains(&"control_status"));
         assert!(names.contains(&"server_status"));
@@ -1125,39 +1082,9 @@ mod tests {
     }
 
     #[test]
-    fn aligner_catalog_does_not_offer_studio_only_routes() {
-        let tools = catalog("aligner").expect("catalog");
-        assert!(tools.iter().any(|tool| tool.name == "align_load_frame"));
-        assert!(tools.iter().any(|tool| tool.name == "align_detect_grid"));
-        assert!(!tools
-            .iter()
-            .any(|tool| tool.name == "studio_start_analysis"));
-        assert!(!tools.iter().any(|tool| tool.name == "annotate_save_labels"));
-    }
-
-    #[test]
-    fn annotator_catalog_offers_annotate_and_label_free_without_align_tools() {
-        let tools = catalog("annotator").expect("catalog");
-        assert!(tools
-            .iter()
-            .any(|tool| tool.name == "annotate_load_roi_frame"));
-        assert!(tools
-            .iter()
-            .any(|tool| tool.name == "studio_classify_label_free"));
-        assert!(!tools.iter().any(|tool| tool.name == "cli_align"));
-        assert!(!tools.iter().any(|tool| tool.name == "align_load_frame"));
-        assert!(!tools
-            .iter()
-            .any(|tool| tool.name == "studio_start_analysis"));
-    }
-
-    #[test]
     fn operation_ids_become_snake_case_tool_names() {
         assert_eq!(tool_name("align.cancelCropRoi"), "align_cancel_crop_roi");
-        assert_eq!(
-            tool_name("studio.labelFreeHealth"),
-            "studio_label_free_health"
-        );
+        assert_eq!(tool_name("app.labelFreeHealth"), "app_label_free_health");
     }
 
     #[tokio::test]
@@ -1165,7 +1092,7 @@ mod tests {
         let router = Router::new().route("/ping", get(|| async { Json(json!({"ok":true})) }));
         let initialized = dispatch_rpc(
             router.clone(),
-            "studio",
+            "lisca",
             ControlCenter::default(),
             "test-agent".to_string(),
             RpcRequest {
@@ -1176,13 +1103,10 @@ mod tests {
             },
         )
         .await;
-        assert_eq!(
-            initialized["result"]["serverInfo"]["name"],
-            "lisca-studio-desktop"
-        );
+        assert_eq!(initialized["result"]["serverInfo"]["name"], "lisca-desktop");
         let listed = dispatch_rpc(
             router,
-            "studio",
+            "lisca",
             ControlCenter::default(),
             "test-agent".to_string(),
             RpcRequest {
@@ -1241,7 +1165,7 @@ mod tests {
 
     #[test]
     fn status_exposes_a_loopback_registration_command() {
-        let command = claude_command("studio", "http://127.0.0.1:19770/mcp", "secret");
+        let command = claude_command("lisca", "http://127.0.0.1:19770/mcp", "secret");
         assert!(command.contains("--transport http"));
         assert!(command.contains("Authorization: Bearer secret"));
     }

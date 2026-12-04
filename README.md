@@ -2,49 +2,45 @@
 
 Live-cell single-cell analysis for time-lapse microscopy of cells on micropattern arrays. LiSCA reads an acquisition — a Nikon ND2 file, a Zeiss CZI file, or a templated image folder — and keeps one workspace for alignment, ROI crops, annotations, and per-cell assay results.
 
-Three apps share that workspace:
+LiSCA is one app. It runs the experiment end to end: assay setup, metadata, alignment, annotation, and assay analysis with summary tables and plots. Align and Annotate are stages in that app, not separate products.
 
-- **Studio** runs the experiment end to end: setup, alignment, annotation, and assay analysis with summary tables and plots.
-- **Aligner** fits each field to the micropattern grid and writes ROI boxes.
-- **Annotator** outlines cells and assigns phenotype labels on those ROIs.
+GitHub Releases publish LiSCA from `lisca-v*` tags. Notebook zips use `notebooks-v*`.
 
-Studio includes the Aligner and Annotator flows. GitHub Releases publish one desktop app per tag (`studio-v*`, `aligner-v*`, or `annotator-v*`). Notebook zips use `notebooks-v*`.
-
-Transfection can continue in the notebooks after Studio has saved the assay and the alignment. The notebooks read that `assay.json`. They do not ask for samples again. The handoff is [Studio, then the notebooks](docs/manual/paths.md).
+Transfection can continue in the notebooks after LiSCA has saved the assay and the alignment. The notebooks read that `assay.json`. They do not ask for samples again. The handoff is [LiSCA, then the notebooks](docs/manual/paths.md).
 
 The user-facing manual (workflow, assays, plots, how to cite) is a MkDocs site at [keejkrej.github.io/lisca](https://keejkrej.github.io/lisca/). Pages live in `docs/manual/`; the rest of `docs/` is developer notes and ADRs.
 
 ## Desktop app
 
-Studio is the app to install. Linux is an AppImage in your home directory, so a later release can replace that file. macOS copies the app into `~/Applications`. Windows runs the installer for the current user.
+LiSCA is the app to install. Linux is an AppImage in your home directory, so a later release can replace that file. macOS copies the app into `~/Applications`. Windows runs the installer for the current user.
 
 macOS and Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/keejkrej/lisca/main/scripts/get-studio.sh | bash
+curl -fsSL https://raw.githubusercontent.com/keejkrej/lisca/main/scripts/get-lisca.sh | bash
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/keejkrej/lisca/main/scripts/get-studio.ps1 | iex
+irm https://raw.githubusercontent.com/keejkrej/lisca/main/scripts/get-lisca.ps1 | iex
 ```
 
-Add `aligner` or `annotator` to install those apps instead. macOS and Linux: `bash -s -- aligner`. Windows: `$env:LISCA_APP = "aligner"; irm https://raw.githubusercontent.com/keejkrej/lisca/main/scripts/get-studio.ps1 | iex`.
+Existing Studio desktop installs discover the LiSCA release through a temporary mirrored `studio-update` manifest. On macOS and Linux, their normal updater path replaces the old app with LiSCA. On Windows the installer places LiSCA alongside Studio: launch LiSCA, then remove the old Studio app and shortcut by hand so the old client stops offering its own updates. New installs use `lisca-update`.
 
 ## Repository
 
 pnpm, Vite+, and Cargo monorepo.
 
-| Path                               | Contents                                                                |
-| ---------------------------------- | ----------------------------------------------------------------------- |
-| `apps/{aligner,annotator,studio}/` | SolidJS `web/`, Rust `server/`, and Tauri `desktop/`                    |
-| `packages/`                        | TypeScript contracts, client, UI, and workspace fixtures                |
-| `crates/`                          | Rust libraries, including the `lisca-analyze` and `lisca-crop` binaries |
-| `python/`                          | ROI crop, dataset building, and training                                |
-| `notebooks/`                       | Jupyter export for Hub and local zip users (tags `notebooks-v*`)        |
-| `models/`                          | Product models (Smart exclude, Smart segment)                           |
-| `docs/`                            | Domain notes and ADRs; user manual in `docs/manual/`                    |
+| Path                         | Contents                                                                                                                                  |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/{web,server,desktop}/` | Effect UI `web/`, Rust `server/`, and Tauri `desktop/` for LiSCA                                                                          |
+| `packages/`                  | TypeScript contracts, client, UI, and workspace fixtures                                                                                  |
+| `crates/`                    | Rust libraries, including the `lisca` analysis crate with the `lisca-analyze` and `lisca-crop` binaries, and the `lisca-app` server crate |
+| `python/`                    | ROI crop, dataset building, and training                                                                                                  |
+| `notebooks/`                 | Jupyter export for Hub and local zip users (tags `notebooks-v*`)                                                                          |
+| `models/`                    | Product models (Smart exclude, Smart segment)                                                                                             |
+| `docs/`                      | Domain notes and ADRs; user manual in `docs/manual/`                                                                                      |
 
 Assay weights (the transfection pattern U-Net, the killing ResNet) live with the assay repositories and on Hugging Face. See `models/README.md`.
 
@@ -85,43 +81,37 @@ uv sync --extra crop
 
 ## Use
 
-Start Studio's web UI and Rust server:
+Start LiSCA's web UI and Rust server:
 
 ```sh
-pnpm run dev:studio
+pnpm dev
 ```
 
-Studio listens on port 18767, Aligner on 18765, and Annotator on 18766. Each app's Rust server listens on that port plus 1000.
+The UI listens on port 18767 and the Rust server on 19767.
 
-Inspect Studio with a fixture workspace already open:
+Inspect LiSCA with a fixture workspace already open:
 
 ```sh
-pnpm run dev:studio-mock
-pnpm run dev:studio-mock -- --assay killing-death-reporter --stage cropped
+pnpm dev:mock
+pnpm dev:mock -- --assay killing-death-reporter --stage cropped
 ```
 
-That is the real Studio web UI on port 18777, with its server on 19777. It writes `.mock/studio` and opens that assay on Metadata once the server can read it. `dev:studio` does not load this fixture. See `docs/adr/0010-studio-browser-mock.md`.
+That is the real LiSCA web UI on port 18777, with its server on 19777. It writes a fixture workspace under `.mock/` and opens that assay on Metadata once the server can read it. `pnpm dev` does not load this fixture. See `docs/adr/0010-studio-browser-mock.md`.
 
 ```sh
-pnpm run dev:aligner
-pnpm run dev:annotator
-pnpm run dev:studio-desktop
+pnpm dev:desktop
+pnpm serve
+pnpm dist
 ```
 
-Package a desktop installer. An unnamed product packages Studio:
+`pnpm dev:desktop` starts the Tauri desktop shell. `pnpm serve` serves the built web app with its Rust server. `pnpm dist` packages the desktop installer.
 
-```sh
-pnpm run dist:studio
-pnpm run dist:aligner
-pnpm run dist:annotator
-```
-
-Release tags publish Studio only. See `docs/agents/releases.md`.
+Release tags publish LiSCA. See `docs/agents/releases.md`.
 
 Materialize a sample workspace at a pipeline stage:
 
 ```sh
-pnpm run fixture:workspace -- --assay transfection --stage cropped --out ./tf-analyze
+pnpm fixture:workspace -- --assay transfection --stage cropped --out ./tf-analyze
 ```
 
 See `packages/fixtures/README.md`.
@@ -160,10 +150,10 @@ See `notebooks/README.md`.
 ## Check
 
 ```sh
-pnpm run check
+pnpm check
 cd python && uv run pytest
 ```
 
-`pnpm run check` runs lint, TypeScript, contract generation, Rust check and Clippy, and the workspace tests. `pnpm run fmt` formats the JavaScript and TypeScript tree.
+`pnpm check` runs lint, TypeScript, contract generation, Rust check and Clippy, and the workspace tests. `pnpm fmt` formats the JavaScript and TypeScript tree.
 
-Domain language is in `CONTEXT.md`. Decisions are in `docs/adr/`. Analysis layout is in `docs/analysis/analysis.md`. Studio troubleshooting is in `docs/ui/troubleshooting.md`.
+Domain language is in `CONTEXT.md`. Decisions are in `docs/adr/`. Analysis layout is in `docs/analysis/analysis.md`. LiSCA troubleshooting is in `docs/ui/troubleshooting.md`.

@@ -4,7 +4,7 @@ import { Effect } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { ClientError } from "../src/infra/client-error";
-import { resumeStudioPendingRuns } from "../src/session/resume-pending-runs";
+import { resumeAppPendingRuns } from "../src/session/resume-pending-runs";
 import { createSubscriptionOwner } from "../src/session/subscription-owner";
 
 function createMemoryStorage(): LiscaStorageAdapter {
@@ -47,9 +47,9 @@ function analysisProgress(requestId: string): AnalysisProgress {
   };
 }
 
-type StudioClient = Parameters<typeof resumeStudioPendingRuns>[0]["client"];
+type AppClient = Parameters<typeof resumeAppPendingRuns>[0]["client"];
 
-function createClient(overrides: Partial<StudioClient> = {}): StudioClient {
+function createClient(overrides: Partial<AppClient> = {}): AppClient {
   return {
     getLatestCropProgress: () => Effect.succeed(cropProgress("active-crop")),
     onCropRoiProgress: () => () => {},
@@ -59,7 +59,7 @@ function createClient(overrides: Partial<StudioClient> = {}): StudioClient {
   };
 }
 
-describe("resumeStudioPendingRuns - partial-failure cleanup", () => {
+describe("resumeAppPendingRuns - partial-failure cleanup", () => {
   beforeEach(() => {
     configureLiscaStorage({
       local: createMemoryStorage(),
@@ -70,7 +70,7 @@ describe("resumeStudioPendingRuns - partial-failure cleanup", () => {
   it("tears down the already-started crop subscription when analysis resume rejects", async () => {
     const cropStop = vi.fn();
 
-    await resumeStudioPendingRuns({
+    await resumeAppPendingRuns({
       client: createClient({
         onCropRoiProgress: () => cropStop,
         getLatestAnalysisProgress: () => Effect.fail(new ClientError({ message: "boom" })),
@@ -91,7 +91,7 @@ describe("resumeStudioPendingRuns - partial-failure cleanup", () => {
     const cropStop = vi.fn();
     const error = new ClientError({ message: "boom" });
 
-    const result = resumeStudioPendingRuns({
+    const result = resumeAppPendingRuns({
       client: createClient({
         onCropRoiProgress: () => cropStop,
         getLatestAnalysisProgress: () => Effect.fail(error),
@@ -112,7 +112,7 @@ describe("resumeStudioPendingRuns - partial-failure cleanup", () => {
 
     await owner
       .replace(() =>
-        resumeStudioPendingRuns({
+        resumeAppPendingRuns({
           client: createClient({
             onCropRoiProgress: () => cropStop,
             getLatestAnalysisProgress: () => Effect.fail(new ClientError({ message: "boom" })),
@@ -139,7 +139,7 @@ describe("resumeStudioPendingRuns - partial-failure cleanup", () => {
     const owner = createSubscriptionOwner();
 
     await owner.replace(() =>
-      resumeStudioPendingRuns({
+      resumeAppPendingRuns({
         client: createClient({
           onCropRoiProgress: () => cropStop,
           onAnalysisProgress: () => analysisStop,

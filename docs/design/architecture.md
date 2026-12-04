@@ -1,14 +1,24 @@
 # Design architecture
 
-LiSCA keeps one visual language and three product apps. This is the ownership map for that split. The visual rules are in [language.md](./language.md) and [`DESIGN.md`](../../DESIGN.md).
+LiSCA keeps one visual language and one product app. This is the ownership map for that split. The visual rules are in [language.md](./language.md) and [`DESIGN.md`](../../DESIGN.md).
 
 LiSCA owns its components and uses [Effect UI](https://ui.effect.website/) (`@effect/ui` and `@effect/ui-kit`) for rendering, state, routing, and interaction behavior. Use `@effect/ui/html` builders for presentation and `@effect/ui-kit` primitives for focus, selection, popups, dialogs, sliders, and keyboard interaction. Icons live in `@lisca/ui/icons` backed by `@phosphor-icons/core` SVG paths. Components are maintained directly in this repository; there is no JSX compiler and no component registry to refresh. See [ADR-0033](../adr/0033-effect-ui-frontend.md). There is no React Native, Vue, or Svelte app in this repo, so there is no `ui-native`, `ui-vue`, or `ui-svelte` package. There is no runtime generative UI catalog.
+
+## Application
+
+| Path           | Package          | Owns                                                                       |
+| -------------- | ---------------- | -------------------------------------------------------------------------- |
+| `apps/web`     | `@lisca/web`     | Assay, Metadata, Align, Annotate, and Analysis stages in one Effect UI app |
+| `apps/server`  | `@lisca/server`  | HTTP and WebSocket surface, workspace control, and task scheduling         |
+| `apps/desktop` | `@lisca/desktop` | Tauri shell, packaging, and the desktop MCP listener                       |
+
+The Rust app server crate is `lisca-app`. The analysis crate and the `lisca-analyze` and `lisca-crop` binaries stay in `lisca`. Other shared crates stay in `crates/`.
 
 ## Layers
 
 | Layer      | Package                              | Owns                                                                         | Does not own                     |
 | ---------- | ------------------------------------ | ---------------------------------------------------------------------------- | -------------------------------- |
-| Tokens     | `@lisca/design-tokens`               | Reference colors, semantic roles, app brands, radius, type, stage geometry   | Components, product workflows    |
+| Tokens     | `@lisca/design-tokens`               | Reference colors, semantic roles, brand, radius, type, stage geometry        | Components, product workflows    |
 | Behavior   | `@lisca/ui-headless`, `@lisca/utils` | Framework-free interaction state and domain models                           | DOM, brand styling               |
 | Primitives | `@lisca/ui` `src/components/ui`      | LiSCA-owned controls wrapping `@effect/ui-kit` and `@effect/ui/html`         | Fetching, routing, assay rules   |
 | Patterns   | `@lisca/ui/patterns`                 | Recurring presentation: rails, sections, dialogs, path fields, state toggles | Workspace data                   |

@@ -1,6 +1,6 @@
 # Lisca notebooks
 
-This tree is the notebooks **export artifact**, equivalent to `lisca-notebooks-X.Y.Z.zip`. It is not a development branch, and it is not Studio, Aligner, Annotator, or the Lisca monorepo (`apps/`, `crates/`, …).
+This tree is the notebooks **export artifact**, equivalent to `lisca-notebooks-X.Y.Z.zip`. It is not a development branch, and it is not the LiSCA app or the LiSCA monorepo (`apps/`, `crates/`, …).
 
 - All daily edits happen on **`main`** (and assay sidecars). Nobody hand-edits branch `notebooks`.
 - The only writer of branch `notebooks` is the release-jupyternotebook workflow: pack zip → push that packed tree to `notebooks` → tag `notebooks-vX.Y.Z` on that export commit → GitHub Release. There is no sync from main merges or PRs.
@@ -96,14 +96,14 @@ This starts Jupyter Notebook in the `notebooks/` folder.
 
 ## Which path
 
-Define the assay and align in Studio. These notebooks crop and analyze that workspace. They read `assay.json` and the saved ROI boxes. They do not ask for sample names or positions again.
+Define the assay and align in LiSCA. These notebooks crop and analyze that workspace. They read `assay.json` and the saved ROI boxes. They do not ask for sample names or positions again.
 
-1. In Studio, save Metadata (source, interval, channels, samples) and Align. Save each position so `bbox/Pos{n}.csv` exists.
-2. `crop.ipynb` crops the ND2 or CZI from the assay, limited to positions that have a saved grid. A TIFF folder is cropped in Studio.
+1. In LiSCA, save Metadata (source, interval, channels, samples) and Align. Save each position so `bbox/Pos{n}.csv` exists.
+2. `crop.ipynb` crops the ND2 or CZI from the assay, limited to positions that have a saved grid. A TIFF folder is cropped in LiSCA.
 3. `analyze.ipynb` runs the transfection pipeline from `assay.json`. Otsu when Skip segmentation is off, the full crop when it is on.
 4. `results.ipynb` writes tables and plots for the samples already in `assay.json`.
 
-Death reporter, engagement, and LNP binding stay on Studio Analyze. The manual page is [Studio, then the notebooks](https://keejkrej.github.io/lisca/paths/).
+Death reporter, engagement, and LNP binding finish in LiSCA Analysis. The manual page is [LiSCA, then the notebooks](https://keejkrej.github.io/lisca/paths/).
 
 ## Config cells
 
@@ -119,4 +119,4 @@ Set these in the first code cell of each notebook. Paths are the mounted or loca
 
 ## Version
 
-`VERSION` is the source of truth (this tree is `0.1.4`). Bump it on **`main`**. After merge, run release-jupyternotebook `workflow_dispatch` with that SemVer. The job packs from main, publishes this tree to branch `notebooks`, and tags `notebooks-vX.Y.Z` on that **export** commit (not a main SHA). Desktop installers use their own tags (`studio-v*`, `aligner-v*`, `annotator-v*`) and are not in this export.
+`VERSION` is the source of truth (this tree is `0.1.4`). Bump it on **`main`**. After merge, run release-jupyternotebook `workflow_dispatch` with that SemVer. The job packs from main, publishes this tree to branch `notebooks`, and tags `notebooks-vX.Y.Z` on that **export** commit (not a main SHA). Desktop installers use their own tag family (`lisca-v*`) and are not in this export.

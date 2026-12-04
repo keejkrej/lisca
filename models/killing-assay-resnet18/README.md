@@ -3,10 +3,10 @@
 **Ownership:** killing assay / Hugging Face
 [`keejkrej/killing-assay-resnet18`](https://huggingface.co/keejkrej/killing-assay-resnet18),
 not a lisca-owned analysis brain. This directory is a **local cache** for
-developers. Studio installers do not ship the ONNX. Do not grow a second
+developers. LiSCA installers do not ship the ONNX. Do not grow a second
 training tree here. When a killing sidecar exists, it owns the brain.
 
-Studio killing analysis resolves `model.onnx` from `LISCA_KILL_MODEL` or from
+LiSCA killing analysis resolves `model.onnx` from `LISCA_KILL_MODEL` or from
 this cache when it is present. A packaged app has neither until someone places
 the file.
 

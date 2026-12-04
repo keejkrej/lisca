@@ -19,7 +19,7 @@ describe("DesktopUpdateSettings", () => {
     const setUpdateCheckEnabled = vi.fn(async () => undefined);
     Object.defineProperty(window, "liscaDesktop", {
       configurable: true,
-      value: { product: "studio", updateCheckEnabled, setUpdateCheckEnabled },
+      value: { product: "lisca", updateCheckEnabled, setUpdateCheckEnabled },
     });
 
     const view = await mountTest(DesktopUpdateSettings, {});

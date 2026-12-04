@@ -6,7 +6,7 @@ extern crate self as lisca;
 
 pub mod aligner;
 pub mod analysis;
-#[cfg(feature = "studio")]
+#[cfg(feature = "app")]
 use font_kit as _;
 pub mod config;
 pub mod http;

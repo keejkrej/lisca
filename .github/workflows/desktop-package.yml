@@ -1,6 +1,6 @@
 name: Desktop package
 
-# Shared Studio/desktop packaging. Called by Release (stable channel) and
+# Shared LiSCA desktop packaging. Called by Release (stable channel) and
 # Desktop build (test channel). Not run on its own.
 
 on:
@@ -18,7 +18,7 @@ on:
         description: JSON array of desktop products to package
         required: false
         type: string
-        default: '["studio"]'
+        default: '["lisca"]'
 
 env:
   CARGO_TERM_COLOR: always
@@ -116,7 +116,7 @@ jobs:
           LISCA_UPDATER_ARTIFACTS: ${{ inputs.upload_target == 'release' && '1' || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.upload_target == 'release' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.upload_target == 'release' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
-        run: pnpm run dist:${{ matrix.product }}
+        run: pnpm run dist
 
       # Tauri 2.11 leaves the signed DMG itself unnotarized (tauri-apps/tauri#15822), so submit
       # and staple the DMG that gets uploaded.
@@ -130,7 +130,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          dmgs=("apps/${{ matrix.product }}/desktop/release/dmg/"*.dmg)
+          dmgs=("apps/desktop/release/dmg/"*.dmg)
           if [ "${#dmgs[@]}" -ne 1 ]; then
             echo "Expected one DMG, found ${#dmgs[@]}" >&2
             exit 1
@@ -148,7 +148,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          dmgs=("apps/${{ matrix.product }}/desktop/release/dmg/"*.dmg)
+          dmgs=("apps/desktop/release/dmg/"*.dmg)
           if [ "${#dmgs[@]}" -ne 1 ]; then
             echo "Expected one DMG, found ${#dmgs[@]}" >&2
             exit 1
@@ -174,7 +174,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           product="${{ matrix.product }}"
-          dest="apps/${product}/desktop/release"
+          dest="apps/desktop/release"
           short="${GITHUB_SHA::7}"
           case "${RUNNER_OS}" in
             macOS)
@@ -224,7 +224,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          dest="apps/${{ matrix.product }}/desktop/release"
+          dest="apps/desktop/release"
           files=()
           case "${RUNNER_OS}" in
             macOS)

@@ -2820,9 +2820,7 @@
     "AppId": {
       "type": "string",
       "enum": [
-        "aligner",
-        "annotator",
-        "studio"
+        "lisca"
       ]
     },
     "RoiIndexFile": {

@@ -20,7 +20,7 @@ export const OPERATION_DESCRIPTIONS: Record<string, string> = {
   "align.saveBbox":
     "Save the alignment for one Position: the fitted pattern grid state (shape, translation, rotation, spacing, pattern box size), excluded patterns, and drift keyframes. Persists bbox/Pos{n}.csv (ROI boxes) and align/Pos{n}.json in the workspace. ROI crop and annotation read these.",
   "align.detectGrid":
-    "Auto-detect grid: recover the micropattern lattice on the current frame (island segmentation + least-squares hex/rect fit) and return AlignGridState plus confidence and residualPx. Same action as the Aligner Auto-detect control. Does not write bbox or align files — review the overlay and persist with align.saveBbox. Pass shape to force hex or rectangular instead of inferring.",
+    "Auto-detect grid: recover the micropattern lattice on the current frame (island segmentation + least-squares hex/rect fit) and return AlignGridState plus confidence and residualPx. Same action as the Align Auto-detect control. Does not write bbox or align files — review the overlay and persist with align.saveBbox. Pass shape to force hex or rectangular instead of inferring.",
   "align.loadAlignState":
     "Load the saved alignment state for one Position of a workspace (grid, exclusions, drift), or null when the Position has not been aligned yet.",
   "align.outputPaths":
@@ -30,7 +30,7 @@ export const OPERATION_DESCRIPTIONS: Record<string, string> = {
   "align.roiPosExists":
     "Check whether a Position already has cropped ROI image stacks (roi/Pos{n}).",
   "align.cropRoi":
-    "Start the ROI crop task: write per-ROI TIFF image stacks (roi/Pos{n}/Roi*.tif plus index.json) from the saved ROI boxes, preserving Position and ROI identity. Long-running — follow it with crop_wait or align_crop_roi_progress. Served by Studio only; the Aligner shell has no crop routes.",
+    "Start the ROI crop task: write per-ROI TIFF image stacks (roi/Pos{n}/Roi*.tif plus index.json) from the saved ROI boxes, preserving Position and ROI identity. Long-running — follow it with crop_wait or align_crop_roi_progress. Served by the LiSCA app server.",
   "align.cancelCropRoi": "Request cancellation of a running ROI crop task.",
   "align.cropRoiProgress":
     "Poll one ROI crop task by requestId: status (queued/running/completed/cancelled/error), positions and ROIs done, message.",
@@ -51,7 +51,7 @@ export const OPERATION_DESCRIPTIONS: Record<string, string> = {
   "annotate.smartSegment":
     "Smart segment: click-prompted segmentation on an ROI frame. Given positive and negative point prompts (x, y pixel coordinates), returns label ids for the cell you clicked.",
 
-  "profile.listProfiles": "List the local profiles known to the Studio server.",
+  "profile.listProfiles": "List the local profiles known to the LiSCA app server.",
   "profile.createProfile":
     "Create a local profile by display name; returns the access token for guarded routes.",
   "profile.signInProfile":
@@ -59,9 +59,9 @@ export const OPERATION_DESCRIPTIONS: Record<string, string> = {
   "profile.signOutProfile":
     "Sign out the current profile session. Guarded: set LISCA_MCP_PROFILE_TOKEN to a valid access token.",
   "memory.getRecentMemory":
-    "Read the Studio wizard's recent-workspace memory (labs recently opened in Studio). Guarded: set LISCA_MCP_PROFILE_TOKEN.",
+    "Read the LiSCA wizard's recent-workspace memory (labs recently opened in the app). Guarded: set LISCA_MCP_PROFILE_TOKEN.",
   "memory.touchMemory":
-    "Record a workspace in the Studio wizard's recent-workspace memory. Guarded: set LISCA_MCP_PROFILE_TOKEN.",
+    "Record a workspace in the LiSCA wizard's recent-workspace memory. Guarded: set LISCA_MCP_PROFILE_TOKEN.",
 
   "tasks.listTasks": "List background tasks (ROI crops, analysis runs) with status and progress.",
   "tasks.getTask": "Get one task with its steps: status, dependencies, attempts, progress.",
@@ -72,24 +72,24 @@ export const OPERATION_DESCRIPTIONS: Record<string, string> = {
   "tasks.cancelStep": "Cancel one step of a task.",
   "tasks.retryStep": "Retry a failed or cancelled step of a task.",
 
-  "studio.saveAssayJson":
-    "Write a workspace's assay.json — the typed assay description: assay kind, Image source, Positions, Channels, timing, Samples, and analysis config. Start of the Studio analyze flow.",
-  "studio.startAnalysis":
-    "Start an Analysis run for a workspace. The assay.json root type selects the pipeline (transfection stages, killing-death-reporter, killing-engagement, or lnp-binding). Long-running — follow it with analysis_wait or studio_get_analysis_progress.",
-  "studio.getAnalysisProgress":
+  "app.saveAssayJson":
+    "Write a workspace's assay.json — the typed assay description: assay kind, Image source, Positions, Channels, timing, Samples, and analysis config. Start of the LiSCA analyze flow.",
+  "app.startAnalysis":
+    "Start an Analysis run for a workspace. The assay.json root type selects the pipeline (transfection stages, killing-death-reporter, killing-engagement, or lnp-binding). Long-running — follow it with analysis_wait or app_get_analysis_progress.",
+  "app.getAnalysisProgress":
     "Poll one Analysis run by requestId. Stages: queued → preparing → segment → traces → auc → fit → completed (or error).",
-  "studio.getLatestAnalysisProgress":
+  "app.getLatestAnalysisProgress":
     "Get the latest Analysis run for a workspace (or null when none started).",
-  "studio.getAnalysisResults":
+  "app.getAnalysisResults":
     "Get the results of the latest completed Analysis run for a workspace: per-file CSV contents (transfection ratio, AUC, fit parameters, killing traces, engagement, binding spots).",
-  "studio.labelFreeHealth":
+  "app.labelFreeHealth":
     "Check whether label-free killing is configured (OpenRouter embedding key set).",
-  "studio.saveLabelFreeKey": "Save the OpenRouter API key used by label-free killing.",
-  "studio.listLabelFreeReferences":
+  "app.saveLabelFreeKey": "Save the OpenRouter API key used by label-free killing.",
+  "app.listLabelFreeReferences":
     "List the label-free reference sets built for a workspace (built from its annotations).",
-  "studio.buildLabelFreeReferences":
+  "app.buildLabelFreeReferences":
     "Build a label-free reference set from a workspace's annotated ROI frames, per label.",
-  "studio.classifyLabelFree":
+  "app.classifyLabelFree":
     "Classify ROI frames label-free against a reference set: returns label ids and confidences.",
 };
 

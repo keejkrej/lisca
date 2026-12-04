@@ -3,7 +3,7 @@
 On-disk **sample** image sources and half-finished workspaces for e2e tests and
 agents.
 
-Each stage is a real directory Studio or the CLI can open: `assay.json`,
+Each stage is a real directory LiSCA or the CLI can open: `assay.json`,
 `bbox/`, `align/`, `roi/PosN/`, `annotations/`, transfection
 `analysis/PosN/{chC,auc,fit}.csv` plus `results/` (workspace boxplots and
 `results/<sample>/` packs), and killing `analysis/PosN/chN.csv` plus
@@ -55,14 +55,14 @@ pnpm run --filter @lisca/fixtures fixture -- --assay transfection --stage croppe
 `--out` must be empty unless you pass `--force`. The generator overwrites the
 files it writes; use a dedicated directory.
 
-Open that workspace in the real Studio web UI (port 18777) with:
+Open that workspace in the real LiSCA web UI (port 18777) with:
 
 ```sh
-pnpm run dev:studio-mock
-pnpm run dev:studio-mock -- --assay killing-death-reporter --stage cropped
+pnpm run dev:mock
+pnpm run dev:mock -- --assay killing-death-reporter --stage cropped
 ```
 
-The default is transfection at stage `analyzed`, written to `.mock/studio` and replaced each run. This is not a separate demo. See `docs/adr/0010-studio-browser-mock.md`.
+The default is transfection at stage `analyzed`, written to `.mock` and replaced each run. This is not a separate demo. See `docs/adr/0010-studio-browser-mock.md`.
 
 ## Library API (agents / e2e)
 
@@ -75,7 +75,7 @@ const { out } = materializeFixture({
   out: "/tmp/tf-analyze",
   force: true,
 });
-// Point Studio, lisca-analyze, or an e2e test at `out`.
+// Point LiSCA, lisca-analyze, or an e2e test at `out`.
 ```
 
 `expectedKeyPaths(assay, stage)` lists the files a smoke test should see.
@@ -90,7 +90,7 @@ const { out } = materializeFixture({
 - Killing traces: `analysis/PosN/chN.csv` (`roi,t,area,background,sum,corrected`)
 - Transfection and killing plots: per-sample PNGs at `results/<sample>/` from
   the `@lisca/analysis` catalog. Transfection boxplots stay at `results/*.png`.
-  Studio displays these PNGs; it does not re-render charts from CSVs.
+  LiSCA displays these PNGs; it does not re-render charts from CSVs.
 
 ## Tests
 

@@ -30,7 +30,7 @@ describe("contractTools", () => {
     expect(tools.length).toBeGreaterThanOrEqual(46);
     expect(tools.map((tool) => tool.name)).toContain("align_scan_source");
     expect(tools.map((tool) => tool.name)).toContain("align_detect_grid");
-    expect(tools.map((tool) => tool.name)).toContain("studio_start_analysis");
+    expect(tools.map((tool) => tool.name)).toContain("app_start_analysis");
     expect(tools.map((tool) => tool.name)).toContain("fs_list_directory");
   });
 
@@ -57,41 +57,31 @@ describe("contractTools", () => {
     const scan = tools.find((tool) => tool.operationId === "align.scanSource");
     expect(scan?.method).toBe("POST");
     expect(scan?.path).toBe("/align/scan-source");
-    expect(Object.keys(scan?.inputSchema.properties ?? {})).toEqual(["source", "product"]);
+    expect(Object.keys(scan?.inputSchema.properties ?? {})).toEqual(["source"]);
     expect(scan?.inputSchema.required).toEqual(["source"]);
     expect(scan?.queryNames).toEqual([]);
 
     const alignState = tools.find((tool) => tool.operationId === "align.loadAlignState");
     expect(alignState?.method).toBe("GET");
     expect(alignState?.queryNames).toEqual(["workspacePath", "pos"]);
-    expect(Object.keys(alignState?.inputSchema.properties ?? {})).toEqual([
-      "workspacePath",
-      "pos",
-      "product",
-    ]);
+    expect(Object.keys(alignState?.inputSchema.properties ?? {})).toEqual(["workspacePath", "pos"]);
     expect(alignState?.inputSchema.required).toEqual(["workspacePath", "pos"]);
   });
 
-  it("offers a product selector only where multiple servers serve the route", () => {
+  it("targets the single LiSCA app with no product selector", () => {
     const doc = loadOpenApiDocument(path.join(CONTRACTS_DIR, "openapi.json"));
     const tools = contractTools(doc);
     const byId = new Map(tools.map((tool) => [tool.operationId, tool]));
 
-    expect(byId.get("fs.listDirectory")?.products).toEqual(["aligner", "annotator", "studio"]);
-    expect(byId.get("fs.listDirectory")?.inputSchema.properties.product?.enum).toEqual([
-      "aligner",
-      "annotator",
-      "studio",
-    ]);
-    expect(byId.get("align.loadFrame")?.products).toEqual(["aligner", "studio"]);
-    expect(byId.get("align.detectGrid")?.products).toEqual(["aligner", "studio"]);
+    for (const tool of tools) {
+      expect(tool.products).toEqual(["lisca"]);
+      expect(tool.inputSchema.properties.product).toBeUndefined();
+    }
     expect(byId.get("align.detectGrid")?.path).toBe("/align/detect-grid");
-    expect(byId.get("annotate.scanRoiWorkspace")?.products).toEqual(["annotator", "studio"]);
-    expect(byId.get("align.cropRoi")?.products).toEqual(["studio"]);
-    expect(byId.get("align.cropRoi")?.inputSchema.properties.product).toBeUndefined();
-    expect(byId.get("tasks.listTasks")?.products).toEqual(["annotator", "studio"]);
-    expect(byId.get("studio.startAnalysis")?.products).toEqual(["studio"]);
-    expect(byId.get("memory.getRecentMemory")?.products).toEqual(["studio"]);
+    expect(byId.get("align.cropRoi")?.path).toBe("/align/crop-roi");
+    expect(byId.get("tasks.listTasks")?.path).toBe("/tasks");
+    expect(byId.get("app.startAnalysis")?.path).toBe("/app/start-analysis");
+    expect(byId.get("memory.getRecentMemory")?.path).toBe("/memory/recent");
   });
 
   it("describes every operation in domain language", () => {

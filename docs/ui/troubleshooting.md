@@ -1,12 +1,12 @@
-# Studio troubleshooting
+# LiSCA troubleshooting
 
-Common errors after opening a workspace in Studio. Domain terms stay in
+Common errors after opening a workspace in LiSCA. Domain terms stay in
 [`CONTEXT.md`](../../CONTEXT.md).
 
 ## Crop ROI: access denied (Windows `os error 5`)
 
 The crop task writes each position to a staging folder, then renames it into
-`roi/`. Antivirus or cloud-sync software can hold the new TIFF open. Studio
+`roi/`. Antivirus or cloud-sync software can hold the new TIFF open. LiSCA
 retries the rename and continues with the other positions. A failed Crop ROI
 task can be dismissed from Task Center (click the task to expand its steps).
 Already cropped positions stay on disk; drop only the failing position on
@@ -15,8 +15,8 @@ Metadata if you need to retry a subset.
 ## Position `67` did not select Pos067
 
 Typed ranges match the **source labels** (folder names, or NIS/ZEN 1-based
-names). Studio stores 0-based indices and writes `positionIndexVersion: 1`.
-A range without that field is the pre-0.5.1 encoding. Studio migrates it to
+names). LiSCA stores 0-based indices and writes `positionIndexVersion: 1`.
+A range without that field is the pre-0.5.1 encoding. LiSCA migrates it to
 the same physical positions or refuses with a message. It never silently
 shifts to a neighbour.
 

@@ -19,9 +19,9 @@ describe("desktop IPC transport", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ transport: "ipc" }),
     }));
-    const bridge: LiscaDesktopBridge = { product: "studio", request };
+    const bridge: LiscaDesktopBridge = { product: "lisca", request };
 
-    const response = await createDesktopFetch(bridge)("http://127.0.0.1:8767/studio/test?q=1", {
+    const response = await createDesktopFetch(bridge)("http://127.0.0.1:8767/app/test?q=1", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ value: 42 }),
@@ -29,7 +29,7 @@ describe("desktop IPC transport", () => {
 
     expect(request).toHaveBeenCalledWith({
       method: "POST",
-      uri: "/studio/test?q=1",
+      uri: "/app/test?q=1",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ value: 42 }),
     });
@@ -38,7 +38,7 @@ describe("desktop IPC transport", () => {
 
   it("decodes binary IPC responses for Fetch consumers", async () => {
     const bridge: LiscaDesktopBridge = {
-      product: "studio",
+      product: "lisca",
       request: async () => ({
         status: 200,
         headers: { "content-type": "application/octet-stream" },
@@ -53,7 +53,7 @@ describe("desktop IPC transport", () => {
 
   it("preserves Fetch cancellation while an IPC command is in flight", async () => {
     const bridge: LiscaDesktopBridge = {
-      product: "studio",
+      product: "lisca",
       request: () => new Promise(() => undefined),
     };
     const controller = new AbortController();
@@ -73,7 +73,7 @@ describe("desktop IPC transport", () => {
       body: JSON.stringify({ path: "/home/test" }),
     }));
     vi.stubGlobal("window", {
-      liscaDesktop: { product: "studio", request },
+      liscaDesktop: { product: "lisca", request },
       location: { href: "tauri://localhost/index.html" },
     });
     vi.stubGlobal("location", { origin: "tauri://localhost", pathname: "/index.html" });
@@ -99,7 +99,7 @@ describe("desktop IPC transport", () => {
       }),
     }));
     vi.stubGlobal("window", {
-      liscaDesktop: { product: "studio", request },
+      liscaDesktop: { product: "lisca", request },
       location: { href: "tauri://localhost/index.html" },
     });
     vi.stubGlobal("location", { origin: "tauri://localhost", pathname: "/index.html" });
@@ -119,7 +119,7 @@ describe("desktop IPC transport", () => {
 
   it("turns backend files into renderer-safe data URLs", async () => {
     const bridge: LiscaDesktopBridge = {
-      product: "studio",
+      product: "lisca",
       request: async () => ({
         status: 200,
         headers: { "content-type": "image/png" },

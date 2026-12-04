@@ -11,15 +11,9 @@ description = "Shared Rust contracts, domain logic, and HTTP infrastructure for 
 workspace = true
 
 [features]
-default = ["studio"]
+default = ["app"]
 smart = ["dep:ort"]
-studio = [
-  "smart",
-  "dep:lisca-transfection",
-  "dep:lisca-killing",
-  "dep:lisca-binding",
-  "dep:font-kit",
-]
+app = ["smart", "dep:lisca-transfection", "dep:lisca-killing", "dep:lisca-binding", "dep:font-kit"]
 
 [dependencies]
 axum.workspace = true
@@ -73,4 +67,4 @@ required-features = []
 [[bin]]
 name = "lisca-analyze"
 path = "src/bin/lisca-analyze.rs"
-required-features = ["studio"]
+required-features = ["app"]

@@ -16,7 +16,7 @@ export type StageCanvasOptions<M, R = never> = {
 /**
  * Shared stage framing: paper well that fills the viewport + tracked caption pinned below it.
  * `notice` is a transient toast. The caption row stays for position and size. Pair with
- * `ViewportCard` so Aligner, Annotator, and Studio stay in sync.
+ * `ViewportCard` so the LiSCA stages stay in sync.
  */
 export function StageCanvas<M, R = never>(h: Html.H<M>, options: StageCanvasOptions<M, R>) {
   return h.div

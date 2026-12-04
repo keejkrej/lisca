@@ -13,8 +13,7 @@ export const QuickGuideTopicIdSchema = Schema.Literals([
   "align",
   "annotate",
   "analysis",
-  "aligner",
-  "annotator",
+  "analysis",
 ]);
 
 export type QuickGuideTopicId = typeof QuickGuideTopicIdSchema.Type;
@@ -56,16 +55,16 @@ export const QUICK_GUIDE_TOPICS: Record<QuickGuideTopicId, QuickGuideTopic> = {
       {
         number: "02",
         title: "Create or resume a workspace",
-        body: "Point Studio at an empty folder for a new experiment or reopen an existing workspace with assay.json.",
+        body: "Point LiSCA at an empty folder for a new experiment or reopen an existing workspace with assay.json.",
       },
       {
         number: "03",
         title: "Continue to Metadata",
-        body: "Studio saves assay.json in the workspace root and advances to source, channel, and sample mapping.",
+        body: "LiSCA saves assay.json in the workspace root and advances to source, channel, and sample mapping.",
       },
     ],
     shortcuts: [
-      { keys: "Ctrl/⌘ 1–5", label: "Jump between Studio steps" },
+      { keys: "Ctrl/⌘ 1–5", label: "Jump between LiSCA steps" },
       { keys: "Ctrl/⌘ E", label: "Toggle Basic / Expert view" },
     ],
     manualPath: "",
@@ -79,7 +78,7 @@ export const QUICK_GUIDE_TOPICS: Record<QuickGuideTopicId, QuickGuideTopic> = {
       {
         number: "01",
         title: "Attach the raw acquisition",
-        body: "Select an ND2 file, CZI file, or templated TIFF folder. Studio scans positions, channels, timepoints, and Z planes.",
+        body: "Select an ND2 file, CZI file, or templated TIFF folder. LiSCA scans positions, channels, timepoints, and Z planes.",
       },
       {
         number: "02",
@@ -94,7 +93,7 @@ export const QUICK_GUIDE_TOPICS: Record<QuickGuideTopicId, QuickGuideTopic> = {
     ],
     shortcuts: [
       { keys: "Ctrl/⌘ S", label: "Save metadata" },
-      { keys: "Ctrl/⌘ 1–5", label: "Switch Studio step" },
+      { keys: "Ctrl/⌘ 1–5", label: "Switch LiSCA step" },
     ],
     manualPath: "",
   },
@@ -183,67 +182,7 @@ export const QUICK_GUIDE_TOPICS: Record<QuickGuideTopicId, QuickGuideTopic> = {
     shortcuts: [
       { keys: "Ctrl/⌘ K", label: "Open task center" },
       { keys: "Ctrl/⌘ E", label: "Toggle Basic / Expert view" },
-      { keys: "Ctrl/⌘ 1–5", label: "Switch Studio step" },
-    ],
-    manualPath: "",
-  },
-  aligner: {
-    eyebrow: "LiSCA Aligner · Basics",
-    title: "Standalone grid registration",
-    subtitle:
-      "Open a workspace and microscopy source to fit micropattern lattices and curate ROI selections.",
-    steps: [
-      {
-        number: "01",
-        title: "Pick Workspace & Source",
-        body: "Choose a workspace folder (existing assay.json sources load automatically) or attach an ND2, CZI, or image folder.",
-      },
-      {
-        number: "02",
-        title: "Fit lattice & track drift",
-        body: "Auto-detect the grid, refine geometry with Pan / Rotate / Spacing / Size, and pin drift keyframes if stage motion occurs.",
-      },
-      {
-        number: "03",
-        title: "Exclude & Save positions",
-        body: "Run Edge or Log-std exclude, then Save (Ctrl/⌘+S) to write Pos*/bbox.csv and align.json for cropping.",
-      },
-    ],
-    shortcuts: [
-      { keys: "← / → or [ / ]", label: "Previous / next time frame" },
-      { keys: "1–4", label: "Pan, Rotate, Spacing, Size" },
-      { keys: "Ctrl/⌘ ←/→", label: "Previous / next position" },
-      { keys: "Ctrl/⌘ S", label: "Save current position" },
-    ],
-    manualPath: "",
-  },
-  annotator: {
-    eyebrow: "LiSCA Annotator · Basics",
-    title: "Standalone ROI annotation",
-    subtitle:
-      "Open any cropped workspace to classify single-cell phenotypes, segment masks, or run label-free inference.",
-    steps: [
-      {
-        number: "01",
-        title: "Open a cropped workspace",
-        body: "Pick a workspace containing Pos*/crops/*.tif stacks. Annotator scans all positions, ROIs, channels, and frames.",
-      },
-      {
-        number: "02",
-        title: "Classify or Smart-segment cells",
-        body: "Assign frame-level classes (Shift+1..9) or segment masks with Brush (1), Lasso (2), and Smart SlimSAM clicks (3).",
-      },
-      {
-        number: "03",
-        title: "Save or scale with Label-free",
-        body: "Save annotations (Ctrl/⌘+S) or build an embedding reference set in the Label-free panel to classify all ROIs.",
-      },
-    ],
-    shortcuts: [
-      { keys: "← / → or [ / ]", label: "Previous / next time frame" },
-      { keys: "1–5", label: "Brush, Lasso, Smart, Erase, Zoom" },
-      { keys: "Shift 1–9", label: "Select or toggle label" },
-      { keys: "Ctrl/⌘ ←/→", label: "Previous / next ROI" },
+      { keys: "Ctrl/⌘ 1–5", label: "Switch LiSCA step" },
     ],
     manualPath: "",
   },

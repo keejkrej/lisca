@@ -285,7 +285,7 @@ const annotateGroup = HttpApiGroup.make("annotate")
     }),
   );
 
-// --- profile group (studio server only) --------------------------------------
+// --- profile group (app server only) -----------------------------------------
 const profileGroup = HttpApiGroup.make("profile")
   .add(
     HttpApiEndpoint.get("listProfiles", "/profile/list", {
@@ -314,7 +314,7 @@ const profileGroup = HttpApiGroup.make("profile")
     }),
   );
 
-// --- memory group (studio server only) ---------------------------------------
+// --- memory group (app server only) ------------------------------------------
 const memoryGroup = HttpApiGroup.make("memory")
   .add(
     HttpApiEndpoint.get("getRecentMemory", "/memory/recent", {
@@ -382,72 +382,72 @@ const tasksGroup = HttpApiGroup.make("tasks")
     }),
   );
 
-// --- studio group ------------------------------------------------------------
-const studioGroup = HttpApiGroup.make("studio")
+// --- app group ---------------------------------------------------------------
+const appGroup = HttpApiGroup.make("app")
   .add(
-    HttpApiEndpoint.post("saveAssayJson", "/studio/save-assay-json", {
+    HttpApiEndpoint.post("saveAssayJson", "/app/save-assay-json", {
       payload: SaveAssayJsonRequestSchema,
       success: SaveAssayJsonResponseSchema,
       error: [RequestError, Unauthorized],
     }),
   )
   .add(
-    HttpApiEndpoint.post("startAnalysis", "/studio/start-analysis", {
+    HttpApiEndpoint.post("startAnalysis", "/app/start-analysis", {
       payload: AnalysisStartRequestSchema,
       success: AnalysisProgressSchema,
       error: [RequestError, Unauthorized],
     }),
   )
   .add(
-    HttpApiEndpoint.get("getAnalysisProgress", "/studio/analysis-progress", {
+    HttpApiEndpoint.get("getAnalysisProgress", "/app/analysis-progress", {
       query: AnalysisProgressQuerySchema,
       success: AnalysisProgressSchema,
       error: [RequestError, Unauthorized],
     }),
   )
   .add(
-    HttpApiEndpoint.get("getLatestAnalysisProgress", "/studio/latest-analysis", {
+    HttpApiEndpoint.get("getLatestAnalysisProgress", "/app/latest-analysis", {
       query: LatestAnalysisQuerySchema,
       success: NullableAnalysisProgressSchema,
       error: [RequestError, Unauthorized],
     }),
   )
   .add(
-    HttpApiEndpoint.get("getAnalysisResults", "/studio/analysis-results", {
+    HttpApiEndpoint.get("getAnalysisResults", "/app/analysis-results", {
       query: LatestAnalysisQuerySchema,
       success: NullableAnalysisProgressSchema,
       error: [RequestError, Unauthorized],
     }),
   )
   .add(
-    HttpApiEndpoint.get("labelFreeHealth", "/studio/label-free/health", {
+    HttpApiEndpoint.get("labelFreeHealth", "/app/label-free/health", {
       success: LabelFreeHealthSchema,
       error: [RequestError, Unauthorized],
     }),
   )
   .add(
-    HttpApiEndpoint.post("saveLabelFreeKey", "/studio/label-free/key", {
+    HttpApiEndpoint.post("saveLabelFreeKey", "/app/label-free/key", {
       payload: LabelFreeKeyRequestSchema,
       success: LabelFreeHealthSchema,
       error: [RequestError, Unauthorized],
     }),
   )
   .add(
-    HttpApiEndpoint.get("listLabelFreeReferences", "/studio/label-free/references", {
+    HttpApiEndpoint.get("listLabelFreeReferences", "/app/label-free/references", {
       query: LabelFreeReferenceQuerySchema,
       success: LabelFreeReferenceSetListSchema,
       error: [RequestError, Unauthorized],
     }),
   )
   .add(
-    HttpApiEndpoint.post("buildLabelFreeReferences", "/studio/label-free/references", {
+    HttpApiEndpoint.post("buildLabelFreeReferences", "/app/label-free/references", {
       payload: LabelFreeReferenceRequestSchema,
       success: LabelFreeReferenceSetSchema,
       error: [RequestError, Unauthorized],
     }),
   )
   .add(
-    HttpApiEndpoint.post("classifyLabelFree", "/studio/label-free/classify", {
+    HttpApiEndpoint.post("classifyLabelFree", "/app/label-free/classify", {
       payload: LabelFreeClassifyRequestSchema,
       success: LabelFreeClassificationListSchema,
       error: [RequestError, Unauthorized],
@@ -466,4 +466,4 @@ export const liscaApi = HttpApi.make("lisca")
   .add(profileGroup)
   .add(memoryGroup)
   .add(tasksGroup)
-  .add(studioGroup);
+  .add(appGroup);

@@ -1,4 +1,3 @@
-import { isProductId, type ProductId } from "./config.ts";
 import { frameContent, maskContent } from "./content.ts";
 import { callProductApi } from "./http.ts";
 import { operationDescription } from "./descriptions.ts";
@@ -13,8 +12,7 @@ const MASK_FIELD = "maskBase64Png";
 
 /**
  * Turn the HttpApi contract into MCP tools. Tool input schema = the operation's
- * query parameters + request body, plus a `product` selector when more than
- * one product server serves the route.
+ * query parameters + request body.
  */
 export function contractLiscaTools(toolDefs: ContractTool[]): LiscaTool[] {
   return toolDefs.map((toolDef) => ({
@@ -29,45 +27,15 @@ export function contractLiscaTools(toolDefs: ContractTool[]): LiscaTool[] {
     inputSchema: toolDef.inputSchema,
     handler: async (args) => {
       try {
-        const product = resolveProduct(toolDef, args.product);
-        const { product: _selector, ...rest } = args;
-        const query = pick(rest, toolDef.queryNames);
-        const body = toolDef.method === "GET" ? undefined : omit(rest, toolDef.queryNames);
-        const result = await callProductApi(product, toolDef.method, toolDef.path, { query, body });
+        const query = pick(args, toolDef.queryNames);
+        const body = toolDef.method === "GET" ? undefined : omit(args, toolDef.queryNames);
+        const result = await callProductApi(toolDef.method, toolDef.path, { query, body });
         return contractResult(toolDef, body, result);
       } catch (cause) {
         return errorFrom(cause);
       }
     },
   }));
-}
-
-function resolveProduct(toolDef: ContractTool, requested: unknown): ProductId {
-  if (requested === undefined || requested === null || requested === "") {
-    // Multi-product routes default to studio: its router is the superset, so a
-    // single running Studio serves every operation the agent might call.
-    return toolDef.products.includes("studio") && toolDef.products.length > 1
-      ? "studio"
-      : (toolDef.products[0] ?? "studio");
-  }
-  if (!isProductId(requested) || !toolDef.products.includes(requested)) {
-    return throwProductMismatch(toolDef, requested);
-  }
-  return requested;
-}
-
-function throwProductMismatch(toolDef: ContractTool, requested: unknown): never {
-  throw new Error(
-    `${toolDef.operationId} is served by ${joinProducts(toolDef.products)}, not ${JSON.stringify(requested)}. ` +
-      `Call server_status to see which servers are running.`,
-  );
-}
-
-function joinProducts(products: ProductId[]): string {
-  if (products.length <= 1) {
-    return products.join("");
-  }
-  return `${products.slice(0, -1).join(", ")} or ${products[products.length - 1]}`;
 }
 
 function contractResult(toolDef: ContractTool, requestBody: unknown, result: unknown) {

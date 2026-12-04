@@ -113,7 +113,7 @@ describe("workspace fixture smoke", () => {
     decodeJson(SavedAlignStateSchema, JSON.parse(read(out, "align/Pos1.json")));
   });
 
-  it("writes a cropped ROI index Studio/CLI can open", () => {
+  it("writes a cropped ROI index LiSCA/CLI can open", () => {
     const out = tempOut("cropped");
     materializeFixture({ assay: "killing-death-reporter", stage: "cropped", out, force: true });
     const index = decodeJson(RoiIndexFileSchema, JSON.parse(read(out, "roi/Pos1/index.json")));

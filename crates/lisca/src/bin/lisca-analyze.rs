@@ -13,7 +13,7 @@
 //! cargo run -p lisca --bin lisca-analyze -- lnp-binding ~/data/lnp_binding
 //! ```
 //!
-//! Requires the `studio` feature (default). Config is `assay.json` only.
+//! Requires the `app` feature (default). Config is `assay.json` only.
 
 use std::env;
 use std::fs;
@@ -97,7 +97,7 @@ Commands (transfection stage names):
   plot-traces       Per-sample traces/area PNGs + xlsx under results/<sample>/
   plot-auc          Cross-sample AUC boxplot at results/auc.png
   plot-fit          Parameter boxplots at results/ + per-sample fit/scatter packs
-  pipeline          Full Studio order from assay.json
+  pipeline          Full LiSCA order from assay.json
                     (aliases: analyze, all)
 
   killing-death-reporter

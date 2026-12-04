@@ -4,7 +4,7 @@ import { Atom, AtomRegistry } from "effect/reactivity";
 
 import {
   createAppRuntime,
-  createStudioAnalysisAtoms,
+  createAppAnalysisAtoms,
   invalidateAfter,
   ReactivityKeys,
 } from "../src/atoms";
@@ -64,7 +64,7 @@ describe("analysisResultsAtom cache", () => {
   it("returns the stale cached value on resubscribe within the idle TTL", async () => {
     const runtime = createAppRuntime();
     const stub = makeStubPort();
-    const { analysisResultsAtom } = createStudioAnalysisAtoms(runtime, stub as never);
+    const { analysisResultsAtom } = createAppAnalysisAtoms(runtime, stub as never);
     const registry = AtomRegistry.make();
     const atom = analysisResultsAtom(WS);
 
@@ -88,7 +88,7 @@ describe("analysisResultsAtom cache", () => {
   it("refetches the on-disk manifest after invalidation of the analysis-results reactivity key", async () => {
     const runtime = createAppRuntime();
     const stub = makeStubPort();
-    const { analysisResultsAtom } = createStudioAnalysisAtoms(runtime, stub as never);
+    const { analysisResultsAtom } = createAppAnalysisAtoms(runtime, stub as never);
     const registry = AtomRegistry.make();
     const atom = analysisResultsAtom(WS);
 
@@ -130,8 +130,8 @@ describe("analysisResultsAtom cache", () => {
         startCalls += 1;
         return Effect.fail(startErrorBody);
       },
-    } as unknown as Parameters<typeof createStudioAnalysisAtoms>[1];
-    const { analysisResultsAtom } = createStudioAnalysisAtoms(runtime, stub);
+    } as unknown as Parameters<typeof createAppAnalysisAtoms>[1];
+    const { analysisResultsAtom } = createAppAnalysisAtoms(runtime, stub);
     const registry = AtomRegistry.make();
     const atom = analysisResultsAtom(WS);
 

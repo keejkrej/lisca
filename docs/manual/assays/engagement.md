@@ -12,4 +12,4 @@
 **Outputs:** `analysis/Pos{n}/engagement.csv`, `engagement_summary.csv`, `results/<sample>/engagement.xlsx`, `engagement_summary.xlsx`, and trace plots.
 
 !!! quote "Cite this method"
-    Otsu (1979), as above; robust threshold via the median absolute deviation. A citable reference for LISCA is in preparation.
+    Otsu (1979), as above; robust threshold via the median absolute deviation. A citable reference for LiSCA is in preparation.

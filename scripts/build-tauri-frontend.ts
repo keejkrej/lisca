@@ -1,35 +1,17 @@
 #!/usr/bin/env node
 /**
- * Build a product's web frontend for a Tauri desktop bundle.
+ * Build the LiSCA web frontend for a Tauri desktop bundle.
  *
  * Usage:
- *   node --experimental-strip-types scripts/build-tauri-frontend.ts <product>
+ *   node --experimental-strip-types scripts/build-tauri-frontend.ts
  */
 import { resolve } from "node:path";
+import { DESKTOP_PRODUCTS } from "./lisca-desktop-products.cjs";
 import { runVpSync } from "./node-run.ts";
-
-type LiscaProduct = "aligner" | "annotator" | "studio";
 
 const root = resolve(import.meta.dirname, "..");
 
-const PRODUCTS = new Set<LiscaProduct>(["aligner", "annotator", "studio"]);
-
-function usage(): void {
-  console.error(`
-Usage: node --experimental-strip-types scripts/build-tauri-frontend.ts <product>
-
-  product  aligner | annotator | studio
-`);
-}
-
-const product = process.argv[2] as LiscaProduct | undefined;
-if (!product || !PRODUCTS.has(product)) {
-  usage();
-  process.exit(product ? 1 : 0);
-}
-
-const webPkg = `@lisca/${product}-web`;
-runVpSync(["run", "--filter", webPkg, "build"], {
+runVpSync(["run", "--filter", DESKTOP_PRODUCTS.lisca.webPkg, "build"], {
   cwd: root,
   env: { ...process.env, VITE_DESKTOP: "1" },
 });

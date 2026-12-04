@@ -99,7 +99,7 @@ ${block(":root", tokens.light)}
 ${block(".dark", tokens.dark)}
 
 /*
- * Per-app accents. The same fill in light and dark: primary actions, focus
+ * App accent. The same fill in light and dark: primary actions, focus
  * rings, selected nav, and pressed Show/Edit/Expert toggles. The label stays
  * ink. GFP and destructive stay separate.
  */

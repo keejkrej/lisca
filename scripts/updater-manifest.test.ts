@@ -2,65 +2,98 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildUpdaterManifest,
+  LEGACY_STUDIO_UPDATE_CHANNEL,
   tauriUpdaterBuildConfig,
   updateChannelTag,
+  updaterFeeds,
   updaterPlatform,
 } from "./updater-manifest.ts";
 
 const files = [
-  { name: "Lisca.Studio_aarch64.app.tar.gz", signature: "mac-sig\n" },
-  { name: "Lisca.Studio_0.4.10_aarch64.dmg", signature: "dmg-sig" },
-  { name: "Lisca.Studio_0.4.10_x64-setup.exe", signature: "win-sig" },
-  { name: "Lisca.Studio_0.4.10_amd64.AppImage", signature: "linux-sig" },
+  { name: "LiSCA_aarch64.app.tar.gz", signature: "mac-sig\n" },
+  { name: "LiSCA_0.6.1_aarch64.dmg", signature: "dmg-sig" },
+  { name: "LiSCA_0.6.1_x64-setup.exe", signature: "win-sig" },
+  { name: "LiSCA_0.6.1_amd64.AppImage", signature: "linux-sig" },
 ];
 
 describe("updater manifest", () => {
-  it("keeps each app on its own feed", () => {
-    expect(updateChannelTag("studio")).toBe("studio-update");
-    expect(updateChannelTag("aligner")).toBe("aligner-update");
-    expect(updateChannelTag("annotator")).toBe("annotator-update");
+  it("publishes to the LiSCA feed and the temporary legacy Studio feed", () => {
+    expect(updateChannelTag("lisca")).toBe("lisca-update");
+    expect(LEGACY_STUDIO_UPDATE_CHANNEL).toBe("studio-update");
+    const feeds = updaterFeeds("lisca");
+    expect(feeds.map((feed) => feed.tag)).toEqual(["lisca-update", "studio-update"]);
+    expect(feeds[0]?.legacy).toBe(false);
+    expect(feeds[1]?.legacy).toBe(true);
+    expect(feeds[1]?.title).toContain("legacy");
+    expect(feeds[1]?.notes).toContain("legacy");
+  });
+
+  it("does not restore legacy product tags or channels", () => {
+    const tags = updaterFeeds("lisca").map((feed) => feed.tag);
+    expect(tags).not.toContain("aligner-update");
+    expect(tags).not.toContain("annotator-update");
+    expect(tags.some((tag) => tag.startsWith("studio-v"))).toBe(false);
+    expect(new Set(tags).size).toBe(tags.length);
   });
 
   it("ignores the macOS disk image and signs the updater payloads", () => {
-    expect(updaterPlatform("Lisca.Studio_0.4.10_aarch64.dmg")).toBeNull();
+    expect(updaterPlatform("LiSCA_0.6.1_aarch64.dmg")).toBeNull();
     const manifest = buildUpdaterManifest({
-      version: "0.4.10",
-      notes: "Studio 0.4.10",
+      version: "0.6.1",
+      notes: "LiSCA 0.6.1",
       pubDate: "2026-10-10T00:00:00.000Z",
-      tag: "studio-v0.4.10",
+      tag: "lisca-v0.6.1",
       owner: "keejkrej",
       repo: "lisca",
       files,
     });
     expect(manifest.platforms["darwin-aarch64"]).toEqual({
       signature: "mac-sig",
-      url: "https://github.com/keejkrej/lisca/releases/download/studio-v0.4.10/Lisca.Studio_aarch64.app.tar.gz",
+      url: "https://github.com/keejkrej/lisca/releases/download/lisca-v0.6.1/LiSCA_aarch64.app.tar.gz",
     });
     expect(manifest.platforms["windows-x86_64"]?.url).toContain("_x64-setup.exe");
     expect(manifest.platforms["linux-x86_64"]).toEqual({
       signature: "linux-sig",
-      url: "https://github.com/keejkrej/lisca/releases/download/studio-v0.4.10/Lisca.Studio_0.4.10_amd64.AppImage",
+      url: "https://github.com/keejkrej/lisca/releases/download/lisca-v0.6.1/LiSCA_0.6.1_amd64.AppImage",
     });
-    expect(updaterPlatform("Lisca Studio_0.4.10_amd64.AppImage")).toBe("linux-x86_64");
-    expect(updaterPlatform("Lisca.Studio_0.4.10_amd64.deb")).toBeNull();
-    expect(updaterPlatform("Lisca.Studio_0.4.10_amd64.AppImage.sig")).toBeNull();
+    expect(updaterPlatform("LiSCA_0.6.1_amd64.AppImage")).toBe("linux-x86_64");
+    expect(updaterPlatform("LiSCA_0.6.1_amd64.deb")).toBeNull();
+    expect(updaterPlatform("LiSCA_0.6.1_amd64.AppImage.sig")).toBeNull();
     expect(Object.keys(manifest.platforms)).toHaveLength(3);
   });
 
+  it("uploads the same lisca-v manifest to every feed", () => {
+    const manifest = buildUpdaterManifest({
+      version: "0.6.1",
+      notes: "LiSCA 0.6.1",
+      pubDate: "2026-10-10T00:00:00.000Z",
+      tag: "lisca-v0.6.1",
+      owner: "keejkrej",
+      repo: "lisca",
+      files,
+    });
+    // The publication loop writes one latest.json and uploads that exact file to
+    // both feeds, so every platform URL stays on the lisca-v versioned assets.
+    for (const platform of Object.values(manifest.platforms)) {
+      expect(platform.url).toContain("/releases/download/lisca-v0.6.1/");
+      expect(platform.url).not.toContain("studio");
+    }
+  });
+
   it("rejects a macOS archive that has no architecture", () => {
-    expect(() => updaterPlatform("Lisca.Studio.app.tar.gz")).toThrow(/_aarch64/);
+    expect(() => updaterPlatform("LiSCA.app.tar.gz")).toThrow(/_aarch64/);
   });
 
   it("refuses two payloads for the same platform", () => {
     expect(() =>
       buildUpdaterManifest({
-        version: "0.4.10",
-        notes: "Studio 0.4.10",
+        version: "0.6.1",
+        notes: "LiSCA 0.6.1",
         pubDate: "2026-10-10T00:00:00.000Z",
-        tag: "studio-v0.4.10",
+        tag: "lisca-v0.6.1",
         owner: "keejkrej",
         repo: "lisca",
-        files: [...files, { name: "Lisca.Studio_arm64.app.tar.gz", signature: "other-mac-sig" }],
+        files: [...files, { name: "LiSCA_arm64.app.tar.gz", signature: "other-mac-sig" }],
       }),
     ).toThrow(/darwin-aarch64/);
   });
@@ -68,10 +101,10 @@ describe("updater manifest", () => {
   it("refuses a manifest that is missing a platform", () => {
     expect(() =>
       buildUpdaterManifest({
-        version: "0.4.10",
-        notes: "Studio 0.4.10",
+        version: "0.6.1",
+        notes: "LiSCA 0.6.1",
         pubDate: "2026-10-10T00:00:00.000Z",
-        tag: "studio-v0.4.10",
+        tag: "lisca-v0.6.1",
         owner: "keejkrej",
         repo: "lisca",
         files: files.slice(0, 2),

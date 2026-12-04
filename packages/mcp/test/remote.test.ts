@@ -12,9 +12,7 @@ const stop = tools.find((tool) => tool.name === "server_stop")!;
 
 const envKeys = [
   "LISCA_MCP_HOST",
-  "LISCA_MCP_STUDIO_URL",
-  "LISCA_MCP_ALIGNER_URL",
-  "LISCA_MCP_ANNOTATOR_URL",
+  "LISCA_MCP_URL",
   "LISCA_MCP_HTTP_TOKEN",
   "LISCA_MCP_HTTP_HOST",
 ] as const;
@@ -47,10 +45,10 @@ async function readRpc(response: Response): Promise<any> {
 }
 
 describe("isLoopbackTarget", () => {
-  it("classifies product URLs", () => {
+  it("classifies app URLs", () => {
     expect(isLoopbackTarget("http://127.0.0.1:19767")).toBe(true);
     expect(isLoopbackTarget("http://localhost:19767")).toBe(true);
-    expect(isLoopbackTarget("http://127.0.0.1:19765/")).toBe(true);
+    expect(isLoopbackTarget("http://127.0.0.1:19767/")).toBe(true);
     expect(isLoopbackTarget("http://[::1]:19767")).toBe(true);
     expect(isLoopbackTarget("http://0.0.0.0:19767")).toBe(false);
     expect(isLoopbackTarget("http://192.168.1.20:19767")).toBe(false);
@@ -59,41 +57,40 @@ describe("isLoopbackTarget", () => {
   });
 });
 
-describe("remote product deployments", () => {
-  it("server_status marks remote targets and points at their tooling", async () => {
-    process.env.LISCA_MCP_STUDIO_URL = "http://192.0.2.10:19767";
-    process.env.LISCA_MCP_HOST = "192.0.2.11"; // aligner + annotator
+describe("remote app deployments", () => {
+  it("server_status marks a remote target and points at its tooling", async () => {
+    process.env.LISCA_MCP_URL = "http://192.0.2.10:19767";
     const report = JSON.parse(text(await status.handler({})) as string) as {
       servers: { product: string; remote: boolean; url: string }[];
       hint?: string;
     };
-    expect(report.servers.find((row) => row.product === "studio")?.remote).toBe(true);
-    expect(report.servers.find((row) => row.product === "aligner")?.url).toBe(
-      "http://192.0.2.11:19765",
-    );
+    expect(report.servers).toHaveLength(1);
+    expect(report.servers[0].product).toBe("lisca");
+    expect(report.servers[0].remote).toBe(true);
+    expect(report.servers[0].url).toBe("http://192.0.2.10:19767");
     expect(report.hint).toMatch(/own tooling/);
   });
 
   it("server_start refuses to spawn binaries for a remote target", async () => {
-    process.env.LISCA_MCP_STUDIO_URL = "http://lisca.internal.example:19767";
-    const result = await start.handler({ product: "studio" });
+    process.env.LISCA_MCP_URL = "http://lisca.internal.example:19767";
+    const result = await start.handler({});
     expect(result.isError).toBe(true);
     expect(text(result)).toMatch(/not on this machine/);
-    expect(text(result)).toMatch(/LISCA_MCP_STUDIO_URL/);
+    expect(text(result)).toMatch(/LISCA_MCP_URL/);
   });
 
   it("server_stop refuses remote targets too", async () => {
-    process.env.LISCA_MCP_ANNOTATOR_URL = "http://192.0.2.10:19766";
-    const result = await stop.handler({ product: "annotator" });
+    process.env.LISCA_MCP_URL = "http://192.0.2.10:19767";
+    const result = await stop.handler({});
     expect(result.isError).toBe(true);
     expect(text(result)).toMatch(/deployment tooling/);
   });
 
-  it("still starts local servers when every target is loopback", async () => {
+  it("still starts local servers when the target is loopback", async () => {
     // No binaries exist in this checkout's target/, so this is the error path —
     // but it proves the remote guard does not fire for loopback defaults.
-    process.env.LISCA_MCP_STUDIO_URL = "http://127.0.0.1:19767";
-    const result = await start.handler({ product: "studio" });
+    process.env.LISCA_MCP_URL = "http://127.0.0.1:19767";
+    const result = await start.handler({});
     expect(result.isError).toBe(true);
     expect(text(result)).not.toMatch(/not on this machine/);
     expect(text(result)).toMatch(/target\/release|binary|build/);

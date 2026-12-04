@@ -8,4 +8,4 @@
 **Outputs:** `analysis/Pos{n}/spots.csv`, `binding.csv`, `binding_summary.csv`, plus `results/<sample>/spots.xlsx`, `binding.xlsx`, `binding_summary.xlsx`, and spot-count plots.
 
 !!! quote "Cite this method"
-    Spot detection: J. Schnitzbauer et al., _Nat. Protoc._ 12, 1198–1228 (2017). A citable reference for LISCA is in preparation.
+    Spot detection: J. Schnitzbauer et al., _Nat. Protoc._ 12, 1198–1228 (2017). A citable reference for LiSCA is in preparation.

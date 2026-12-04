@@ -1,23 +1,23 @@
-# Studio analysis
+# LiSCA analysis
 
 ## TypeScript (`@lisca/analysis`)
 
-Pure **results model** for the Studio web app. Layout mirrors Rust `analysis/assays/<name>/`:
+Pure **results model** for the LiSCA web app. Layout mirrors Rust `analysis/assays/<name>/`:
 
 - `shared/plots.ts` — catalog of Rust PNG artifacts, sectioning, assay inference
 - `assays/transfection/catalog.ts` — transfection plot filenames, labels, and workspace vs sample scope
 - `assays/killing/catalog.ts` — killing plot filenames and labels
 - `assays/binding/catalog.ts` — LNP-binding plot filenames and labels
 
-The package is pure model logic. Studio-coupled atoms live in
-`apps/studio/web/src/atoms/studio-analysis-atoms.ts`, where the model is wired to the
-`StudioPortService` runtime.
+The package is pure model logic. LiSCA-coupled atoms live in
+`apps/web/src/atoms/app-analysis-atoms.ts`, where the model is wired to the
+`appClient` port and the app runtime.
 
 ## Analysis gallery
 
-`apps/studio/web/src/analysis/analysis-plot-gallery.tsx` shows the PNG files the Rust
+`apps/web/src/analysis/analysis-plot-gallery.ts` shows the PNG files the Rust
 pipeline already wrote via mplot-rs (`AnalysisPlotGallery`). There is no in-app chart
-renderer. Studio lists PNGs from the analysis manifest (`results/*.png` workspace
+renderer. LiSCA lists PNGs from the analysis manifest (`results/*.png` workspace
 boxplots and `results/<sample>/*.png` packs) and serves them at `GET /fs/file?path=`.
 Per-sample titles include the sample folder (for example
 `Intensity traces (A431_aiLNP)`).
@@ -28,7 +28,7 @@ shared y). The light band on a summary plot is the interquartile range (25th to
 75th percentile) at each time. Killing and LNP binding stop there. Transfection
 also has Mask area (foreground pixel count of the segmentation mask vs time),
 Traces fit, AUC, Parameters, and Parameters comparison. Per-sample plots use two
-columns. Plots that already contain every sample use one column. Studio plot
+columns. Plots that already contain every sample use one column. LiSCA plot
 y-limits include every finite value with headroom so traces and engager counts
 are not clipped. Contrast sliders on Align and Annotate are display-only; they
 do not change analysis numbers.
@@ -52,8 +52,8 @@ See `packages/fixtures/README.md`.
 ## Rust pipeline
 
 Native analysis pipeline in `crates/lisca/src/analysis/` plus git crates for
-mature assays. ROI stacks under `roi/` come from **Studio crop**, CLI (`lisca-crop`),
-or the notebooks zip (`lisca.services.crop` in `python/`) — not from the light Aligner shell. The running workflow
+mature assays. ROI stacks under `roi/` come from **LiSCA crop**, CLI (`lisca-crop`),
+or the notebooks zip (`lisca.services.crop` in `python/`). The running workflow
 depends on `assay.json` → root `type`:
 
 | Assay                    | Goal source (not implementation reference)                                                                                    | Pipeline                                                                                 |
@@ -73,7 +73,7 @@ Numeric stages, XLSX workbooks, and PNG plots run in the imported sidecar crates
 
 ## Design stance
 
-Sibling **goal sources** (`lisca-*-assay` packages) own **what** to compute, **which files** to read/write, and their `mplot-rs` figures. Transfection analysis is imported from `lisca-transfection-assay` (git crate + Python package), killing analysis from [`lisca-killing-assay`](https://github.com/keejkrej/lisca-killing-assay), and LNP binding from [`lisca-binding-assay`](https://github.com/keejkrej/lisca-binding-assay). Studio keeps scheduling, progress, and manifest discovery ([ADR-0027](../adr/0027-thin-sidecar-assay-callers.md)).
+Sibling **goal sources** (`lisca-*-assay` packages) own **what** to compute, **which files** to read/write, and their `mplot-rs` figures. Transfection analysis is imported from `lisca-transfection-assay` (git crate + Python package), killing analysis from [`lisca-killing-assay`](https://github.com/keejkrej/lisca-killing-assay), and LNP binding from [`lisca-binding-assay`](https://github.com/keejkrej/lisca-binding-assay). LiSCA keeps scheduling, progress, and manifest discovery ([ADR-0027](../adr/0027-thin-sidecar-assay-callers.md)).
 
 Rust in this crate stays a thin caller:
 
@@ -96,7 +96,7 @@ Progress stages (HTTP/WS contract): `preparing → segment → traces → auc �
 
 Plot steps run between their corresponding table stages but do not emit separate progress events.
 
-Studio schedules the Analysis run as Steps: `analysis/transfection/segment/Pos{n}`
+LiSCA schedules the Analysis run as Steps: `analysis/transfection/segment/Pos{n}`
 and `analysis/transfection/traces/Pos{n}` (one Step per Position; Rust entry point
 `lisca_transfection::run_position_traces`), then `analysis/transfection/plot-traces`,
 `auc`, `plot-auc`, `fit`, and `plot-fit`. The `traces` stage writes the per-Position
@@ -131,10 +131,10 @@ Death reporter (`assayId` `killing-death-reporter`) measures fluorescence in eac
 assay.json → analysis/Pos{n}/ch{m}.csv → results/<sample>/traces.xlsx + one PNG per sample
 ```
 
-Studio steps: `analysis/killing/traces/Pos{n}` (one per Position), then
+LiSCA steps: `analysis/killing/traces/Pos{n}` (one per Position), then
 `analysis/killing/plot-traces`, then finalize. Each PNG is one sample.
 `traces.png` is every cell. `traces_summary.png` is the mean, median, and
-interquartile range. `_shared_y` uses one scale across samples. Studio shows
+interquartile range. `_shared_y` uses one scale across samples. LiSCA shows
 the trace pair on Traces and the summary pair on Traces summary, two samples
 per row. The Excel file is the table to replot.
 
@@ -166,7 +166,7 @@ plots and `t_cells_mean` are fractional because they average those integer count
 across ROIs or frames; the shaded band is the interquartile range of the same
 values.
 
-Studio offers the card in the picker. See
+LiSCA offers the card in the picker. See
 [ADR-0009](../adr/0009-shared-killing-workspace.md).
 
 | Path                                             | Role                                              |
@@ -199,7 +199,7 @@ is a thin caller into `lisca-binding`. See [ADR-0027](../adr/0027-thin-sidecar-a
 assay.json → analysis/Pos{n}/spots.csv + binding.csv → results/<sample>/binding.xlsx + binding_traces*.png
 ```
 
-Studio steps: `analysis/lnp-binding/detect/Pos{n}` (one per Position), then
+LiSCA steps: `analysis/lnp-binding/detect/Pos{n}` (one per Position), then
 `analysis/lnp-binding/plot-traces`, then finalize. The gallery plots `spot_count`.
 Filenames stay off `traces.png` and `engagement_traces.png`.
 
@@ -233,7 +233,7 @@ alias — `migrate_workspace` rewrites it on open (see [Workspace migrations](#w
 | `mask/PosN/`             | Per-frame segmentation masks (`uint8` TIFF stacks)                                                                                  |
 | `analysis/` / `results/` | Shared folder names. Table columns: [`schema.md`](./schema.md). CSV only under `analysis/`; XLSX and PNG under `results/<sample>/`. |
 
-There is no `traces/` folder for transfection (its Traces are `analysis/Pos{n}/ch{m}.csv`), no combined results tables, and no CSV under `results/` for transfection. Studio results UI displays PNG files; it does not re-render plots from CSVs.
+There is no `traces/` folder for transfection (its Traces are `analysis/Pos{n}/ch{m}.csv`), no combined results tables, and no CSV under `results/` for transfection. LiSCA results UI displays PNG files; it does not re-render plots from CSVs.
 
 ### Workspace migrations
 
@@ -258,7 +258,7 @@ analysis/
   array.rs             # Frame2D, masked ROI stats, trapz AUC, kinetic basis, ndarray-stats quantiles
   sample.rs            # SampleAnalysis / SampleMapping, build_sample_mapping (shared)
   position_index.rs    # Position index resolution and pre-0.5.1 encoding checks
-  output.rs            # Studio results gallery discovery and output inspection
+  output.rs            # LiSCA results gallery discovery and output inspection
   assays/
     mod.rs             # match assay type → symmetric sidecar caller
     binding/
@@ -284,21 +284,21 @@ Adding a new assay type: implement kernels, workbooks, and `mplot-rs` figures in
 
 ## Plot runtime
 
-Plots render natively in Rust inside each sibling assay crate (`mplot-rs`, no Python sidecar). Figure layout constants match transfection (`12×8` in, log-scale AUC boxplot, fluor trace colors, etc.). Transfection `run_plot_*` writes PNG only; `publish_sample_*_xlsx` (Studio/`lisca-analyze` plot commands and pipeline) writes `results/<sample>/{traces,auc,fit}.xlsx`. Per-sample kinetic scatters are log-log joint plots (`expression_rate_vs_onset_time.png`, `expression_rate_vs_mrna_lifetime.png`).
+Plots render natively in Rust inside each sibling assay crate (`mplot-rs`, no Python sidecar). Figure layout constants match transfection (`12×8` in, log-scale AUC boxplot, fluor trace colors, etc.). Transfection `run_plot_*` writes PNG only; `publish_sample_*_xlsx` (LiSCA/`lisca-analyze` plot commands and pipeline) writes `results/<sample>/{traces,auc,fit}.xlsx`. Per-sample kinetic scatters are log-log joint plots (`expression_rate_vs_onset_time.png`, `expression_rate_vs_mrna_lifetime.png`).
 
 ## Parity expectations (outputs, not code)
 
 Summary — full process, tolerances table, and lifecycle in [`parity.md`](./parity.md):
 
-- **Contract parity**: `assay.json` semantics, output paths, CSV column names, PNG filenames Studio expects.
+- **Contract parity**: `assay.json` semantics, output paths, CSV column names, PNG filenames LiSCA expects.
 - **Scientific parity**: same definitions (e.g. corrected = intensity − area × background; trapezoidal AUC; kill monotonicity clean).
 - **Not required**: matching Python module names, NumPy vs loop structure, or bitwise float identity.
-- Position ranges in `assay.json` use **inclusive** Studio semantics (`1:12` → positions 1…12).
+- Position ranges in `assay.json` use **inclusive** LiSCA semantics (`1:12` → positions 1…12).
 - Segmentation defaults: Otsu backend in `lisca-transfection` with `variation_radius=2`, `gaussian_sigma=1.0`.
 
 - Transfection fit uses the **basic translation–degradation model** (no maturation). The sidecar fits each trace independently, using its first sustained rise and any plateau before sustained decline. It estimates onset continuously within a local window and ignores `analysis.maxOnsetMinutes` in older workspaces. If there is no usable rise, the fit reports `success=false` with blank parameters. A successful fit assumes no protein degradation in the selected region: `protein_lifetime = 0` means unmeasured, not a zero half-life. Existing positive lifetimes still represent half-lives. CSV columns are unchanged; stored times are minutes, and plots may show hours. See [ADR-0034](../adr/0034-transfection-fit-without-measured-protein-lifetime.md) and the [sidecar fitting guide](https://github.com/keejkrej/lisca-transfection-assay/blob/main/docs/fitting.md).
 - Comparing two finished Workspaces is not an analysis stage. The offline script is [`batch-harmonization.md`](./batch-harmonization.md).
-- Frame interval (`interval.value` / `interval.unit`) is **general**. Transfection defaults to **10 minutes** when omitted. Studio prefills death-reporter killing at **5 minutes**; analysis still requires an explicit positive interval for killing when `interval.value` is missing. Optional `analysis.skipSegment` skips Otsu and uses full-ROI p10 background.
+- Frame interval (`interval.value` / `interval.unit`) is **general**. Transfection defaults to **10 minutes** when omitted. LiSCA prefills death-reporter killing at **5 minutes**; analysis still requires an explicit positive interval for killing when `interval.value` is missing. Optional `analysis.skipSegment` skips Otsu and uses full-ROI p10 background.
 - Samples are `samples[]: {name, positions}`. With `positionIndexVersion: 1`, `positions` is 0-based indices into the source position list (never shown): one index (`3`), an inclusive range (`0:4`), or several of those separated by commas (`0:4,20:24`). A gap stays a gap. A missing version is the pre-0.5.1 encoding (folder name lookup, then index; ND2/CZI already indices) and must be migrated or refused so an old range cannot silently select a neighbour. A Sample is identified by its name: non-empty after trim and unique within the assay (compared trimmed). The sample mapping (`build_sample_mapping` → `SampleMapping` of `SampleAnalysis`) keeps assay order. `results/<sample>/` uses the filesystem-safe name, prefixed with the 0-based assay index (`{index}_{safe}`) only when two names sanitize to the same folder.
 - Channel indices live under `analysis`, not on sample rows: `analysis.channels.{segmentation,signal}` (default Segmentation channel and Signal channels) and optional `analysis.sampleChannels[]` overrides `{sample, segmentation, signal}`, where `sample` is a `samples[].name`. `signal` is a non-empty int list (one Trace CSV per Signal channel).
 
@@ -357,17 +357,17 @@ Unit tests live under each `analysis/` submodule. Integration tests in `crates/l
 
 ## Troubleshooting
 
-Studio UI errors (crop access denied, stuck tasks, position encoding) are in
+LiSCA UI errors (crop access denied, stuck tasks, position encoding) are in
 [`docs/ui/troubleshooting.md`](../ui/troubleshooting.md).
 
 - **`positionIndexVersion` missing.** Pre-0.5.1 `assay.json` files use folder-name
-  lookup (then index) for folder sources and 0-based indices for ND2/CZI. Studio
+  lookup (then index) for folder sources and 0-based indices for ND2/CZI. LiSCA
   and `lisca-analyze` migrate that encoding to the same physical positions or
   refuse. They do not guess a neighbour. Re-select positions on Metadata if load
   refuses.
 - **Version 1 without the image source.** Analysis will not treat those indices
   as `Pos{n}` names. Open the original ND2, CZI, or folder.
 - **Plots clip traces or engager counts.** Y-limits now include min and max with
-  headroom. Re-run plot stages after upgrading to Studio 0.5.1.
+  headroom. Re-run plot stages after upgrading from a release older than 0.5.1.
 - **Brightness looks wrong.** Align/Annotate contrast does not change CSV values.
   Unlock for raw domain, or press Auto and Lock to keep one window on every frame.

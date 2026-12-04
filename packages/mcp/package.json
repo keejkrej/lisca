@@ -1,7 +1,7 @@
 {
   "name": "@lisca/mcp",
   "private": true,
-  "description": "Local MCP server that lets agents drive the whole Lisca lineup: Studio, Aligner, Annotator, the analyze/crop CLIs, and workspace fixtures.",
+  "description": "Local MCP server that lets agents drive LiSCA: the app JSON API, the analyze/crop CLIs, and workspace fixtures.",
   "bin": {
     "lisca-mcp": "./src/main.ts"
   },

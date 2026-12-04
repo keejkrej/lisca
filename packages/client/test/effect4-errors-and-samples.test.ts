@@ -2,16 +2,16 @@ import { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/h
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  createInitialStudioWizardState,
-  studioWizardActions,
-  type StudioWizardData,
-} from "../src/atoms/studio-ui";
+  createInitialAppWizardState,
+  appWizardActions,
+  type AppWizardData,
+} from "../src/atoms/app-ui";
 import { toFetchErrorMessage } from "../src/infra/errors";
-import { studioAssayJsonPathForSaveTo } from "../src/session/work-session";
+import { appAssayJsonPathForSaveTo } from "../src/session/work-session";
 
 describe("Effect 4 error formatting, sample IDs, and Windows assay paths", () => {
   it("reports server unreachable for Effect 4 HttpClientError TransportError", () => {
-    const request = HttpClientRequest.get("http://127.0.0.1:19767/studio/scan");
+    const request = HttpClientRequest.get("http://127.0.0.1:19767/app/scan");
     const err = new HttpClientError.HttpClientError({
       reason: new HttpClientError.TransportError({
         request,
@@ -22,7 +22,7 @@ describe("Effect 4 error formatting, sample IDs, and Windows assay paths", () =>
   });
 
   it("reports non-JSON API response for Effect 4 DecodeError with SyntaxError", () => {
-    const request = HttpClientRequest.get("http://127.0.0.1:19767/studio/scan");
+    const request = HttpClientRequest.get("http://127.0.0.1:19767/app/scan");
     const response = HttpClientResponse.fromWeb(request, new Response("<html></html>"));
     const err = new HttpClientError.HttpClientError({
       reason: new HttpClientError.DecodeError({
@@ -35,27 +35,27 @@ describe("Effect 4 error formatting, sample IDs, and Windows assay paths", () =>
   });
 
   it("generates strictly unique sample IDs after removing an earlier sample", () => {
-    let state: StudioWizardData = createInitialStudioWizardState();
-    const set = (update: StudioWizardData | ((prev: StudioWizardData) => StudioWizardData)) => {
+    let state: AppWizardData = createInitialAppWizardState();
+    const set = (update: AppWizardData | ((prev: AppWizardData) => AppWizardData)) => {
       state = typeof update === "function" ? update(state) : update;
     };
 
     expect(state.samples.map((row) => row.id)).toEqual(["sample:0", "sample:1"]);
 
-    studioWizardActions.removeSample(set, 0);
-    studioWizardActions.addSample(set);
+    appWizardActions.removeSample(set, 0);
+    appWizardActions.addSample(set);
     const ids = state.samples.map((row) => row.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toEqual(["sample:1", "sample:2"]);
   });
 
-  it("preserves Windows backslash paths in studioAssayJsonPathForSaveTo", () => {
-    expect(studioAssayJsonPathForSaveTo("C:\\data\\workspace\\")).toBe(
+  it("preserves Windows backslash paths in appAssayJsonPathForSaveTo", () => {
+    expect(appAssayJsonPathForSaveTo("C:\\data\\workspace\\")).toBe(
       "C:\\data\\workspace\\assay.json",
     );
-    expect(studioAssayJsonPathForSaveTo("C:\\data\\workspace")).toBe(
+    expect(appAssayJsonPathForSaveTo("C:\\data\\workspace")).toBe(
       "C:\\data\\workspace\\assay.json",
     );
-    expect(studioAssayJsonPathForSaveTo("/data/workspace/")).toBe("/data/workspace/assay.json");
+    expect(appAssayJsonPathForSaveTo("/data/workspace/")).toBe("/data/workspace/assay.json");
   });
 });

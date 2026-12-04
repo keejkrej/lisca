@@ -9,7 +9,7 @@ import { defaultContrastDomain, deriveContrastUiState } from "@lisca/utils";
 export type { AnnotationTool } from "@lisca/utils";
 export { ANNOTATION_TOOL_DEFINITIONS, toolCanRunWithoutLabel } from "@lisca/utils";
 import type { AnnotationTool } from "@lisca/utils";
-import { touchAnnotatorWorkSessionFromState } from "../session/work-session";
+import { touchAnnotateWorkSessionFromState } from "../session/work-session";
 import { liscaSessionStorage, readStorageJson, writeStorageJson } from "@lisca/utils";
 import { Atom } from "effect/reactivity";
 export type AnnotationMode = "classification" | "segmentation";
@@ -128,7 +128,7 @@ export function createAnnotatorUiAtom(): AnnotatorUiAtom {
   return Atom.make(createInitialAnnotatorUiState()).pipe(Atom.keepAlive);
 }
 
-export const ANNOTATOR_SESSION_KEY = "lisca-annotator-session";
+export const ANNOTATOR_SESSION_KEY = "lisca-annotate-session";
 
 export type AnnotatorSessionPersist = {
   workspacePath: string | null;
@@ -145,7 +145,7 @@ export function createAnnotatorPersist(sessionKey: string): AnnotatorUiPersist {
       writeStorageJson(liscaSessionStorage(), sessionKey, {
         state: { workspacePath: state.workspacePath },
       });
-      touchAnnotatorWorkSessionFromState(state);
+      touchAnnotateWorkSessionFromState(state);
     },
     read(): Partial<AnnotatorUiState> | null {
       const parsed = readStorageJson<{

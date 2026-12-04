@@ -70,7 +70,7 @@ export type RunCropRoiOptions = {
 
 /**
  * Submit a crop ROI task and drive its progress subscription to a terminal
- * state. Shared by the aligner and studio align sessions; callers supply the
+ * state. Shared by the aligner and app align sessions; callers supply the
  * request and the side effects (progress/status/navigation) they care about.
  */
 export type ExcludedByPosition = Record<number, AlignGridPatternCoord[]>;
@@ -207,7 +207,7 @@ export function cropPositionsAfterSkip(positions: number[], existingPositions: n
   return positions.filter((pos) => !existing.has(pos));
 }
 
-/** Studio jump policy: first unsaved assay position, or the final position when all are saved. */
+/** App jump policy: first unsaved assay position, or the final position when all are saved. */
 export function resolveFirstUnalignedTarget(
   positions: number[],
   savedPositions: ReadonlySet<number>,
@@ -216,7 +216,7 @@ export function resolveFirstUnalignedTarget(
 }
 
 /**
- * Studio Continue policy: the next unsaved position after `currentPosition`, wrapping to the start.
+ * App Continue policy: the next unsaved position after `currentPosition`, wrapping to the start.
  * Returns `currentPosition` when it is the only unsaved one, and null when every position is saved.
  */
 export function nextUnsavedAlignPosition(

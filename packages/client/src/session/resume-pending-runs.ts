@@ -72,7 +72,7 @@ export async function resumeAnalysisPendingRun(
   return onAnalysisProgress(latest.requestId, onProgress);
 }
 
-export type ResumeStudioPendingRunsOptions = {
+export type ResumeAppPendingRunsOptions = {
   client: Pick<AlignerDataPort, "getLatestCropProgress" | "onCropRoiProgress"> & {
     getLatestAnalysisProgress(workspacePath: string): ClientEffect<AnalysisProgress | null>;
     onAnalysisProgress(
@@ -86,8 +86,8 @@ export type ResumeStudioPendingRunsOptions = {
   onAnalysisProgress: (progress: AnalysisProgress) => void;
 };
 
-export async function resumeStudioPendingRuns(
-  options: ResumeStudioPendingRunsOptions,
+export async function resumeAppPendingRuns(
+  options: ResumeAppPendingRunsOptions,
 ): Promise<() => void> {
   const stops: Array<(() => void) | null> = [];
   const crop = await resumeCropPendingRun({

@@ -13,7 +13,7 @@ import {
   resolveStoredFileIds,
   sequentialCatalog,
   sparseFolderCatalog,
-} from "../src/studio/position-index";
+} from "../src/app/position-index";
 
 describe("position index encoding", () => {
   test("folder Pos001–Pos067: a pre-0.5.1 1-based UI range keeps Pos001–Pos066, not Pos067", () => {

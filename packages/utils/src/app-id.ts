@@ -1,1 +1,1 @@
-export type LiscaAppId = "aligner" | "annotator" | "studio";
+export type LiscaAppId = "lisca";

@@ -52,29 +52,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aligner-server"
-version = "0.1.0"
-dependencies = [
- "axum",
- "image 0.25.10",
- "lisca",
- "lisca-server",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "aligner-tauri"
-version = "0.4.7"
-dependencies = [
- "aligner-server",
- "lisca-tauri",
- "serde_json",
- "tauri",
- "tauri-build",
-]
-
-[[package]]
 name = "alloc-no-stdlib"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -96,28 +73,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "819e7219dbd41043ac279b19830f2efc897156490d7fd6ea916720117ee66311"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "annotator-server"
-version = "0.1.0"
-dependencies = [
- "axum",
- "lisca",
- "lisca-server",
- "tokio",
- "tower",
-]
-
-[[package]]
-name = "annotator-tauri"
-version = "0.4.7"
-dependencies = [
- "annotator-server",
- "lisca-tauri",
- "serde_json",
- "tauri",
- "tauri-build",
 ]
 
 [[package]]
@@ -2611,6 +2566,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lisca-app"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "image 0.25.10",
+ "lisca",
+ "lisca-server",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "lisca-binding"
 version = "0.1.0"
 source = "git+https://github.com/keejkrej/lisca-binding-assay?rev=647db5dbca16decc1690a1b28c1499cda149fee0#647db5dbca16decc1690a1b28c1499cda149fee0"
@@ -2625,6 +2594,17 @@ dependencies = [
  "serde",
  "serde_json",
  "tiff 0.10.3",
+]
+
+[[package]]
+name = "lisca-desktop"
+version = "0.6.1"
+dependencies = [
+ "lisca-app",
+ "lisca-tauri",
+ "serde_json",
+ "tauri",
+ "tauri-build",
 ]
 
 [[package]]
@@ -5153,31 +5133,6 @@ name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
-
-[[package]]
-name = "studio-server"
-version = "0.1.0"
-dependencies = [
- "aligner-server",
- "annotator-server",
- "axum",
- "lisca",
- "lisca-server",
- "serde_json",
- "tokio",
- "tower",
-]
-
-[[package]]
-name = "studio-tauri"
-version = "0.6.1"
-dependencies = [
- "lisca-tauri",
- "serde_json",
- "studio-server",
- "tauri",
- "tauri-build",
-]
 
 [[package]]
 name = "subsetter"

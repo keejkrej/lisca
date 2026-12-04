@@ -24,10 +24,10 @@ mod host_wayland;
 mod mcp;
 mod updater;
 
-/// Product-specific configuration for a Lisca Tauri desktop shell.
+/// Configuration for the LiSCA Tauri desktop shell.
 #[derive(Clone, Debug)]
 pub struct ProductConfig {
-    /// Product key exposed to the renderer as `window.liscaDesktop.product`.
+    /// App key exposed to the renderer as `window.liscaDesktop.product`.
     pub product: &'static str,
     /// Human-readable window title.
     pub product_name: &'static str,
@@ -229,10 +229,8 @@ where
             updater::set_update_check_enabled
         ])
         .setup(move |app| {
-            if config.product == "studio" {
-                if let Some(model) = resolve_kill_model_path(app) {
-                    std::env::set_var("LISCA_KILL_MODEL", model);
-                }
+            if let Some(model) = resolve_kill_model_path(app) {
+                std::env::set_var("LISCA_KILL_MODEL", model);
             }
 
             let router = tauri::async_runtime::block_on(async move { backend_factory() });
@@ -556,7 +554,7 @@ fn create_window<R: tauri::Runtime, M: Manager<R>>(
 /// replaces wry's defaults, so the mini-menu and SmartScreen switches stay in
 /// the string. `--force-color-profile=srgb` stops WebView2 from adopting the
 /// display's advanced-color profile, which otherwise shifts the hue of the
-/// whole screen. Studio, Aligner, and Annotator all present frame canvases
+/// whole screen. The LiSCA Align and Annotate stages present frame canvases
 /// through this window.
 fn webview_browser_args() -> Option<&'static str> {
     #[cfg(windows)]
@@ -726,18 +724,18 @@ mod tests {
         let html_port = html_listener.local_addr().unwrap().port();
         serve_html(
             html_listener,
-            r#"<html lang="en" data-lisca-app="aligner"></html>"#,
+            r#"<html lang="en" data-lisca-app="lisca"></html>"#,
         );
-        assert!(looks_like_product_vite("127.0.0.1", html_port, "aligner"));
+        assert!(looks_like_product_vite("127.0.0.1", html_port, "lisca"));
 
-        // HTML page for a different product — reject.
+        // HTML page for a different app — reject.
         let html_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let other_port = html_listener.local_addr().unwrap().port();
         serve_html(
             html_listener,
-            r#"<html lang="en" data-lisca-app="studio"></html>"#,
+            r#"<html lang="en" data-lisca-app="other"></html>"#,
         );
-        assert!(!looks_like_product_vite("127.0.0.1", other_port, "aligner"));
+        assert!(!looks_like_product_vite("127.0.0.1", other_port, "lisca"));
 
         // JSON 404 — reject.
         let json_listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -758,17 +756,13 @@ mod tests {
                 }
             }
         });
-        assert!(!looks_like_product_vite("127.0.0.1", json_port, "aligner"));
+        assert!(!looks_like_product_vite("127.0.0.1", json_port, "lisca"));
 
         // Connection refused — reject.
         let closed = TcpListener::bind("127.0.0.1:0").unwrap();
         let closed_port = closed.local_addr().unwrap().port();
         drop(closed);
-        assert!(!looks_like_product_vite(
-            "127.0.0.1",
-            closed_port,
-            "aligner"
-        ));
+        assert!(!looks_like_product_vite("127.0.0.1", closed_port, "lisca"));
     }
 
     #[test]
@@ -776,11 +770,11 @@ mod tests {
         // Nothing is listening on any port we'd pick in this range, so the
         // configured URL should be returned unchanged.
         let placeholder = "http://127.0.0.1:9".to_string(); // discard port (RFC 863)
-        assert_eq!(resolve_dev_url(placeholder.clone(), "aligner"), placeholder);
+        assert_eq!(resolve_dev_url(placeholder.clone(), "lisca"), placeholder);
 
         // Non-loopback or unparseable URLs are returned as-is without probing.
         let remote = "https://example.com:8443".to_string();
-        assert_eq!(resolve_dev_url(remote.clone(), "aligner"), remote);
+        assert_eq!(resolve_dev_url(remote.clone(), "lisca"), remote);
     }
 
     #[test]
@@ -846,20 +840,17 @@ mod tests {
         }
 
         serve_json(foreign);
-        serve_html(
-            vite_v6,
-            r#"<html lang="en" data-lisca-app="aligner"></html>"#,
-        );
+        serve_html(vite_v6, r#"<html lang="en" data-lisca-app="lisca"></html>"#);
 
         let configured = format!("http://127.0.0.1:{base_port}");
         // The resolver always emits `localhost` so the desktop capability's
         // remote-URL pattern matches regardless of address family.
         let expected = format!("http://localhost:{base_port}");
-        assert_eq!(resolve_dev_url(configured, "aligner"), expected);
+        assert_eq!(resolve_dev_url(configured, "lisca"), expected);
     }
 
     #[test]
-    fn resolve_dev_url_skips_foreign_apps_and_sibling_products() {
+    fn resolve_dev_url_skips_foreign_apps_and_other_pages() {
         use std::io::{Read as _, Write as _};
         use std::net::TcpListener;
         use std::thread;
@@ -886,23 +877,23 @@ mod tests {
             });
         }
 
-        // Find three adjacent free ports: foreign JSON, sibling studio Vite,
-        // matching aligner Vite.
-        let (foreign_listener, studio_listener, aligner_listener, base_port) = loop {
+        // Find three adjacent free ports: foreign JSON, another app's Vite,
+        // matching LiSCA Vite.
+        let (foreign_listener, other_listener, lisca_listener, base_port) = loop {
             let foreign = bind_listener();
             let base = foreign.local_addr().unwrap().port();
             if base > u16::MAX - 2 {
                 drop(foreign);
                 continue;
             }
-            let (Ok(studio), Ok(aligner)) = (
+            let (Ok(other), Ok(lisca)) = (
                 TcpListener::bind(("127.0.0.1", base + 1)),
                 TcpListener::bind(("127.0.0.1", base + 2)),
             ) else {
                 drop(foreign);
                 continue;
             };
-            break (foreign, studio, aligner, base);
+            break (foreign, other, lisca, base);
         };
 
         serve(
@@ -911,18 +902,18 @@ mod tests {
             "404 Not Found",
         );
         serve(
-            studio_listener,
-            r#"<html lang="en" data-lisca-app="studio"></html>"#,
+            other_listener,
+            r#"<html lang="en" data-lisca-app="other"></html>"#,
             "200 OK",
         );
         serve(
-            aligner_listener,
-            r#"<html lang="en" data-lisca-app="aligner"></html>"#,
+            lisca_listener,
+            r#"<html lang="en" data-lisca-app="lisca"></html>"#,
             "200 OK",
         );
 
         let configured = format!("http://127.0.0.1:{base_port}");
         let expected = format!("http://localhost:{}", base_port + 2);
-        assert_eq!(resolve_dev_url(configured, "aligner"), expected);
+        assert_eq!(resolve_dev_url(configured, "lisca"), expected);
     }
 }

@@ -130,7 +130,7 @@ chmod +x "$DEST/install.sh" "$DEST/update.sh" "$DEST/scripts/"*.sh
 find "$DEST" -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
 find "$DEST" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
 
-# Guard: this zip is the notebook env, not the monorepo or Studio.
+# Guard: this zip is the notebook env, not the monorepo or LiSCA.
 # vendor/lisca is a copy of python/, not a zip-root python/ tree.
 if [[ -e "$DEST/python" || -e "$DEST/apps" || -e "$DEST/crates" ]]; then
   echo "Refusing to pack monorepo paths into the notebooks zip." >&2

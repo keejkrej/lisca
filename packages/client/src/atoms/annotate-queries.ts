@@ -13,7 +13,7 @@ import type { ClientEffect } from "../infra/runtime";
 import { invalidateAfter, ReactivityKeys } from "./reactivity";
 import { cacheSessionQuery, type AppRuntime } from "./runtime";
 
-/** Port surface shared by the annotator and studio annotation query atoms. */
+/** Port surface shared by the annotator and app annotation query atoms. */
 export type AnnotateQueryPort = {
   scanRoiWorkspace(workspacePath: string): ClientEffect<RoiWorkspaceScan>;
   loadLabels(workspacePath: string): ClientEffect<AnnotationLabel[]>;

@@ -1,16 +1,16 @@
-//! Studio analysis: shared workspace I/O plus thin per-assay sidecar callers under `assays/`.
+//! LiSCA analysis: shared workspace I/O plus thin per-assay sidecar callers under `assays/`.
 
-#[cfg(feature = "studio")]
+#[cfg(feature = "app")]
 pub mod array;
 
-#[cfg(feature = "studio")]
+#[cfg(feature = "app")]
 pub mod assays;
-#[cfg(feature = "studio")]
+#[cfg(feature = "app")]
 mod output;
-#[cfg(feature = "studio")]
+#[cfg(feature = "app")]
 pub mod position_index;
-#[cfg(feature = "studio")]
+#[cfg(feature = "app")]
 pub mod sample;
 
-#[cfg(feature = "studio")]
+#[cfg(feature = "app")]
 pub use output::workspace_analysis_manifest;

@@ -17,8 +17,8 @@ async function connectedClient() {
 describe("lisca MCP server", () => {
   it("uses the host executable suffix for cargo binaries", () => {
     expect(
-      targetBinary("studio-server", false).endsWith(
-        process.platform === "win32" ? "studio-server.exe" : "studio-server",
+      targetBinary("lisca-server", false).endsWith(
+        process.platform === "win32" ? "lisca-server.exe" : "lisca-server",
       ),
     ).toBe(true);
   });
@@ -27,15 +27,15 @@ describe("lisca MCP server", () => {
     const { tools } = await client.listTools();
     const names = tools.map((tool) => tool.name);
 
-    // Whole lineup: product servers, all three products' routes, CLI, waits.
+    // One app: server lifecycle, every route group, CLI, waits.
     expect(names).toContain("server_start");
     expect(names).toContain("server_status");
     expect(names).toContain("align_scan_source");
     expect(names).toContain("align_crop_roi");
     expect(names).toContain("annotate_scan_roi_workspace");
     expect(names).toContain("annotate_smart_segment");
-    expect(names).toContain("studio_start_analysis");
-    expect(names).toContain("studio_get_analysis_results");
+    expect(names).toContain("app_start_analysis");
+    expect(names).toContain("app_get_analysis_results");
     expect(names).toContain("fs_list_directory");
     expect(names).toContain("tasks_list_tasks");
     expect(names).toContain("profile_list_profiles");
@@ -56,12 +56,12 @@ describe("lisca MCP server", () => {
       expect(schema.type).toBe("object");
       if (tool.name === "align_scan_source") {
         expect(schema.properties?.source).toBeDefined();
-        expect(schema.properties?.product).toBeDefined();
+        expect(schema.properties?.product).toBeUndefined();
       }
     }
   });
 
-  it("answers server_status with one row per product", async () => {
+  it("answers server_status for the app server", async () => {
     const client = await connectedClient();
     const result = (await client.callTool({
       name: "server_status",
@@ -72,7 +72,7 @@ describe("lisca MCP server", () => {
     const parsed = JSON.parse(text.text) as {
       servers: { product: string; running: boolean }[];
     };
-    expect(parsed.servers.map((row) => row.product)).toEqual(["aligner", "annotator", "studio"]);
+    expect(parsed.servers.map((row) => row.product)).toEqual(["lisca"]);
   });
 
   it("reports unknown tools as errors", async () => {

@@ -1,8 +1,8 @@
-//! Label-free inference on the Studio router.
+//! Label-free inference on the LiSCA router.
 //!
-//! Studio ships as a single build where all `/studio/label-free/*` routes are
+//! LiSCA ships as a single build where all `/app/label-free/*` routes are
 //! mounted unconditionally. Desktop reaches them through Tauri IPC; hosted
-//! Studio uses same-origin HTTP. Image embeddings come either from OpenRouter
+//! LiSCA uses same-origin HTTP. Image embeddings come either from OpenRouter
 //! (`google/gemini-embedding-2`, ADR-0013) or from a local Ollama server, chosen
 //! in Settings → Inference or with `LISCA_EMBEDDING_PROVIDER`.
 
