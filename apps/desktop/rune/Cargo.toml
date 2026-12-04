@@ -1,0 +1,27 @@
+[package]
+name = "lisca-rune"
+version.workspace = true
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "LiSCA's pure-Rust native shell on Rune (vertical slice)."
+
+[lib]
+name = "lisca_rune"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lisca-rune"
+path = "src/main.rs"
+
+[dependencies]
+rune.workspace = true
+# The native core this shell reads, in-process. No FFI, HTTP, or Tauri boundary.
+lisca-native = { path = "../../../crates/lisca-native" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

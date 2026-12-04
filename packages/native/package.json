@@ -1,0 +1,36 @@
+{
+  "name": "@lisca/native",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Bun and Node loader for the locally built LiSCA native addon.",
+  "files": [
+    "index.js",
+    "index.cjs",
+    "index.d.ts",
+    "binding.d.ts",
+    "resolve-library.cjs",
+    "*.node"
+  ],
+  "type": "module",
+  "main": "./index.cjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js",
+      "require": "./index.cjs"
+    }
+  },
+  "scripts": {
+    "build:native": "node ./scripts/build.mjs",
+    "smoke:native": "node ./scripts/smoke.mjs",
+    "test": "node --test ./scripts/napi-cli.test.mjs",
+    "test:native": "node --test ./scripts/napi-cli.test.mjs && node ./scripts/smoke.mjs"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "3.11.1"
+  },
+  "napi": {
+    "binaryName": "lisca_napi"
+  }
+}
