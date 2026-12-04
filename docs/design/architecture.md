@@ -14,6 +14,10 @@ LiSCA owns its components and uses [Effect UI](https://ui.effect.website/) (`@ef
 
 The Rust app server crate is `lisca-app`. The analysis crate and the `lisca-analyze` and `lisca-crop` binaries stay in `lisca`. Other shared crates stay in `crates/`.
 
+### Native runtime slice
+
+The Bun + Effect fullstack, napi-rs, and Rune migration has its own map: [native-runtime.md](./native-runtime.md). It adds `crates/lisca-native` (transport-free core), `crates/lisca-napi` (Node-API adapter), `packages/native` (adapter package, not an app), `apps/server/src/fullstack` (isolated SSR slice), and `apps/desktop/rune` (direct Rust consumer). The Axum, `apps/web`, and Tauri paths remain the shipping fallback. See [ADR-0036](../adr/0036-bun-effect-native-fullstack.md).
+
 ## Layers
 
 | Layer      | Package                              | Owns                                                                         | Does not own                     |

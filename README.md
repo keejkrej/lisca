@@ -106,6 +106,20 @@ pnpm dist
 
 `pnpm dev:desktop` starts the Tauri desktop shell. `pnpm serve` serves the built web app with its Rust server. `pnpm dist` packages the desktop installer.
 
+### Native runtime slice
+
+The Bun + Effect fullstack, napi-rs, and Rune migration is in progress; the existing web, Axum, and Tauri paths still ship. The slice is isolated: it does not hydrate, package, or change the updater.
+
+```sh
+pnpm native:build          # build the Node-API addon and binding.d.ts
+pnpm native:smoke          # Node and Bun smoke against a real frame and grid
+pnpm dev:fullstack         # Bun SSR host on /native-fullstack (port 18867)
+pnpm test:fullstack        # Bun transport/SSR tests; real addon when built
+pnpm typecheck:fullstack
+```
+
+Rune lives in `apps/desktop/rune`: `LISCA_WORKSPACE=<folder> cargo run -p lisca-rune`. Architecture is in `docs/design/native-runtime.md`; the decision is [ADR-0036](docs/adr/0036-bun-effect-native-fullstack.md).
+
 Release tags publish LiSCA. See `docs/agents/releases.md`.
 
 Materialize a sample workspace at a pipeline stage:

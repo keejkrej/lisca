@@ -1,0 +1,22 @@
+[package]
+name = "lisca-napi"
+version = "0.1.0"
+publish = false
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/lisca/lisca"
+description = "Node-API adapter for the LiSCA native core (Bun and Node)."
+
+[lib]
+crate-type = ["cdylib"]
+
+[lints.clippy]
+all = "warn"
+
+[dependencies]
+lisca-native = { path = "../lisca-native" }
+napi = { version = "3.16", default-features = false, features = ["napi8"] }
+napi-derive = "3.7"
+
+[build-dependencies]
+napi-build = "2.7"

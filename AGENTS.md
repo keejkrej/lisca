@@ -66,6 +66,10 @@ The one product app lives under `apps/{web,server,desktop}/`: `@lisca/web` (Effe
 
 Wire types are Effect Schemas in `packages/contracts`. After a schema change, regenerate with `pnpm --filter @lisca/contracts generate` and run `cargo test -p lisca`.
 
+### Native runtime slice
+
+The Bun + Effect fullstack, napi-rs, and Rune migration is in progress; the Axum, `apps/web`, and Tauri paths remain the shipping fallback. `crates/lisca-native` is the transport-free core, `crates/lisca-napi` is the Node-API adapter, `packages/native` is an adapter package (not an app), `apps/server/src/fullstack` is an isolated SSR slice, and `apps/desktop/rune` consumes the core directly. Read `docs/design/native-runtime.md` and [ADR-0036](docs/adr/0036-bun-effect-native-fullstack.md) before changing those seams. Rune is pinned to `anomalyco/rune` revision `a1f39c706320c8dea5d7832fb9ddd39b0a19975d`; local path dependence on Rune is forbidden and `scripts/check-rune-pins.ts` enforces the pins.
+
 ## Build, test, and development commands
 
 JavaScript workspace tasks are plain `pnpm run` scripts. Per-app dev, build, and test commands use the Vite+ `vp` CLI (`vite-plus/core` is the `vite` catalog alias). Repo-wide lint and format go through `vp lint` and `vp fmt`.
@@ -76,6 +80,7 @@ JavaScript workspace tasks are plain `pnpm run` scripts. Per-app dev, build, and
 - GitHub Actions `Checks` runs `pnpm run fmt:check` and `pnpm run check` on pull requests and `main`. Copilot reviews every non-draft pull request (repository ruleset). Review guidance is in `.github/copilot-instructions.md`.
 - A `lisca-v*` tag publishes LiSCA. Linux ships an AppImage, not a deb. `scripts/get-lisca.sh` and `scripts/get-lisca.ps1` install the latest release. The manual `Desktop build` workflow uploads an Actions artifact and stops there. The `release-jupyternotebook` workflow publishes `lisca-notebooks-X.Y.Z.zip` and tags `notebooks-v*`. Procedure: `docs/agents/releases.md`.
 - `cargo test --workspace` runs Rust tests. App-server tests use `cargo test -p lisca-app`; the analysis crate, CLI binaries, and generated protocol tests stay in `cargo test -p lisca`.
+- `pnpm native:build` builds the Node-API addon; `pnpm native:smoke` runs the Node and Bun smoke tests; `pnpm dev:fullstack`, `pnpm test:fullstack`, and `pnpm typecheck:fullstack` run the Bun slice. `pnpm test:rust` prepares Tauri resources and runs `cargo test --workspace`.
 - `cd python && uv run pytest` runs the Python suite.
 
 ## Coding style

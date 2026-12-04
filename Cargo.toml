@@ -5,8 +5,11 @@ members = [
   "crates/lisca-workspace",
   "crates/lisca-server",
   "crates/lisca-tauri",
+  "crates/lisca-native",
+  "crates/lisca-napi",
   "apps/server",
   "apps/desktop/src-tauri",
+  "apps/desktop/rune",
 ]
 
 [workspace.package]
@@ -64,3 +67,22 @@ tauri = "2"
 tauri-build = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
+# Rune, the pure-Rust native UI stack for the LiSCA native shell. Same rev as every Rune Git
+# dependency and every Rune vendored patch below; `scripts/check-rune-pins.ts` guards that.
+rune = { git = "https://github.com/anomalyco/rune", rev = "a1f39c706320c8dea5d7832fb9ddd39b0a19975d", default-features = false, features = [
+  "accessibility",
+  "metal-backend",
+] }
+
+# Rune builds against its own vendored patches (wgpu-hal, winit, sctk-adwaita, parley_engine,
+# naga, accesskit_*). A dependency's `[patch]` does not apply to the workspace that consumes it,
+# so this root workspace manifest repeats them. Keep every rev equal to the `rune` rev above.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "a1f39c706320c8dea5d7832fb9ddd39b0a19975d" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "a1f39c706320c8dea5d7832fb9ddd39b0a19975d" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "a1f39c706320c8dea5d7832fb9ddd39b0a19975d" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "a1f39c706320c8dea5d7832fb9ddd39b0a19975d" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "a1f39c706320c8dea5d7832fb9ddd39b0a19975d" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "a1f39c706320c8dea5d7832fb9ddd39b0a19975d" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "a1f39c706320c8dea5d7832fb9ddd39b0a19975d" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "a1f39c706320c8dea5d7832fb9ddd39b0a19975d" }
