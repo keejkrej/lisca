@@ -66,3 +66,20 @@ export function napiInvocation({ cli, manifestPath, outputDir, dts }) {
     args: [cli, ...napiBuildArgs({ manifestPath, outputDir, dts })],
   };
 }
+
+/**
+ * Environment for the napi CLI (and the cargo it spawns).
+ *
+ * Cargo's release profile defaults to `strip = "debuginfo"`. On macOS rustc does
+ * that strip in place with LLVM's Mach-O rewriter, which leaves
+ * `LC_SYMTAB.stroff` only 4-byte aligned; macOS 26/27 dyld then refuses the
+ * addon with `mis-aligned LINKEDIT string pool` (llvm/llvm-project#203680,
+ * rust-lang/rust#157750). Apple's linker already pads the string pool, so skip
+ * rustc's rewriter and let the linker output stand. Only macOS is affected.
+ */
+export function releaseEnv({ platform = process.platform, env = process.env } = {}) {
+  if (platform !== "darwin") {
+    return env;
+  }
+  return { ...env, CARGO_PROFILE_RELEASE_STRIP: "none" };
+}

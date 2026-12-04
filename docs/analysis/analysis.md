@@ -9,16 +9,16 @@ Pure **results model** for the LiSCA web app. Layout mirrors Rust `analysis/assa
 - `assays/killing/catalog.ts` — killing plot filenames and labels
 - `assays/binding/catalog.ts` — LNP-binding plot filenames and labels
 
-The package is pure model logic. LiSCA-coupled atoms live in
-`apps/web/src/atoms/app-analysis-atoms.ts`, where the model is wired to the
-`appClient` port and the app runtime.
+The package is pure model logic. The Bun fullstack host and the shared
+`@lisca/web-app` pages consume it; the host's `/api/files`
+transport serves workspace images.
 
 ## Analysis gallery
 
-`apps/web/src/analysis/analysis-plot-gallery.ts` shows the PNG files the Rust
-pipeline already wrote via mplot-rs (`AnalysisPlotGallery`). There is no in-app chart
-renderer. LiSCA lists PNGs from the analysis manifest (`results/*.png` workspace
-boxplots and `results/<sample>/*.png` packs) and serves them at `GET /fs/file?path=`.
+The shared product renders the PNG files the Rust pipeline already wrote via
+mplot-rs. There is no in-app chart renderer. LiSCA lists PNGs from the analysis
+manifest (`results/*.png` workspace boxplots and `results/<sample>/*.png`
+packs) and reads them through the fullstack file route.
 Per-sample titles include the sample folder (for example
 `Intensity traces (A431_aiLNP)`).
 

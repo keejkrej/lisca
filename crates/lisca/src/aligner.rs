@@ -3,9 +3,9 @@ mod detect;
 mod fs_retry;
 mod workspace;
 
+pub use crate::domain::AlignOutputPaths;
+use crate::domain::{DetectGridRequest, DetectGridResponse, FrameRequest, ImageSource};
 pub use crate::image_source::{load_frame_payload, scan_source, CachedSourceReader};
-pub use crate::protocol::AlignOutputPaths;
-use crate::protocol::{DetectGridRequest, DetectGridResponse, FrameRequest, ImageSource};
 pub use crop::{
     crop_roi, crop_roi_position, crop_roi_position_with_progress, inspect_crop_position,
     CropPositionError, CropPositionOutput,
@@ -50,7 +50,7 @@ pub fn detect_grid_preview(payload: DetectGridRequest) -> Result<DetectGridRespo
 #[cfg(test)]
 mod detect_preview_tests {
     use super::*;
-    use crate::protocol::{AlignerSource, FrameRequest};
+    use crate::domain::{AlignerSource, FrameRequest};
     use image::{GrayImage, Luma};
     use std::fs;
 

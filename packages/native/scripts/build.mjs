@@ -3,7 +3,8 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from "node
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { napiInvocation, resolveNapiCli } from "./napi-cli.mjs";
+import { verifyArtifact } from "./artifact.mjs";
+import { napiInvocation, releaseEnv, resolveNapiCli } from "./napi-cli.mjs";
 
 // Build the local Node-API addon and regenerate binding.d.ts next to this
 // package. Artifacts are gitignored; nothing here references npm/registry
@@ -33,7 +34,11 @@ const { command, args } = napiInvocation({
   outputDir: packageDir,
   dts: "binding.d.ts",
 });
-const result = spawnSync(command, args, { cwd: packageDir, stdio: "inherit" });
+const result = spawnSync(command, args, {
+  cwd: packageDir,
+  stdio: "inherit",
+  env: releaseEnv(),
+});
 if (result.error) {
   throw result.error;
 }
@@ -61,5 +66,11 @@ if (!existsSync(output)) {
   }
   copyFileSync(built[0], output);
   console.log(`normalized ${built[0]} -> ${output}`);
+}
+// A build that writes an addon dyld cannot load is not a successful build.
+// Verify the Mach-O string-pool alignment (the macOS 26/27 failure mode) and
+// actually dlopen the addon before reporting success.
+if (process.platform === "darwin") {
+  verifyArtifact(output);
 }
 console.log(`wrote ${output}`);

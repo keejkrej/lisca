@@ -11,7 +11,7 @@ Do not add assay-specific weights here.
 | [`killing-assay-resnet18`](./killing-assay-resnet18/README.md) | Killing presence classifier          | **Not lisca-owned.** Killing assay / HF [`keejkrej/killing-assay-resnet18`](https://huggingface.co/keejkrej/killing-assay-resnet18). Local cache or `LISCA_KILL_MODEL`. Not shipped in the installer. |
 
 ONNX weights (`*_quantized.onnx` / `model.onnx`) are gitignored and stay out of
-desktop installers (`scripts/package-tauri.ts`). On first use of Smart segment
+desktop installers (`scripts/package-lisca.ts`). On first use of Smart segment
 when no local checkout or `LISCA_SMART_SEGMENT_MODEL` override is present, the
 Rust server downloads and caches the public quantized SlimSAM ONNX weights under
 `<config_dir>/models/` (`Xenova/slimsam-77-uniform`; see

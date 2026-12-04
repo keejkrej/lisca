@@ -15,7 +15,7 @@ use std::env;
 use std::path::Path;
 
 use lisca::aligner::{detect_grid_from_source, save_bbox, DetectOptions};
-use lisca::protocol::{AlignerSource, AssayData, AssayJsonFile, FrameRequest, SavedAlignState};
+use lisca::domain::{AlignerSource, AssayData, AssayJsonFile, FrameRequest, SavedAlignState};
 
 fn usage() -> &'static str {
     "usage: lisca-align --workspace DIR --pos N [options]\n\
@@ -65,9 +65,9 @@ fn run(argv: Vec<String>) -> Result<(), String> {
     let options = DetectOptions {
         shape: match args.shape.as_deref() {
             None => None,
-            Some("rect") => Some(lisca::protocol::AlignGridShape::Rect),
-            Some("square") => Some(lisca::protocol::AlignGridShape::Square),
-            Some("hex") => Some(lisca::protocol::AlignGridShape::Hex),
+            Some("rect") => Some(lisca::domain::AlignGridShape::Rect),
+            Some("square") => Some(lisca::domain::AlignGridShape::Square),
+            Some("hex") => Some(lisca::domain::AlignGridShape::Hex),
             Some(other) => {
                 return Err(format!(
                     "--shape must be rect, square, or hex (got {other})"

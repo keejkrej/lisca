@@ -20,8 +20,8 @@
 
 use std::collections::HashMap;
 
+use crate::domain::{AlignGridPatternBox, AlignGridShape, AlignGridState};
 use crate::image_source::RawFrame;
-use crate::protocol::{AlignGridPatternBox, AlignGridShape, AlignGridState};
 
 /// Longest side of the work image used for detection.
 const DOWNSAMPLE_TARGET: f64 = 512.0;
@@ -850,7 +850,7 @@ fn median(values: &mut [f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::ContrastWindow;
+    use crate::domain::ContrastWindow;
 
     #[allow(clippy::too_many_arguments)]
     fn synthetic_lattice(

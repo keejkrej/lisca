@@ -3,7 +3,6 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildUpdaterManifest,
   LEGACY_STUDIO_UPDATE_CHANNEL,
-  tauriUpdaterBuildConfig,
   updateChannelTag,
   updaterFeeds,
   updaterPlatform,
@@ -110,17 +109,5 @@ describe("updater manifest", () => {
         files: files.slice(0, 2),
       }),
     ).toThrow(/windows-x86_64/);
-  });
-
-  it("turns updater artifacts on only for a release build", () => {
-    expect(tauriUpdaterBuildConfig(true)).toEqual({
-      bundle: {
-        createUpdaterArtifacts: true,
-        targets: ["app", "dmg", "nsis", "appimage"],
-      },
-    });
-    expect(tauriUpdaterBuildConfig(false)).toEqual({
-      plugins: { updater: { endpoints: [] } },
-    });
   });
 });

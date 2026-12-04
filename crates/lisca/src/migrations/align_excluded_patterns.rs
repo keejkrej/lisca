@@ -200,7 +200,7 @@ mod tests {
         assert_eq!(value["grid"]["patternHeight"], json!(20));
         assert!(value["grid"].get("cellWidth").is_none());
         assert!(value["grid"].get("cellHeight").is_none());
-        serde_json::from_value::<crate::protocol::SavedAlignState>(value)
+        serde_json::from_value::<crate::domain::SavedAlignState>(value)
             .expect("strict parse after migrate");
     }
 

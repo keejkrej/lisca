@@ -1,6 +1,6 @@
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 
-use crate::protocol::{FramePayload, PixelType};
+use crate::domain::{FramePayload, PixelType};
 
 pub fn decode_frame_pixels(payload: &FramePayload) -> Result<Vec<f64>, String> {
     let bytes = BASE64_STANDARD

@@ -16,7 +16,6 @@ catalog:
   "@tailwindcss/vite": "^4.1.8"
   tailwindcss: "^4.1.8"
   vite: npm:@voidzero-dev/vite-plus-core@0.3.3
-  "@tauri-apps/cli": "^2.0.0"
   vite-plus: 0.3.3
 
 overrides:

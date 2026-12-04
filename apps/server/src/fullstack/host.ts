@@ -1,13 +1,14 @@
 import { Effect } from "effect";
 
+import { buildClientBundle } from "./client-build";
 import { makeHandler } from "./server";
-import { layerNative } from "./workspace/native-layer";
+import { layerNativeApi } from "./native-api";
 
 export const DEFAULT_FULLSTACK_PORT = 18867;
 
 /**
- * This preview reads arbitrary workspace paths from its own machine, so it
- * must never listen on a wildcard address. There is deliberately no option to
+ * This host reads arbitrary workspace paths from its own machine, so it must
+ * never listen on a wildcard address. There is deliberately no option to
  * change this host.
  */
 export const FULLSTACK_HOSTNAME = "127.0.0.1";
@@ -19,17 +20,20 @@ export interface FullstackHost {
 }
 
 /**
- * Starts the isolated Bun host for the native fullstack slice.
+ * Starts the isolated Bun host for the fullstack product.
  *
- * The host serves only `/native-fullstack` and its transport; the Axum
- * server keeps the existing app surface on its own port.
+ * It serves the hydrated page, its browser transport, and the real client
+ * bundle built from the shared root and routes.
  */
 export const startFullstackHost = async (options?: {
   readonly port?: number;
 }): Promise<FullstackHost> => {
   const port =
     options?.port ?? Number(process.env["LISCA_FULLSTACK_PORT"] ?? DEFAULT_FULLSTACK_PORT);
-  const { handler, dispose } = await Effect.runPromise(makeHandler(layerNative));
+  const clientScript = await buildClientBundle();
+  const { handler, dispose } = await Effect.runPromise(
+    makeHandler(layerNativeApi, { clientScript }),
+  );
   const server = Bun.serve({
     hostname: FULLSTACK_HOSTNAME,
     port,

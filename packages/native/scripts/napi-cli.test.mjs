@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { napiInvocation, resolveNapiCli } from "./napi-cli.mjs";
+import { assertStringTableAligned, readSymtab } from "./macho.mjs";
+import { napiInvocation, releaseEnv, resolveNapiCli } from "./napi-cli.mjs";
 
 // This only proves path resolution and the spawn plan, not a Windows build.
 // The point is that an extensionless `node_modules/.bin/napi` shim is never
@@ -72,4 +73,64 @@ test("fails loudly when @napi-rs/cli is not installed", () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("macOS release builds skip rustc's in-place strip", () => {
+  const env = { PATH: "/usr/bin", CARGO_PROFILE_RELEASE_STRIP: "symbols" };
+  assert.deepEqual(releaseEnv({ platform: "darwin", env }), {
+    PATH: "/usr/bin",
+    CARGO_PROFILE_RELEASE_STRIP: "none",
+  });
+  // Other platforms keep whatever the caller set.
+  assert.equal(releaseEnv({ platform: "linux", env }), env);
+  assert.equal(releaseEnv({ platform: "win32", env }), env);
+});
+
+// Synthetic 64-bit little-endian Mach-O with one LC_SYMTAB, enough to exercise
+// the field dyld validates. The real failure had stroff=0x1fa02fc (4 mod 8).
+function machoSymtabBuffer(stroff) {
+  const buffer = Buffer.alloc(32 + 24);
+  buffer.writeUInt32LE(0xfeedfacf, 0); // MH_MAGIC_64
+  buffer.writeUInt32LE(1, 16); // ncmds
+  buffer.writeUInt32LE(0x2, 32); // LC_SYMTAB
+  buffer.writeUInt32LE(24, 36); // cmdsize
+  buffer.writeUInt32LE(0x1000, 40); // symoff
+  buffer.writeUInt32LE(4, 44); // nsyms
+  buffer.writeUInt32LE(stroff, 48); // stroff
+  buffer.writeUInt32LE(64, 52); // strsize
+  return buffer;
+}
+
+test("reads LC_SYMTAB from a Mach-O image", () => {
+  assert.deepEqual(readSymtab(machoSymtabBuffer(0x1008)), {
+    symoff: 0x1000,
+    nsyms: 4,
+    stroff: 0x1008,
+    strsize: 64,
+  });
+});
+
+test("rejects a Mach-O string pool that is not 8-byte aligned", () => {
+  const root = mkdtempSync(join(tmpdir(), "lisca-napi-macho-"));
+  try {
+    const misaligned = join(root, "misaligned.node");
+    writeFileSync(misaligned, machoSymtabBuffer(0x1fa02fc));
+    assert.throws(
+      () => assertStringTableAligned(misaligned),
+      /LC_SYMTAB string pool is not 8-byte aligned \(stroff=0x01fa02fc\)/,
+    );
+
+    const aligned = join(root, "aligned.node");
+    writeFileSync(aligned, machoSymtabBuffer(0x1fa0300));
+    assert.equal(assertStringTableAligned(aligned).stroff, 0x1fa0300);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("rejects a non-Mach-O file instead of assuming it is aligned", () => {
+  assert.throws(() => readSymtab(Buffer.from("not a mach-o image")), /too small/);
+  const wrongMagic = Buffer.alloc(64);
+  wrongMagic.writeUInt32LE(0x12345678, 0);
+  assert.throws(() => readSymtab(wrongMagic), /not a 64-bit little-endian Mach-O/);
 });

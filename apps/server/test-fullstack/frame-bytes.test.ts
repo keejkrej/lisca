@@ -1,12 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import { Effect } from "effect";
 
-import { decodeFrameEffect, encodeFrame } from "../src/fullstack/workspace/frame-bytes";
-import { FrameUnreadable } from "../src/fullstack/workspace/report";
-import { sampleFrame } from "./support";
+import { decodeFrameEffect, encodeFrame, FrameUnreadable, sampleFrame } from "./support";
 
 const sourcePath = "/data/source.nd2";
-
 const encoded = encodeFrame(sampleFrame);
 
 const malformed: ReadonlyArray<readonly [string, Uint8Array]> = [

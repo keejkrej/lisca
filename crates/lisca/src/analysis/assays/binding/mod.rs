@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::analysis::sample::{build_sample_mapping, parse_interval_minutes, SampleMapping};
-use crate::protocol::{AssayAnalysisConfig, AssayJsonFile};
+use crate::domain::{AssayAnalysisConfig, AssayJsonFile};
 
 pub use lisca_binding::lnp_binding::{BindingDetectParams, DEFAULT_BOX_SIZE, DEFAULT_MIN_GRADIENT};
 

@@ -1,8 +1,8 @@
 use std::{fs, path::PathBuf};
 
 use crate::{
+    domain::{RoiFrameRequest, RoiIndexFile, RoiPositionScan, RoiWorkspaceScan},
     image_source::RawFrame,
-    protocol::{RoiFrameRequest, RoiIndexFile, RoiPositionScan, RoiWorkspaceScan},
     tiff_io,
 };
 
@@ -137,7 +137,7 @@ fn load_roi_frame_inner(
         width: frame.width,
         height: frame.height,
         data: frame.data,
-        contrast_domain: crate::protocol::ContrastWindow {
+        contrast_domain: crate::domain::ContrastWindow {
             min: 0,
             max: frame.max_value,
         },
@@ -156,7 +156,7 @@ pub(super) fn read_roi_index(workspace_path: &str, pos: u32) -> Result<RoiIndexF
             index.position, pos
         ));
     }
-    // axis_order is a closed enum (`TCZYX`) in the generated schema.
+    // axis_order is a closed enum (`TCZYX`) in the persisted schema.
     if index.rois.is_empty() {
         return Err(format!("No ROI entries found in {}", path.display()));
     }

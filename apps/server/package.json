@@ -3,9 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "cargo build --release -p lisca-app",
-    "dev": "node ../../scripts/kill-tcp-listener.cjs 19767 && PORT=19767 cargo watch -w . -w ../../crates/lisca -w ../../Cargo.toml -w ../../Cargo.lock -x \"run -p lisca-app\"",
-    "typecheck": "cargo check -p lisca-app",
+    "dev": "bun --watch src/fullstack/main.ts",
+    "start": "bun src/fullstack/main.ts",
+    "build": "bun ../../scripts/build-fullstack.ts",
+    "typecheck": "tsc -p tsconfig.fullstack.json",
+    "test": "bun test test-fullstack",
     "dev:fullstack": "bun --watch src/fullstack/main.ts",
     "start:fullstack": "bun src/fullstack/main.ts",
     "test:fullstack": "bun test test-fullstack",
@@ -14,6 +16,7 @@
   "dependencies": {
     "@effect/ui": "catalog:",
     "@lisca/native": "workspace:*",
+    "@lisca/web-app": "workspace:*",
     "effect": "catalog:"
   },
   "devDependencies": {

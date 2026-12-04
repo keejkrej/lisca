@@ -1,0 +1,37 @@
+[package]
+name = "lisca-updater"
+version.workspace = true
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Signed static-feed updater and native release signer for the LiSCA Rune desktop app."
+
+[[bin]]
+name = "lisca-sign"
+path = "src/bin/lisca-sign.rs"
+
+[dependencies]
+# The release feed is the same static latest.json that the old Tauri updater
+# reads, so the signature format is Minisign and the public key is unchanged.
+# `minisign` is the release-side signer; `minisign-verify` stays the small
+# zero-dependency verifier used by the app.
+minisign = "0.10"
+minisign-verify = "0.2"
+base64 = { workspace = true }
+flate2 = "1"
+plist = "1"
+semver = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+tar = "0.4"
+tempfile = "3"
+thiserror = "2"
+ureq = { workspace = true }
+url = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

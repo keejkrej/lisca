@@ -14,12 +14,12 @@ use tiff::encoder::{colortype, TiffEncoder};
 use uuid::Uuid;
 
 use crate::{
-    image_source::{scan_source, CachedSourceReader, RawFrame},
-    migrations::migrate_workspace,
-    protocol::{
+    domain::{
         AlignDrift, CropRoiProgress, CropRoiRequest, CropRoiStatus, FrameRequest, RoiBbox,
         RoiIndexEntry, RoiIndexFile, WorkspaceScan,
     },
+    image_source::{scan_source, CachedSourceReader, RawFrame},
+    migrations::migrate_workspace,
 };
 
 use super::workspace::{
@@ -1033,7 +1033,7 @@ fn write_roi_index(
     scan: &WorkspaceScan,
     output_dir: &Path,
 ) -> Result<(), String> {
-    use crate::protocol::RoiIndexFileAxisOrder;
+    use crate::domain::RoiIndexFileAxisOrder;
 
     let time_indices = if scan.times.is_empty() {
         vec![0]
@@ -1057,7 +1057,7 @@ fn write_roi_index(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{
+    use crate::domain::{
         AlignDriftInterpolation, AlignerSource, ContrastWindow, CropOutputFormat, DriftKeyframe,
     };
     use crate::tiff_io;

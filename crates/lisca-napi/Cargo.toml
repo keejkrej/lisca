@@ -15,7 +15,7 @@ all = "warn"
 
 [dependencies]
 lisca-native = { path = "../lisca-native" }
-napi = { version = "3.16", default-features = false, features = ["napi8"] }
+napi = { version = "3.16", default-features = false, features = ["napi8", "dyn-symbols"] }
 napi-derive = "3.7"
 
 [build-dependencies]

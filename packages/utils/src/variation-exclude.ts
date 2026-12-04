@@ -1,10 +1,13 @@
 import type {
   VariationExcludeHistogramBin,
   AlignGridPatternBox,
+  AlignGridPatternCoord,
+  AlignGridState,
   VariationExcludePreviewResponse,
 } from "@lisca/contracts";
 import { ascending, bin, extent, sort, sum } from "d3-array";
 
+import { collectAlignGridEdgePatterns, mergeExcludedAlignGridPatterns } from "./align-grid";
 import type { FrameResult } from "./frame";
 
 const VARIATION_EXCLUDE_BIN_COUNT = 40;
@@ -415,4 +418,89 @@ export function computeVariationExcludePreview(
     scoreMax: histogram.scoreMax,
     threshold: histogram.threshold,
   };
+}
+
+export type VariationExcludePreview = {
+  preview: VariationExcludePreviewResponse;
+  threshold: number;
+};
+
+export function patternsBelowVariationThreshold(
+  preview: VariationExcludePreviewResponse,
+  threshold: number,
+): AlignGridPatternCoord[] {
+  return preview.patternScores
+    .filter((pattern) => pattern.score <= threshold)
+    .map(({ i, j }) => ({ i, j }));
+}
+
+export function updateVariationExcludeThreshold(
+  current: VariationExcludePreview | null,
+  threshold: number,
+): VariationExcludePreview | null {
+  return current ? { ...current, threshold } : null;
+}
+
+/** Edge and variation exclusions merged in one pass. */
+export function mergeEdgeAndVariationExcludedPatterns(
+  currentExcludedPatterns: AlignGridPatternCoord[],
+  frame: FrameResult,
+  grid: AlignGridState,
+  variationPreview: VariationExcludePreviewResponse | null,
+  variationThreshold?: number,
+): AlignGridPatternCoord[] {
+  const edgePatterns = collectAlignGridEdgePatterns(frame, grid);
+  const variationPatterns =
+    variationPreview != null && variationThreshold != null
+      ? patternsBelowVariationThreshold(variationPreview, variationThreshold)
+      : [];
+  return mergeExcludedAlignGridPatterns(currentExcludedPatterns, [
+    ...edgePatterns,
+    ...variationPatterns,
+  ]);
+}
+
+/** Var-exclude apply paired with edge exclude. */
+export function applyVariationExcludeWithEdge(
+  currentExcludedPatterns: AlignGridPatternCoord[],
+  frame: FrameResult,
+  grid: AlignGridState,
+  preview: VariationExcludePreview,
+): {
+  patterns: AlignGridPatternCoord[];
+  variationPatterns: AlignGridPatternCoord[];
+  eligiblePatternCount: number;
+} {
+  const variationPatterns = patternsBelowVariationThreshold(preview.preview, preview.threshold);
+  return {
+    patterns: mergeEdgeAndVariationExcludedPatterns(
+      currentExcludedPatterns,
+      frame,
+      grid,
+      preview.preview,
+      preview.threshold,
+    ),
+    variationPatterns,
+    eligiblePatternCount: preview.preview.eligiblePatternCount,
+  };
+}
+
+export function mergeAlignGridEdgeExclusion(
+  currentExcludedPatterns: AlignGridPatternCoord[],
+  frame: FrameResult,
+  grid: AlignGridState,
+): AlignGridPatternCoord[] {
+  return mergeExcludedAlignGridPatterns(
+    currentExcludedPatterns,
+    collectAlignGridEdgePatterns(frame, grid),
+  );
+}
+
+/** Dock exclude: replace prior exclusions with edge + var (non-additive). */
+export function applyDockVariationExcludeWithEdge(
+  frame: FrameResult,
+  grid: AlignGridState,
+  preview: VariationExcludePreview,
+): ReturnType<typeof applyVariationExcludeWithEdge> {
+  return applyVariationExcludeWithEdge([], frame, grid, preview);
 }

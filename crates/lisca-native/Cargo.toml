@@ -11,12 +11,17 @@ description = "Transport-free native core for LiSCA: workspace, acquisition, and
 all = "warn"
 
 [dependencies]
-# Reuses the existing image_source/aligner kernels. The shared `lisca` crate also
-# carries the legacy app's dependencies; this crate adds no transport surface.
-lisca = { path = "../lisca", default-features = false }
+# Reuses the existing image_source/aligner/roi/smart/analysis kernels. The
+# `app` feature is `lisca`'s default and includes `smart`; enabling it here wires
+# the real Smart segment kernel and the shared analysis manifest instead of
+# dropping either feature. This crate still adds no transport surface.
+lisca = { path = "../lisca", default-features = false, features = ["app"] }
+lisca-runtime = { workspace = true }
 lisca-workspace = { path = "../lisca-workspace" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+base64 = { workspace = true }
+image = { workspace = true }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }

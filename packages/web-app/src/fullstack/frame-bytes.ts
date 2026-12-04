@@ -1,0 +1,75 @@
+import { Effect } from "effect";
+
+import { FrameUnreadable, type LoadedFrame } from "./types";
+
+const MAGIC = [0x4c, 0x53, 0x46, 0x31];
+const HEADER_BYTES = 20;
+
+/** The binary `LSF1` frame container: width/height/contrast as `u32`, then `u16` samples. */
+export const encodeFrame = (frame: LoadedFrame): Uint8Array => {
+  const bytes = new Uint8Array(HEADER_BYTES + frame.pixels.byteLength);
+  const view = new DataView(bytes.buffer);
+  bytes.set(MAGIC, 0);
+  view.setUint32(4, frame.width, true);
+  view.setUint32(8, frame.height, true);
+  view.setUint32(12, frame.contrastMin, true);
+  view.setUint32(16, frame.contrastMax, true);
+  bytes.set(
+    new Uint8Array(frame.pixels.buffer, frame.pixels.byteOffset, frame.pixels.byteLength),
+    HEADER_BYTES,
+  );
+  return bytes;
+};
+
+export const decodeFrame = (sourcePath: string, body: ArrayBufferLike): LoadedFrame => {
+  const bytes = new Uint8Array(body);
+  if (bytes.byteLength < HEADER_BYTES) {
+    throw new FrameUnreadable({
+      sourcePath,
+      reason: "The frame transport returned too few bytes.",
+    });
+  }
+  if (
+    bytes[0] !== MAGIC[0] ||
+    bytes[1] !== MAGIC[1] ||
+    bytes[2] !== MAGIC[2] ||
+    bytes[3] !== MAGIC[3]
+  ) {
+    throw new FrameUnreadable({
+      sourcePath,
+      reason: "The frame transport returned an unknown frame.",
+    });
+  }
+  const view = new DataView(body);
+  const width = view.getUint32(4, true);
+  const height = view.getUint32(8, true);
+  const contrastMin = view.getUint32(12, true);
+  const contrastMax = view.getUint32(16, true);
+  const samples = width * height;
+  if (bytes.byteLength !== HEADER_BYTES + samples * 2) {
+    throw new FrameUnreadable({
+      sourcePath,
+      reason: "The frame transport returned a truncated frame.",
+    });
+  }
+  const pixels = new Uint16Array(samples);
+  for (let index = 0; index < samples; index += 1) {
+    pixels[index] = view.getUint16(HEADER_BYTES + index * 2, true);
+  }
+  return { width, height, contrastMin, contrastMax, pixels };
+};
+
+export const decodeFrameEffect = (
+  sourcePath: string,
+  body: ArrayBufferLike,
+): Effect.Effect<LoadedFrame, FrameUnreadable> =>
+  Effect.try({
+    try: () => decodeFrame(sourcePath, body),
+    catch: (cause) =>
+      cause instanceof FrameUnreadable
+        ? cause
+        : new FrameUnreadable({
+            sourcePath,
+            reason: "The frame transport returned an unexpected frame.",
+          }),
+  });

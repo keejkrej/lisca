@@ -103,14 +103,14 @@ new RuleTester({ cwd: repoRoot }).run("lisca-boundaries/imports", rule, {
     {
       name: "rejects shared package source imports from apps",
       filename: repoFile("packages", "utils", "src", "fixture.ts"),
-      code: 'import { appClient } from "../../../apps/web/src/api/app-port";',
+      code: 'import { appClient } from "../../../apps/server/src/api/app-port";',
       errors: [{ messageId: "packageToApp" }],
     },
     {
       name: "rejects absolute shared package source imports from apps",
       filename: repoFile("packages", "utils", "src", "fixture.ts"),
       code: `import { appClient } from "${normalizePath(
-        repoFile("apps", "web", "src", "api", "app-port"),
+        repoFile("apps", "server", "src", "api", "app-port"),
       )}";`,
       errors: [{ messageId: "packageToApp" }],
     },
@@ -135,14 +135,14 @@ new RuleTester({ cwd: repoRoot }).run("lisca-boundaries/imports", rule, {
     {
       name: "rejects package test imports from apps",
       filename: repoFile("packages", "utils", "test", "fixture.ts"),
-      code: 'import { appClient } from "../../../apps/web/src/api/app-port";',
+      code: 'import { appClient } from "../../../apps/server/src/api/app-port";',
       errors: [{ messageId: "packageToApp" }],
     },
     {
       name: "rejects deep TS import types",
       filename: repoFile("packages", "client", "src", "fixture.ts"),
       code: 'type Frame = typeof import("@lisca/utils/src/frame");',
-      errors: [{ messageId: "deepPackageImport" }],
+      errors: [{ messageId: "deepPackageImport" }, { messageId: "undeclaredWorkspace" }],
     },
     {
       name: "rejects undeclared workspace TS import types",
@@ -190,7 +190,7 @@ new RuleTester({ cwd: repoRoot }).run("lisca-boundaries/imports", rule, {
       name: "checks export-all sources",
       filename: repoFile("packages", "client", "src", "fixture.ts"),
       code: 'export * from "@lisca/utils/src/frame";',
-      errors: [{ messageId: "deepPackageImport" }],
+      errors: [{ messageId: "deepPackageImport" }, { messageId: "undeclaredWorkspace" }],
     },
     {
       name: "checks string-literal dynamic imports",
@@ -202,7 +202,7 @@ new RuleTester({ cwd: repoRoot }).run("lisca-boundaries/imports", rule, {
       name: "checks TypeScript import-equals external references",
       filename: repoFile("packages", "client", "src", "fixture.ts"),
       code: 'import Utils = require("@lisca/utils/src/frame"); void Utils;',
-      errors: [{ messageId: "deepPackageImport" }],
+      errors: [{ messageId: "deepPackageImport" }, { messageId: "undeclaredWorkspace" }],
     },
     {
       name: "checks undeclared TypeScript import-equals external references",
@@ -220,7 +220,7 @@ new RuleTester({ cwd: repoRoot }).run("lisca-boundaries/imports", rule, {
       name: "checks deep CommonJS require calls",
       filename: repoFile("packages", "client", "src", "fixture.cjs"),
       code: 'require("@lisca/utils/src/frame");',
-      errors: [{ messageId: "deepPackageImport" }],
+      errors: [{ messageId: "deepPackageImport" }, { messageId: "undeclaredWorkspace" }],
     },
     {
       name: "rejects restricted type members through a contracts namespace",

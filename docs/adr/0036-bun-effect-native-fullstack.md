@@ -3,6 +3,7 @@
 - **Status:** accepted
 - **Date:** 2026-12-04
 - **Related:** [ADR-0033](0033-effect-ui-frontend.md), [ADR-0035](0035-one-lisca-app.md)
+- **Amended by:** [ADR-0037](0037-native-delivery-cutover.md) removes the Axum/Tauri fallback, the OpenAPI compatibility target, and the "slice only" delivery caveat. The core stack decision below still stands.
 
 ## Decision
 

@@ -3,6 +3,11 @@
 - **Status:** accepted
 - **Date:** 2026-10-11
 
+> **Update (ADR-0037):** the mock is now the same Bun + Effect fullstack host on
+> the mock loopback port (18777), with the fixture opened through
+> `/assay?workspace=...`. There is no Vite mock mode or Axum server.
+> The decision to use the real product on a fixture workspace is unchanged.
+
 > **Update (ADR-0035):** the single LiSCA app keeps this mock. The script is now
 > `pnpm dev:mock`, the packages are `@lisca/web` and `@lisca/server`, and the
 > fixture workspace lands under `.mock/`. The decision below is otherwise

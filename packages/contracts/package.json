@@ -13,25 +13,14 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
-    "./http-api": {
-      "types": "./src/http-api.ts",
-      "import": "./src/http-api.ts"
-    },
     "./assay": {
       "types": "./src/assay.ts",
       "import": "./src/assay.ts"
-    },
-    "./openapi.json": "./openapi.json",
-    "./agent-tools": "./src/agent-tools.ts",
-    "./agent-routing": "./src/agent-routing.ts"
+    }
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "dev": "tsc -p tsconfig.build.json --watch --preserveWatchOutput",
-    "openapi": "node --experimental-strip-types scripts/gen-openapi.ts",
-    "contract-schema": "node --experimental-strip-types --import ./scripts/register-ts-ext.mjs scripts/gen-rust-schema.ts",
-    "rust-types": "node --experimental-strip-types --import ./scripts/register-ts-ext.mjs scripts/gen-rust-schema.ts && cargo typify contract.schema.json --crate 'lisca@0.1.0' --unknown-crates allow -o ../../crates/lisca/src/protocol/generated.rs",
-    "generate": "node --experimental-strip-types --import ./scripts/register-ts-ext.mjs scripts/gen-openapi.ts && node --experimental-strip-types --import ./scripts/register-ts-ext.mjs scripts/gen-rust-schema.ts",
     "test": "vp test run",
     "typecheck": "tsc -p tsconfig.json"
   },

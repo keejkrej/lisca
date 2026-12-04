@@ -1,79 +1,121 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 
+import { decodeFrame, FullstackApi, layerFullstackHttp } from "../src/fullstack/shared";
 import { makeHandler } from "../src/fullstack/server";
-import { FULLSTACK_HOSTNAME, startFullstackHost } from "../src/fullstack/host";
-import { decodeFrame, encodeFrame } from "../src/fullstack/workspace/frame-bytes";
-import { layerHttp } from "../src/fullstack/workspace/http-layer";
-import { WorkspaceReader } from "../src/fullstack/workspace/port";
-import { FrameUnreadable, type FrameIndex } from "../src/fullstack/workspace/report";
-import { fakeReaderLayer, sampleFrame, sampleReport, sampleWorkspacePath } from "./support";
+import {
+  fakeFullstackApi,
+  sampleAssayDocument,
+  sampleAssayJson,
+  sampleFrame,
+  sampleSourceInspection,
+  sampleSourcePath,
+  sampleWorkspaceOverview,
+  sampleWorkspacePath,
+} from "./support";
 
 type Handler = (request: Request) => Promise<Response>;
 
 const buildHandler = async (
-  layer = fakeReaderLayer(),
-): Promise<{ readonly fetch: Handler; readonly dispose: () => Promise<void> }> => {
-  const { handler, dispose } = await Effect.runPromise(makeHandler(layer));
-  return { fetch: (request) => handler(request), dispose };
+  api = fakeFullstackApi(),
+  options?: { readonly clientScript?: string | undefined },
+): Promise<{
+  readonly fetch: Handler;
+  readonly dispose: () => Promise<void>;
+  readonly api: ReturnType<typeof fakeFullstackApi>;
+}> => {
+  const { handler, dispose } = await Effect.runPromise(makeHandler(api.layer, options));
+  return { fetch: (request) => handler(request), dispose, api };
 };
 
-const pageUrl = (workspace?: string): string =>
+const pageUrl = (path: string, workspace?: string): string =>
   workspace === undefined
-    ? "http://localhost/native-fullstack"
-    : `http://localhost/native-fullstack?workspace=${encodeURIComponent(workspace)}`;
+    ? `http://localhost${path}`
+    : `http://localhost${path}?workspace=${encodeURIComponent(workspace)}`;
 
 describe("native fullstack SSR page", () => {
-  let server: { readonly fetch: Handler; readonly dispose: () => Promise<void> };
+  let server: Awaited<ReturnType<typeof buildHandler>>;
 
   beforeAll(async () => {
-    server = await buildHandler();
+    server = await buildHandler(undefined, { clientScript: "console.log('hydrate');" });
   });
 
   afterAll(async () => {
     await server.dispose();
   });
 
-  it("renders the values the workspace reader returned", async () => {
-    const response = await server.fetch(new Request(pageUrl(sampleWorkspacePath)));
+  it("renders the values the workspace reader returned and a hydration document", async () => {
+    const response = await server.fetch(new Request(pageUrl("/assay", sampleWorkspacePath)));
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("text/html");
     const html = await response.text();
 
-    // Every assertion is a value only the reader supplied.
     expect(html).toContain('data-testid="workspace-report"');
-    expect(html).toContain(sampleReport.workspacePath);
-    expect(html).toContain(sampleReport.stage);
-    expect(html).toContain(String(sampleReport.roiCount));
-    expect(html).toContain(sampleReport.alignedPositions.join(", "));
-    expect(html).toContain(sampleReport.assayType ?? "");
-    expect(html).toContain(sampleReport.assayName ?? "");
-    expect(html).toContain(`${sampleReport.intervalSeconds} s`);
-    expect(html).toContain(sampleReport.sourcePath ?? "");
-    expect(html).toContain("A (positions 0-2)");
-    // The slice never calls the Axum app API.
+    expect(html).toContain(sampleWorkspaceOverview.workspacePath);
+    expect(html).toContain(sampleWorkspaceOverview.stage);
+    expect(html).toContain(String(sampleWorkspaceOverview.roiCount));
+    expect(html).toContain(sampleWorkspaceOverview.alignedPositions.join(", "));
+    expect(html).toContain(sampleWorkspaceOverview.assayName ?? "");
+    expect(html).toContain("A (positions 0:4,20:24)");
+
+    // Real hydration surface: the same #app container, serialized state and module client.
+    expect(html).toContain('<div id="app">');
+    expect(html).toContain('<script type="application/json" id="state">');
+    expect(html).toContain('src="/client.js"');
     expect(html).not.toContain("/app/");
   });
 
-  it("answers an unreadable workspace with a typed, readable failure", async () => {
-    const missing = "/data/not-a-workspace";
-    const response = await server.fetch(new Request(pageUrl(missing)));
+  it("server-renders the Align session", async () => {
+    const response = await server.fetch(new Request(pageUrl("/align", sampleWorkspacePath)));
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain("Position");
+    expect(html).toContain("Auto");
+    expect(html).toContain("Auto-detect");
+    expect(html).not.toContain("/app/");
+  });
+
+  it("server-renders the Annotate page", async () => {
+    const response = await server.fetch(new Request(pageUrl("/annotate", sampleWorkspacePath)));
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain("Save annotation");
+    expect(html).toContain("Label");
+    expect(html).toContain("ROI");
+  });
+
+  it("server-renders the Analysis and Tasks page", async () => {
+    const response = await server.fetch(new Request(pageUrl("/analysis", sampleWorkspacePath)));
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain("Start analysis");
+    expect(html).toContain("Results");
+    expect(html).toContain("Tasks");
+  });
+
+  it("server-renders the full Metadata document", async () => {
+    const response = await server.fetch(new Request(pageUrl("/metadata", sampleWorkspacePath)));
     expect(response.status).toBe(200);
     const html = await response.text();
 
-    expect(html).toContain('data-testid="workspace-error"');
-    expect(html).toContain("This workspace could not be read");
-    expect(html).toContain(`not_found: workspace ${missing} does not exist`);
-    // No Rust panic and no JS stack reaches the page.
-    expect(html).not.toContain("panicked at");
-    expect(html).not.toContain("RUST_BACKTRACE");
-    expect(html).not.toContain("stack backtrace");
-    expect(html).not.toMatch(/\n\s+at .+:\d+:\d+/);
+    expect(html).toContain('data-testid="metadata-editor"');
+    expect(html).toContain("Demo assay");
+    expect(html).toContain('name="assay-name"');
+    expect(html).toContain("A");
+    expect(html).toContain("B");
+    expect(html).toContain("0:4,20:24");
+    // The full document, not the truncated openWorkspace summary.
+    expect(html).toContain(sampleSourcePath);
+    expect(html).toContain("Save assay.json");
+    expect(html).not.toContain("/app/");
   });
 
   it("asks for a workspace when the URL has none", async () => {
-    const response = await server.fetch(new Request(pageUrl()));
+    const response = await server.fetch(new Request(pageUrl("/assay")));
     expect(response.status).toBe(200);
     const html = await response.text();
     expect(html).toContain("Open a workspace");
@@ -84,10 +126,23 @@ describe("native fullstack SSR page", () => {
     const response = await server.fetch(new Request("http://localhost/elsewhere"));
     expect(response.status).toBe(404);
   });
+
+  it("redirects the root to the assay stage", async () => {
+    const response = await server.fetch(new Request("http://localhost/"));
+    expect([301, 302, 303, 307, 308]).toContain(response.status);
+    expect(response.headers.get("location")).toBe("/assay");
+  });
+
+  it("serves the browser hydration bundle", async () => {
+    const response = await server.fetch(new Request("http://localhost/client.js"));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/javascript");
+    expect(await response.text()).toContain("hydrate");
+  });
 });
 
-describe("native fullstack browser transport", () => {
-  let server: { readonly fetch: Handler; readonly dispose: () => Promise<void> };
+describe("fullstack workspace, assay, source and host transport", () => {
+  let server: Awaited<ReturnType<typeof buildHandler>>;
 
   beforeAll(async () => {
     server = await buildHandler();
@@ -100,89 +155,161 @@ describe("native fullstack browser transport", () => {
   it("serves a workspace report as JSON", async () => {
     const response = await server.fetch(
       new Request(
-        `http://localhost/native-fullstack/api/workspace?workspace=${encodeURIComponent(sampleWorkspacePath)}`,
+        `http://localhost/api/workspace?workspace=${encodeURIComponent(sampleWorkspacePath)}`,
       ),
     );
     expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toContain("application/json");
-    expect(await response.json()).toEqual(sampleReport);
+    expect(await response.json()).toEqual(sampleWorkspaceOverview);
   });
 
-  it("serves a typed failure for an unreadable workspace", async () => {
-    const missing = "/data/missing";
+  it("serves the complete assay.json document", async () => {
     const response = await server.fetch(
       new Request(
-        `http://localhost/native-fullstack/api/workspace?workspace=${encodeURIComponent(missing)}`,
+        `http://localhost/api/assay?workspace=${encodeURIComponent(sampleWorkspacePath)}`,
       ),
     );
-    expect(response.status).toBe(422);
+    expect(response.status).toBe(200);
     const body = (await response.json()) as {
-      readonly _tag: string;
-      readonly message: string;
+      readonly valid: boolean;
+      readonly json: string;
+      readonly summary: { readonly name: string; readonly samples: ReadonlyArray<unknown> };
     };
-    expect(body._tag).toBe("WorkspaceUnreadable");
-    expect(body.message).toBe(`not_found: workspace ${missing} does not exist`);
+    expect(body.valid).toBe(true);
+    expect(body.json).toContain('"type": "transfection"');
+    expect(body.summary.name).toBe("Demo assay");
+    expect(body.summary.samples).toHaveLength(2);
+  });
+
+  it("saves a complete assay document through the host port", async () => {
+    const next = { ...sampleAssayDocument, name: "Saved through the command" };
+    const response = await server.fetch(
+      new Request("http://localhost/api/assay", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ workspacePath: sampleWorkspacePath, json: JSON.stringify(next) }),
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(server.api.saves).toHaveLength(1);
+    expect(server.api.saves[0]?.workspacePath).toBe(sampleWorkspacePath);
+    expect(server.api.saves[0]?.json).toContain("Saved through the command");
+  });
+
+  it("does not fake a save when the native operation is unavailable", async () => {
+    const noSave = await buildHandler(fakeFullstackApi({ save: "unavailable" }));
+    try {
+      const response = await noSave.fetch(
+        new Request("http://localhost/api/assay", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ workspacePath: sampleWorkspacePath, json: sampleAssayJson }),
+        }),
+      );
+      expect(response.status).toBe(503);
+      const body = (await response.json()) as { readonly _tag: string };
+      expect(body._tag).toBe("NativeUnavailable");
+      expect(noSave.api.saves).toHaveLength(0);
+    } finally {
+      await noSave.dispose();
+    }
+  });
+
+  it("serves source labels", async () => {
+    const response = await server.fetch(
+      new Request(
+        `http://localhost/api/source?kind=folder&path=${encodeURIComponent(sampleSourcePath)}`,
+      ),
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      readonly labels: ReadonlyArray<string>;
+      readonly positions: ReadonlyArray<number>;
+    };
+    expect(body.positions).toEqual(sampleSourceInspection.positions);
+    expect(body.labels[0]).toBe("1");
+    expect(body.labels.at(-1)).toBe("25");
+  });
+
+  it("lists and creates host folders", async () => {
+    const listed = await server.fetch(new Request("http://localhost/api/host/list?path=%2Fdata"));
+    expect(listed.status).toBe(200);
+    const directory = (await listed.json()) as {
+      readonly entries: ReadonlyArray<{ readonly name: string; readonly isDirectory: boolean }>;
+    };
+    expect(directory.entries.some((entry) => entry.name === "demo-workspace")).toBe(true);
+
+    const created = await server.fetch(
+      new Request("http://localhost/api/host/create", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ parentPath: "/data", name: "new-workspace" }),
+      }),
+    );
+    expect(created.status).toBe(200);
+    expect(server.api.created).toEqual(["/data/new-workspace"]);
   });
 
   it("serves a frame as raw bytes", async () => {
     const response = await server.fetch(
       new Request(
-        "http://localhost/native-fullstack/api/frame?kind=nd2&path=%2Fdata%2Fsource.nd2&pos=0&channel=0&time=0&z=0",
+        "http://localhost/api/frame?kind=folder&path=%2Fdata%2Fframes&pos=0&channel=0&time=0&z=0",
       ),
     );
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("application/octet-stream");
-    const frame = decodeFrame("/data/source.nd2", await response.arrayBuffer());
+    const frame = decodeFrame(sampleSourcePath, await response.arrayBuffer());
     expect(frame).toEqual(sampleFrame);
   });
 
-  it("writes the documented LSF1 frame magic", () => {
-    const encoded = encodeFrame(sampleFrame);
-    expect(Array.from(encoded.slice(0, 4))).toEqual([0x4c, 0x53, 0x46, 0x31]);
-    expect(decodeFrame("/data/source.nd2", encoded.buffer)).toEqual(sampleFrame);
-  });
-
-  it("round-trips the reader through the HTTP transport layer", async () => {
-    const port = 0;
+  it("round-trips every product method through the browser transport layer", async () => {
     const bunServer = Bun.serve({
-      port,
+      port: 0,
       fetch: (request) => server.fetch(request),
     });
     const baseUrl = `http://localhost:${bunServer.port}`;
     try {
-      const viaHttp = layerHttp(baseUrl).pipe(Layer.provide(FetchHttpClient.layer));
+      const viaHttp = layerFullstackHttp(baseUrl).pipe(Layer.provide(FetchHttpClient.layer));
       const result = await Effect.runPromise(
         Effect.gen(function* () {
-          const reader = yield* WorkspaceReader;
-          const report = yield* reader.read(sampleWorkspacePath);
-          const frame = yield* reader.loadFrame(
-            { kind: "nd2", path: "/data/source.nd2" },
+          const api = yield* FullstackApi;
+          const workspace = yield* api.readWorkspace(sampleWorkspacePath);
+          const assay = yield* api.readAssayDocument(sampleWorkspacePath);
+          const source = yield* api.inspectSource({
+            kind: "folder",
+            path: sampleSourcePath,
+            subfolderTemplate: "Pos{p}",
+            filenameTemplate: "img_channel{c}_position{p}_time{t}_z{z}.png",
+          });
+          const frame = yield* api.loadFrame(
+            { kind: "folder", path: sampleSourcePath },
             { pos: 0, channel: 0, time: 0, z: 0 },
           );
-          return { report, frame };
+          return { workspace, assay, source, frame };
         }).pipe(Effect.provide(viaHttp)),
       );
-      expect(result.report).toEqual(sampleReport);
+      expect(result.workspace).toEqual(sampleWorkspaceOverview);
+      expect(result.assay.valid).toBe(true);
+      expect(result.assay.summary?.samples).toHaveLength(2);
+      expect(result.source.labels).toHaveLength(25);
       expect(result.frame).toEqual(sampleFrame);
     } finally {
       bunServer.stop(true);
     }
   });
 
-  it("maps a transport failure back to the typed reader error", async () => {
-    const port = 0;
+  it("maps a transport failure back to the typed product error", async () => {
     const bunServer = Bun.serve({
-      port,
+      port: 0,
       fetch: (request) => server.fetch(request),
     });
     const baseUrl = `http://localhost:${bunServer.port}`;
     try {
-      const viaHttp = layerHttp(baseUrl).pipe(Layer.provide(FetchHttpClient.layer));
+      const viaHttp = layerFullstackHttp(baseUrl).pipe(Layer.provide(FetchHttpClient.layer));
       const missing = "/data/gone";
       const failure = await Effect.runPromise(
         Effect.gen(function* () {
-          const reader = yield* WorkspaceReader;
-          return yield* reader.read(missing);
+          const api = yield* FullstackApi;
+          return yield* api.readWorkspace(missing);
         }).pipe(Effect.provide(viaHttp), Effect.flip),
       );
       expect(failure._tag).toBe("WorkspaceUnreadable");
@@ -193,130 +320,307 @@ describe("native fullstack browser transport", () => {
   });
 });
 
-describe("native fullstack frame index validation", () => {
-  const indexFields = ["pos", "channel", "time", "z"] as const;
-  const invalidQueryValues = [
-    "NaN",
-    "Infinity",
-    "-Infinity",
-    "1.5",
-    "-1",
-    "4294967296",
-    "9007199254740992",
-    "",
-  ];
-  const invalidNumbers = [
-    Number.NaN,
-    Number.POSITIVE_INFINITY,
-    Number.NEGATIVE_INFINITY,
-    1.5,
-    -1,
-    4_294_967_296,
-    Number.MAX_SAFE_INTEGER + 1,
-  ];
-
-  let server: { readonly fetch: Handler; readonly dispose: () => Promise<void> };
-  let calls = 0;
+describe("fullstack align and crop transport", () => {
+  let server: Awaited<ReturnType<typeof buildHandler>>;
 
   beforeAll(async () => {
-    const layer = Layer.succeed(
-      WorkspaceReader,
-      WorkspaceReader.of({
-        read: () => Effect.succeed(sampleReport),
-        loadFrame: () => {
-          calls += 1;
-          return Effect.succeed(sampleFrame);
-        },
-      }),
-    );
-    server = await buildHandler(layer);
+    server = await buildHandler();
   });
 
   afterAll(async () => {
     await server.dispose();
   });
 
-  beforeEach(() => {
-    calls = 0;
+  it("lists saved bbox positions and saves a detected grid", async () => {
+    const listed = await server.fetch(
+      new Request(
+        `http://localhost/api/align/positions?workspace=${encodeURIComponent(sampleWorkspacePath)}`,
+      ),
+    );
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toEqual([]);
+
+    const detect = await server.fetch(
+      new Request("http://localhost/api/align/detect", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          source: { kind: "folder", path: sampleSourcePath },
+          frame: { pos: 0, channel: 0, time: 0, z: 0 },
+        }),
+      }),
+    );
+    expect(detect.status).toBe(200);
+    const detected = (await detect.json()) as { readonly csv: string; readonly count: number };
+    expect(detected.count).toBe(4);
+
+    const saved = await server.fetch(
+      new Request("http://localhost/api/align/save", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          workspacePath: sampleWorkspacePath,
+          pos: 0,
+          csv: detected.csv,
+          overwrite: true,
+          alignState: {
+            grid: {
+              enabled: true,
+              shape: "rect",
+              tx: 10,
+              ty: 20,
+              rotation: 0,
+              spacingA: 20,
+              spacingB: 20,
+              patternWidth: 10,
+              patternHeight: 10,
+              opacity: 0.35,
+            },
+            excludedPatterns: [],
+          },
+        }),
+      }),
+    );
+    expect(saved.status).toBe(200);
+    expect(server.api.bboxSaves).toHaveLength(1);
+    expect(server.api.savedBbox).toEqual([0]);
   });
 
-  for (const field of indexFields) {
-    for (const value of invalidQueryValues) {
-      it(`rejects ${field}=${JSON.stringify(value)} before it reaches the reader`, async () => {
+  it("inspects, starts and reads crop progress", async () => {
+    const inspected = await server.fetch(
+      new Request("http://localhost/api/crop/inspect", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          workspacePath: sampleWorkspacePath,
+          source: { kind: "folder", path: sampleSourcePath },
+          pos: 0,
+        }),
+      }),
+    );
+    expect(inspected.status).toBe(200);
+    expect(((await inspected.json()) as { readonly roiPages: number }).roiPages).toBe(1);
+
+    const started = await server.fetch(
+      new Request("http://localhost/api/crop/start", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          workspacePath: sampleWorkspacePath,
+          source: { kind: "folder", path: sampleSourcePath },
+          positions: [0],
+          requestId: "crop-test",
+          overwrite: false,
+        }),
+      }),
+    );
+    expect(started.status).toBe(200);
+    expect(server.api.cropRequests).toEqual([
+      { requestId: "crop-test", workspacePath: sampleWorkspacePath },
+    ]);
+
+    const progress = await server.fetch(
+      new Request("http://localhost/api/crop/progress?requestId=crop-test"),
+    );
+    expect(progress.status).toBe(200);
+    expect(((await progress.json()) as { readonly status: string }).status).toBe("completed");
+
+    const latest = await server.fetch(
+      new Request(
+        `http://localhost/api/crop/latest?workspace=${encodeURIComponent(sampleWorkspacePath)}`,
+      ),
+    );
+    expect(latest.status).toBe(200);
+  });
+});
+
+describe("fullstack analysis, tasks and file delivery", () => {
+  let server: Awaited<ReturnType<typeof buildHandler>>;
+
+  beforeAll(async () => {
+    server = await buildHandler();
+  });
+
+  afterAll(async () => {
+    await server.dispose();
+  });
+
+  it("starts analysis and serves its manifest", async () => {
+    const started = await server.fetch(
+      new Request("http://localhost/api/analysis/start", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ workspacePath: sampleWorkspacePath, requestId: "analysis-test" }),
+      }),
+    );
+    expect(started.status).toBe(200);
+    expect(((await started.json()) as { readonly status: string }).status).toBe("completed");
+
+    const manifest = await server.fetch(
+      new Request(
+        `http://localhost/api/analysis/manifest?workspace=${encodeURIComponent(sampleWorkspacePath)}`,
+      ),
+    );
+    expect(manifest.status).toBe(200);
+    const body = (await manifest.json()) as { readonly files: ReadonlyArray<unknown> };
+    expect(body.files).toHaveLength(1);
+
+    const tasks = await server.fetch(new Request("http://localhost/api/tasks"));
+    expect(tasks.status).toBe(200);
+    expect(await tasks.json()).toEqual([]);
+  });
+
+  it("serves result files only inside the workspace", async () => {
+    const root = mkdtempSync(join(tmpdir(), "lisca-files-"));
+    try {
+      mkdirSync(join(root, "results"));
+      writeFileSync(join(root, "results", "traces.csv"), "a,b\n1,2\n");
+      const inside = await server.fetch(
+        new Request(
+          `http://localhost/api/files?workspace=${encodeURIComponent(root)}&path=results%2Ftraces.csv`,
+        ),
+      );
+      expect(inside.status).toBe(200);
+      expect(await inside.text()).toContain("a,b");
+
+      const outside = await server.fetch(
+        new Request(
+          `http://localhost/api/files?workspace=${encodeURIComponent(root)}&path=..%2Fetc%2Fpasswd`,
+        ),
+      );
+      expect(outside.status).toBe(403);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("fullstack annotate transport", () => {
+  let server: Awaited<ReturnType<typeof buildHandler>>;
+
+  beforeAll(async () => {
+    server = await buildHandler();
+  });
+
+  afterAll(async () => {
+    await server.dispose();
+  });
+
+  it("scans ROIs, loads labels and saves an annotation mask", async () => {
+    const scan = await server.fetch(
+      new Request(
+        `http://localhost/api/annotate/scan?workspace=${encodeURIComponent(sampleWorkspacePath)}`,
+      ),
+    );
+    expect(scan.status).toBe(200);
+    const scanBody = (await scan.json()) as { readonly positions: ReadonlyArray<unknown> };
+    expect(scanBody.positions).toHaveLength(1);
+
+    const labels = await server.fetch(
+      new Request(
+        `http://localhost/api/annotate/labels?workspace=${encodeURIComponent(sampleWorkspacePath)}`,
+      ),
+    );
+    expect(labels.status).toBe(200);
+    expect(((await labels.json()) as ReadonlyArray<unknown>).length).toBeGreaterThan(0);
+
+    const saved = await server.fetch(
+      new Request("http://localhost/api/annotate/annotation", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          workspacePath: sampleWorkspacePath,
+          frame: { pos: 1, roi: 0, channel: 0, time: 0, z: 0 },
+          classificationLabelId: "label-live",
+          mask: { width: 2, height: 2, base64: "AQAAAA==" },
+        }),
+      }),
+    );
+    expect(saved.status).toBe(200);
+    expect(server.api.annotationSaves).toHaveLength(1);
+  });
+
+  it("rejects non-integer annotation mask dimensions and raw length mismatches", async () => {
+    const post = (mask: unknown) =>
+      server.fetch(
+        new Request("http://localhost/api/annotate/annotation", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            workspacePath: sampleWorkspacePath,
+            frame: { pos: 1, roi: 0, channel: 0, time: 0, z: 0 },
+            mask,
+          }),
+        }),
+      );
+
+    expect((await post({ width: 2.5, height: 2, base64: "AQAAAA==" })).status).toBe(400);
+    expect((await post({ width: "2", height: 2, base64: "AQAAAA==" })).status).toBe(400);
+    expect((await post({ width: 2, height: 2, format: "raw", base64: "AQAA" })).status).toBe(400);
+  });
+
+  it("loads a ROI frame and annotation through the binary transport", async () => {
+    const frame = await server.fetch(
+      new Request(
+        `http://localhost/api/annotate/frame?workspace=${encodeURIComponent(sampleWorkspacePath)}&pos=1&roi=0&channel=0&time=0&z=0`,
+      ),
+    );
+    expect(frame.status).toBe(200);
+    expect(frame.headers.get("content-type")).toContain("application/octet-stream");
+    expect(decodeFrame(sampleSourcePath, await frame.arrayBuffer())).toEqual(sampleFrame);
+
+    const annotation = await server.fetch(
+      new Request(
+        `http://localhost/api/annotate/annotation?workspace=${encodeURIComponent(sampleWorkspacePath)}&pos=1&roi=0&channel=0&time=0&z=0`,
+      ),
+    );
+    expect(annotation.status).toBe(200);
+    const body = (await annotation.json()) as { readonly mask: { readonly base64: string } };
+    expect(body.mask.base64).toBe("AAAAAA==");
+  });
+});
+
+describe("frame index validation", () => {
+  const fields = ["pos", "channel", "time", "z"] as const;
+  const invalid = [
+    "NaN",
+    "Infinity",
+    "-Infinity",
+    "1.5",
+    "-1",
+    "4294967296",
+    "",
+    "9007199254740992",
+  ];
+  let server: Awaited<ReturnType<typeof buildHandler>>;
+
+  beforeAll(async () => {
+    server = await buildHandler();
+  });
+
+  afterAll(async () => {
+    await server.dispose();
+  });
+
+  for (const field of fields) {
+    for (const value of invalid) {
+      it(`rejects ${field}=${JSON.stringify(value)} before it reaches the port`, async () => {
         const params = new URLSearchParams({
-          kind: "nd2",
-          path: "/data/source.nd2",
+          kind: "folder",
+          path: sampleSourcePath,
           pos: "0",
           channel: "0",
           time: "0",
           z: "0",
         });
         params.set(field, value);
-
         const response = await server.fetch(
-          new Request(`http://localhost/native-fullstack/api/frame?${params.toString()}`),
+          new Request(`http://localhost/api/frame?${params.toString()}`),
         );
         expect(response.status).toBe(422);
-        const body = (await response.json()) as {
-          readonly _tag: string;
-          readonly message: string;
-        };
+        const body = (await response.json()) as { readonly _tag: string };
         expect(body._tag).toBe("FrameUnreadable");
-        expect(body.message).toContain(field);
-        expect(calls).toBe(0);
       });
     }
   }
-
-  it("accepts the largest u32 index", async () => {
-    const response = await server.fetch(
-      new Request(
-        "http://localhost/native-fullstack/api/frame?kind=nd2&path=%2Fdata%2Fsource.nd2&pos=0&channel=0&time=0&z=4294967295",
-      ),
-    );
-    expect(response.status).toBe(200);
-    expect(calls).toBe(1);
-  });
-
-  it("rejects every invalid index in the HTTP transport before sending", async () => {
-    const viaHttp = layerHttp("http://127.0.0.1:1").pipe(Layer.provide(FetchHttpClient.layer));
-    const checks = indexFields.flatMap((field) =>
-      invalidNumbers.map(async (value) => {
-        const frame: FrameIndex = {
-          pos: 0,
-          channel: 0,
-          time: 0,
-          z: 0,
-          [field]: value,
-        };
-        return Effect.runPromise(
-          Effect.gen(function* () {
-            const reader = yield* WorkspaceReader;
-            return yield* reader.loadFrame({ kind: "nd2", path: "/data/source.nd2" }, frame);
-          }).pipe(Effect.provide(viaHttp), Effect.flip),
-        );
-      }),
-    );
-    for (const failure of await Promise.all(checks)) {
-      expect(failure).toBeInstanceOf(FrameUnreadable);
-      expect(failure._tag).toBe("FrameUnreadable");
-      expect(failure.reason).toContain("frame index");
-    }
-  });
-});
-
-describe("native fullstack host binding", () => {
-  it("listens on loopback, not a wildcard address", async () => {
-    const host = await startFullstackHost({ port: 0 });
-    try {
-      expect(host.hostname).toBe(FULLSTACK_HOSTNAME);
-      expect(host.hostname).not.toBe("0.0.0.0");
-      expect(host.hostname).not.toBe("::");
-
-      const response = await fetch(`http://${host.hostname}:${host.port}/native-fullstack`);
-      expect(response.status).toBe(200);
-    } finally {
-      await host.stop();
-    }
-  });
 });

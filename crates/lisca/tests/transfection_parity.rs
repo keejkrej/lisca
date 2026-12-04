@@ -15,7 +15,7 @@ use csv::ReaderBuilder;
 use lisca::analysis::array::{masked_roi_stats, trapezoidal_integral};
 use lisca::analysis::assays::transfection::{run_auc, run_fit, run_traces, run_traces_with_mode};
 use lisca::analysis::sample::build_sample_mapping;
-use lisca::protocol::AssayJsonFile;
+use lisca::domain::AssayJsonFile;
 use tempfile::tempdir;
 
 use support::transfection_fixture::{

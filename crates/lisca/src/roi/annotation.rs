@@ -8,7 +8,7 @@ use std::{
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 use image::GenericImageView;
 
-use crate::protocol::{
+use crate::domain::{
     AnnotationLabel, LoadedRoiFrameAnnotation, RoiFrameAnnotation, RoiFrameAnnotationPayload,
     RoiFrameRequest,
 };

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::protocol::{AssayAnalysisConfig, AssayData, AssayJsonFile, AssaySamples, ImageSource};
+use crate::domain::{AssayAnalysisConfig, AssayData, AssayJsonFile, AssaySamples, ImageSource};
 
 use super::position_index::{
     resolve_stored_file_ids, PositionCatalog, SourceKind, POSITION_INDEX_VERSION,

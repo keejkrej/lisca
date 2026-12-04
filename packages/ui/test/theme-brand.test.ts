@@ -60,8 +60,10 @@ describe("app brand tokens", () => {
     );
   });
 
-  it("sets data-lisca-app on the app document root", () => {
-    expect(readRepo("apps/web/index.html")).toContain('data-lisca-app="lisca"');
+  it("sets data-lisca-app on the fullstack document root", () => {
+    expect(readRepo("apps/server/src/fullstack/document.ts")).toContain(
+      '<html data-lisca-app="lisca"',
+    );
   });
 
   it("scopes documentElement from ShellThemeProvider and restores on unmount", async () => {

@@ -5,19 +5,20 @@
 
 use std::{collections::BTreeSet, fs, path::Path};
 
-use lisca::protocol::{
+use lisca::domain::{
     AssayAnalysisConfig, AssayData, AssayInterval, AssayJsonFile, AssaySampleChannels,
 };
 use lisca_workspace::{
-    align_dir, analysis_dir, bbox_csv_path, bbox_dir, mask_dir, pos_name, results_dir, roi_dir,
-    ASSAY_JSON, POS_PREFIX,
+    align_dir, analysis_dir, assay_json_path, bbox_csv_path, bbox_dir, mask_dir, pos_name,
+    results_dir, roi_dir, ASSAY_JSON, POS_PREFIX,
 };
 
 use crate::dto::{
-    AssaySampleV1, AssaySummaryV1, SourceDescriptorV1, WorkspaceStageV1, WorkspaceSummaryV1,
-    INTERFACE_VERSION,
+    AnalysisFileV2, AnalysisManifestV2, AssayDocumentV2, AssaySampleV1, AssaySummaryV1,
+    SaveAssayResultV2, SourceDescriptorV1, WorkspaceStageV1, WorkspaceSummaryV1, INTERFACE_VERSION,
 };
 use crate::error::NativeError;
+use crate::fs_util::{atomic_write, normalized_path};
 
 /// An open workspace folder. Holds only the path; every method re-reads disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,8 +47,101 @@ impl Workspace {
         })
     }
 
+    /// Open a workspace for a write, creating the folder when it is new.
+    pub fn create(path: impl AsRef<Path>) -> Result<Self, NativeError> {
+        let root = path.as_ref();
+        if root.exists() && !root.is_dir() {
+            return Err(NativeError::invalid_input(format!(
+                "workspace {} is not a folder",
+                root.display()
+            )));
+        }
+        fs::create_dir_all(root).map_err(|error| {
+            NativeError::io(format!(
+                "failed to create workspace {}: {error}",
+                root.display()
+            ))
+        })?;
+        Ok(Self {
+            root: normalized_path(root),
+        })
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Read `assay.json`, run workspace migrations, and validate every invariant
+    /// the Metadata stage relies on. The returned `json` is the exact text the
+    /// caller saved, so assay-specific fields survive unchanged.
+    pub fn read_assay_document(&self) -> Result<AssayDocumentV2, NativeError> {
+        lisca::migrations::migrate_workspace(&self.root)
+            .map_err(|error| NativeError::io(format!("workspace migration failed: {error}")))?;
+        let path = assay_json_path(&self.root);
+        let json = match fs::read_to_string(&path) {
+            Ok(json) => json,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(AssayDocumentV2 {
+                    version: INTERFACE_VERSION,
+                    path: path.display().to_string(),
+                    valid: false,
+                    summary: None,
+                    errors: vec![format!("{} does not exist", path.display())],
+                    json: String::new(),
+                })
+            }
+            Err(error) => {
+                return Err(NativeError::io(format!(
+                    "failed to read {}: {error}",
+                    path.display()
+                )))
+            }
+        };
+        Ok(validate_assay_text(&path, json))
+    }
+
+    /// Validate a complete `assay.json` and publish it atomically.
+    ///
+    /// The text is parsed as the canonical `lisca` assay document (never a
+    /// second scientific schema) and only written when the Metadata invariants
+    /// hold. Every field of every assay variant stays in the file because the
+    /// caller's own text is written rather than a reduced summary.
+    pub fn save_assay_document(&self, json: &str) -> Result<SaveAssayResultV2, NativeError> {
+        let path = assay_json_path(&self.root);
+        let document = validate_assay_text(&path, json.to_string());
+        if !document.valid {
+            return Err(NativeError::invalid_input(document.errors.join("; ")));
+        }
+        let summary = document
+            .summary
+            .ok_or_else(|| NativeError::invalid_input("assay.json did not parse"))?;
+        lisca::migrations::migrate_workspace(&self.root)
+            .map_err(|error| NativeError::io(format!("workspace migration failed: {error}")))?;
+        atomic_write(&path, json.as_bytes())?;
+        Ok(SaveAssayResultV2 {
+            version: INTERFACE_VERSION,
+            path: path.display().to_string(),
+            summary,
+        })
+    }
+
+    /// Reuse the `lisca` analysis output scanner rather than duplicating the
+    /// manifest layout in the native core.
+    pub fn analysis_manifest(&self) -> Result<AnalysisManifestV2, NativeError> {
+        let files = lisca::analysis::workspace_analysis_manifest(&self.root)
+            .map_err(NativeError::io)?
+            .into_iter()
+            .map(|file| AnalysisFileV2 {
+                kind: file.kind,
+                file_name: file.file_name,
+                path: file.path,
+            })
+            .collect();
+        Ok(AnalysisManifestV2 {
+            version: INTERFACE_VERSION,
+            workspace_path: self.root.display().to_string(),
+            files,
+        })
     }
 
     /// Read the workspace layout and `assay.json` without mutating anything.
@@ -147,6 +241,144 @@ fn read_assay(root: &Path) -> (Option<AssaySummaryV1>, Option<String>) {
     }
 }
 
+/// Parse and validate an `assay.json` text, keeping the caller's exact text.
+fn validate_assay_text(path: &Path, json: String) -> AssayDocumentV2 {
+    let value: serde_json::Value = match serde_json::from_str(&json) {
+        Ok(value) => value,
+        Err(error) => {
+            return AssayDocumentV2 {
+                version: INTERFACE_VERSION,
+                path: path.display().to_string(),
+                valid: false,
+                summary: None,
+                errors: vec![format!("invalid assay.json {}: {error}", path.display())],
+                json,
+            }
+        }
+    };
+    let assay: AssayJsonFile = match serde_json::from_value(value.clone()) {
+        Ok(assay) => assay,
+        Err(error) => {
+            return AssayDocumentV2 {
+                version: INTERFACE_VERSION,
+                path: path.display().to_string(),
+                valid: false,
+                summary: partial_assay_summary(&value),
+                errors: vec![format!("invalid assay.json {}: {error}", path.display())],
+                json,
+            }
+        }
+    };
+    let errors = validate_assay_invariants(&assay);
+    AssayDocumentV2 {
+        version: INTERFACE_VERSION,
+        path: path.display().to_string(),
+        valid: errors.is_empty(),
+        summary: Some(assay_summary(&assay)),
+        errors,
+        json,
+    }
+}
+
+/// Metadata-stage invariants, ported from the client's canonical validation so
+/// the desktop and web paths cannot drift.
+fn validate_assay_invariants(assay: &AssayJsonFile) -> Vec<String> {
+    let mut errors = Vec::new();
+    if assay.name.trim().is_empty() {
+        errors.push("Assay name must be non-empty.".to_string());
+    }
+    match &assay.data {
+        AssayData::Folder { path, template } => {
+            if path.trim().is_empty() {
+                errors.push("Source folder path must be non-empty.".to_string());
+            }
+            if template.filename.trim().is_empty() {
+                errors.push("Folder sources need a filename template.".to_string());
+            }
+        }
+        AssayData::Nd2 { path } | AssayData::Czi { path } => {
+            if path.trim().is_empty() {
+                errors.push("Source file path must be non-empty.".to_string());
+            }
+        }
+    }
+    match assay.interval.value {
+        Some(value) if value.is_finite() && value > 0.0 => {}
+        Some(_) => errors.push("Timelapse interval must be positive.".to_string()),
+        None => errors.push("Timelapse interval is required.".to_string()),
+    }
+    if assay.samples.is_empty() {
+        errors.push("Add at least one sample mapping.".to_string());
+    }
+    let mut seen = BTreeSet::new();
+    for (index, row) in assay.samples.iter().enumerate() {
+        let label = format!("Sample row {}", index + 1);
+        let name = row.name.trim();
+        if name.is_empty() {
+            errors.push(format!("{label}: sample name must be non-empty."));
+        } else if !seen.insert(name.to_string()) {
+            errors.push(format!(
+                "{label}: sample name \"{name}\" is used by more than one sample."
+            ));
+        }
+        if !valid_stored_positions(&row.positions) {
+            errors.push(format!(
+                "{label}: positions must be 0-based indexes or `start:end` ranges."
+            ));
+        }
+    }
+    if let Some(analysis) = &assay.analysis {
+        if let Some(channels) = &analysis.channels {
+            if channels.signal.is_empty() {
+                errors.push("Signal channels must not be empty.".to_string());
+            }
+        }
+        let mut overrides = BTreeSet::new();
+        for channels in &analysis.sample_channels {
+            let sample = channels.sample.trim();
+            if sample.is_empty() {
+                errors.push("Per-sample channel overrides need a sample name.".to_string());
+            } else if !overrides.insert(sample.to_string()) {
+                errors.push(format!(
+                    "Sample name \"{sample}\" has more than one channel override."
+                ));
+            }
+            if channels.signal.is_empty() {
+                errors.push(format!(
+                    "Sample \"{sample}\" signal channels must not be empty."
+                ));
+            }
+        }
+    }
+    errors
+}
+
+/// `assay.json` positions grammar: `3` or `0:4,20:24` (0-based, inclusive).
+fn valid_stored_positions(positions: &str) -> bool {
+    let mut any = false;
+    for token in positions
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        any = true;
+        if let Some((start, end)) = token.split_once(':') {
+            let (Some(start), Some(end)) = (
+                start.trim().parse::<u32>().ok(),
+                end.trim().parse::<u32>().ok(),
+            ) else {
+                return false;
+            };
+            if end < start {
+                return false;
+            }
+        } else if token.parse::<u32>().is_err() {
+            return false;
+        }
+    }
+    any
+}
+
 fn partial_assay_summary(value: &serde_json::Value) -> Option<AssaySummaryV1> {
     let assay_type = value.get("type")?.as_str()?.to_string();
     let name = value
@@ -212,9 +444,9 @@ fn channel_overrides(analysis: Option<&AssayAnalysisConfig>) -> &[AssaySampleCha
 fn interval_seconds(interval: &AssayInterval) -> Option<f64> {
     let value = interval.value?;
     let scale = match interval.unit {
-        lisca::protocol::AssayIntervalUnit::Second => 1.0,
-        lisca::protocol::AssayIntervalUnit::Minute => 60.0,
-        lisca::protocol::AssayIntervalUnit::Hour => 3600.0,
+        lisca::domain::AssayIntervalUnit::Second => 1.0,
+        lisca::domain::AssayIntervalUnit::Minute => 60.0,
+        lisca::domain::AssayIntervalUnit::Hour => 3600.0,
     };
     Some(value * scale)
 }
@@ -312,6 +544,7 @@ mod tests {
         serde_json::json!({
             "name": name,
             "type": "transfection",
+            "positionIndexVersion": 1,
             "interval": { "value": 15, "unit": "minute" },
             "data": {
                 "type": "folder",
@@ -321,9 +554,11 @@ mod tests {
                     "filename": "img_channel{c}_position{p}_time{t}_z{z}.png"
                 }
             },
-            "samples": [{ "name": "Sample A", "positions": "0-2" }],
+            "samples": [{ "name": "Sample A", "positions": "0:2" }],
             "analysis": {
-                "channels": { "segmentation": 0, "signal": [1, 2] }
+                "channels": { "segmentation": 0, "signal": [1, 2] },
+                "skipSegment": true,
+                "minGradient": 0.25
             },
             "workspace": { "path": "/workspace" }
         })
@@ -371,6 +606,100 @@ mod tests {
             assay.source,
             Some(SourceDescriptorV1::Folder { .. })
         ));
+    }
+
+    #[test]
+    fn reads_a_validated_assay_document_with_the_caller_text() {
+        let temp = tempfile::tempdir().expect("temp");
+        write(temp.path(), "assay.json", &assay_json("Kinetics"));
+        let document = Workspace::open(temp.path())
+            .expect("open")
+            .read_assay_document()
+            .expect("read");
+        assert!(document.valid, "{:?}", document.errors);
+        assert_eq!(
+            document.summary.expect("summary").name.as_deref(),
+            Some("Kinetics")
+        );
+        assert_eq!(document.json, assay_json("Kinetics"));
+    }
+
+    #[test]
+    fn save_assay_rejects_empty_names_and_bad_positions() {
+        let temp = tempfile::tempdir().expect("temp");
+        let workspace = Workspace::create(temp.path()).expect("create");
+        let mut value: serde_json::Value =
+            serde_json::from_str(&assay_json("Kinetics")).expect("json");
+        value["name"] = serde_json::json!("   ");
+        value["samples"][0]["positions"] = serde_json::json!("3-9");
+        let error = workspace
+            .save_assay_document(&value.to_string())
+            .expect_err("invalid assay");
+        assert_eq!(error.code(), crate::error::NativeErrorCode::InvalidInput);
+        assert!(
+            error.message().contains("Assay name"),
+            "{}",
+            error.message()
+        );
+        assert!(error.message().contains("positions"), "{}", error.message());
+        assert!(!temp.path().join("assay.json").exists());
+    }
+
+    #[test]
+    fn save_assay_preserves_every_variant_field_and_writes_atomically() {
+        let temp = tempfile::tempdir().expect("temp");
+        let workspace = Workspace::create(temp.path()).expect("create");
+        let text = assay_json("Kinetics");
+        let result = workspace.save_assay_document(&text).expect("save");
+        assert_eq!(result.summary.name.as_deref(), Some("Kinetics"));
+        let saved = fs::read_to_string(temp.path().join("assay.json")).expect("read");
+        assert_eq!(saved, text);
+        // The caller's fields survive: assay-specific analysis options and the
+        // position index version are still present.
+        assert!(saved.contains("positionIndexVersion"));
+        assert!(saved.contains("skipSegment"));
+        assert!(saved.contains("minGradient"));
+        // No sibling temp file is left behind.
+        let leftovers: Vec<_> = fs::read_dir(temp.path())
+            .expect("dir")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn save_assay_creates_a_new_workspace_folder() {
+        let temp = tempfile::tempdir().expect("temp");
+        let target = temp.path().join("nested/workspace");
+        let workspace = Workspace::create(&target).expect("create");
+        workspace
+            .save_assay_document(&assay_json("Kinetics"))
+            .expect("save");
+        assert!(target.join("assay.json").is_file());
+    }
+
+    #[test]
+    fn analysis_manifest_reuses_the_shared_scanner_without_csv_contents() {
+        let temp = tempfile::tempdir().expect("temp");
+        write(temp.path(), "traces/Pos1/ch1.csv", "roi,t\n1,0\n");
+        write(temp.path(), "analysis/Pos1/auc.csv", "roi,auc\n1,1.0\n");
+        write(temp.path(), "results/sample/traces.png", "png");
+        write(temp.path(), "results/auc.png", "png");
+        let manifest = Workspace::open(temp.path())
+            .expect("open")
+            .analysis_manifest()
+            .expect("manifest");
+        let names: Vec<_> = manifest
+            .files
+            .iter()
+            .map(|file| file.file_name.as_str())
+            .collect();
+        assert!(names.contains(&"Pos1/ch1.csv"));
+        assert!(names.contains(&"Pos1/auc.csv"));
+        assert!(names.contains(&"traces.png"));
+        assert!(names.contains(&"auc.png"));
+        assert_eq!(manifest.workspace_path, temp.path().display().to_string());
     }
 
     #[test]

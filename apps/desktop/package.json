@@ -3,14 +3,12 @@
   "version": "0.6.1",
   "private": true,
   "scripts": {
-    "build": "node --experimental-strip-types ../../scripts/build-tauri-frontend.ts lisca",
-    "dev": "node --experimental-strip-types ../../scripts/prepare-tauri-resources.ts lisca && tauri dev",
-    "dist": "node --experimental-strip-types ../../scripts/package-tauri.ts lisca",
-    "typecheck": "node --experimental-strip-types ../../scripts/prepare-tauri-resources.ts lisca && cargo check -p lisca-desktop"
+    "dev": "cargo run -p lisca-rune",
+    "build": "cargo build --release -p lisca-rune",
+    "dist": "node --experimental-strip-types ../../scripts/package-lisca.ts",
+    "typecheck": "cargo check -p lisca-rune",
+    "dist:dry": "node --experimental-strip-types ../../scripts/package-lisca.ts --dry-run"
   },
   "dependencies": {},
-  "devDependencies": {
-    "@lisca/web": "workspace:*",
-    "@tauri-apps/cli": "catalog:"
-  }
+  "devDependencies": {}
 }

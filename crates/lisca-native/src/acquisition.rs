@@ -5,11 +5,11 @@
 //! maps results into the module's DTOs.
 
 use lisca::aligner::{detect_grid as detect_grid_on_frame, DetectOptions};
+use lisca::domain::{FrameRequest, ImageSource};
 use lisca::image_source::{load_frame as load_source_frame, scan_source};
-use lisca::protocol::{AlignGridShape, FrameRequest, ImageSource};
 
 use crate::dto::{
-    ContrastRangeV1, DetectGridOptionsV1, FrameIndexV1, FrameV1, GridPreviewV1, GridShapeV1,
+    ContrastRangeV1, DetectGridOptionsV1, DetectGridResultV2, FrameIndexV1, FrameV1, PatternBoxV2,
     SourceDescriptorV1, SourceSummaryV1, INTERFACE_VERSION,
 };
 use crate::error::NativeError;
@@ -36,9 +36,13 @@ impl Acquisition {
         Ok(SourceSummaryV1 {
             version: INTERFACE_VERSION,
             source: self.source.clone(),
+            position_labels: scan.position_labels,
             positions: scan.positions,
+            channel_labels: scan.channel_labels,
             channels: scan.channels,
+            time_labels: scan.time_labels,
             times: scan.times,
+            z_slice_labels: scan.z_slice_labels,
             z_slices: scan.z_slices,
         })
     }
@@ -60,10 +64,15 @@ impl Acquisition {
 
     /// Detect the micropattern lattice on one frame. Writes nothing to disk.
     ///
-    /// Source opening and frame decoding are reported as [`NativeError::source`];
-    /// [`NativeError::detection`] is reserved for a frame that loaded but whose
-    /// lattice could not be recovered.
-    pub fn detect_grid(&self, options: DetectGridOptionsV1) -> Result<GridPreviewV1, NativeError> {
+    /// The result carries the `roi,x,y,w,h` CSV and every pattern's lattice
+    /// identity `(i, j)`, which is exactly what [`crate::NativeInterface::save_bbox`]
+    /// persists. Source opening and frame decoding are reported as
+    /// [`NativeError::source`]; [`NativeError::detection`] is reserved for a
+    /// frame that loaded but whose lattice could not be recovered.
+    pub fn detect_grid(
+        &self,
+        options: DetectGridOptionsV1,
+    ) -> Result<DetectGridResultV2, NativeError> {
         let frame = load_source_frame(self.source.clone().into(), options.frame.into())
             .map_err(NativeError::source)?;
         let detection = detect_grid_on_frame(
@@ -79,7 +88,7 @@ impl Acquisition {
         .map_err(NativeError::detection)?;
 
         let grid = detection.grid;
-        Ok(GridPreviewV1 {
+        Ok(DetectGridResultV2 {
             version: INTERFACE_VERSION,
             enabled: grid.enabled,
             shape: grid.shape.into(),
@@ -95,6 +104,21 @@ impl Acquisition {
             islands: detection.islands,
             confidence: detection.confidence,
             residual_px: detection.residual_px,
+            csv: detection.csv,
+            patterns: detection
+                .patterns
+                .into_iter()
+                .enumerate()
+                .map(|(roi, pattern)| PatternBoxV2 {
+                    roi: u32::try_from(roi).unwrap_or(u32::MAX),
+                    i: pattern.i,
+                    j: pattern.j,
+                    x: pattern.x,
+                    y: pattern.y,
+                    w: pattern.w,
+                    h: pattern.h,
+                })
+                .collect(),
         })
     }
 }
@@ -124,26 +148,6 @@ impl From<FrameIndexV1> for FrameRequest {
             channel: frame.channel,
             time: frame.time,
             z: frame.z,
-        }
-    }
-}
-
-impl From<GridShapeV1> for AlignGridShape {
-    fn from(shape: GridShapeV1) -> Self {
-        match shape {
-            GridShapeV1::Rect => Self::Rect,
-            GridShapeV1::Square => Self::Square,
-            GridShapeV1::Hex => Self::Hex,
-        }
-    }
-}
-
-impl From<AlignGridShape> for GridShapeV1 {
-    fn from(shape: AlignGridShape) -> Self {
-        match shape {
-            AlignGridShape::Rect => Self::Rect,
-            AlignGridShape::Square => Self::Square,
-            AlignGridShape::Hex => Self::Hex,
         }
     }
 }
@@ -221,6 +225,32 @@ mod tests {
     }
 
     #[test]
+    fn scan_preserves_the_readers_actual_axis_labels() {
+        let temp = tempfile::tempdir().expect("temp");
+        let source_root = temp.path().join("source");
+        for (folder, file) in [("PosA", "img_GFP.png"), ("Pos007", "img_000.png")] {
+            let dir = source_root.join(folder);
+            fs::create_dir_all(&dir).expect("position folder");
+            fs::write(dir.join(file), b"not decoded by scan").expect("frame placeholder");
+        }
+        let summary = Acquisition::open(SourceDescriptorV1::Folder {
+            path: source_root.to_string_lossy().into_owned(),
+            subfolder_template: "Pos{p}".to_string(),
+            filename_template: "img_{c}.png".to_string(),
+        })
+        .scan()
+        .expect("scan");
+        // The numeric indices stay the request indices; the labels are the
+        // folder/file segments, not synthesized numbers.
+        assert_eq!(summary.positions, vec![0, 1]);
+        assert_eq!(summary.position_labels, vec!["007", "A"]);
+        assert_eq!(summary.channels, vec![0, 1]);
+        assert_eq!(summary.channel_labels, vec!["000", "GFP"]);
+        assert_eq!(summary.time_labels, vec!["0"]);
+        assert_eq!(summary.z_slice_labels, vec!["0"]);
+    }
+
+    #[test]
     fn loads_a_real_frame() {
         let temp = tempfile::tempdir().expect("temp");
         write_lattice(temp.path());
@@ -252,6 +282,18 @@ mod tests {
         );
         assert!(preview.confidence > 0.8, "{}", preview.confidence);
         assert_eq!(preview.version, INTERFACE_VERSION);
+        assert!(preview.csv.starts_with("roi,x,y,w,h"), "{}", preview.csv);
+        assert_eq!(preview.patterns.len(), preview.count as usize);
+        let roi_sum = preview
+            .patterns
+            .iter()
+            .map(|pattern| pattern.roi)
+            .max()
+            .map(|max| max + 1)
+            .unwrap_or(0);
+        assert_eq!(roi_sum, preview.count);
+        let first = preview.patterns.first().expect("a pattern");
+        assert!(first.w > 0 && first.h > 0);
     }
 
     #[test]

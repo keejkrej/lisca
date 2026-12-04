@@ -3,12 +3,11 @@ resolver = "2"
 members = [
   "crates/lisca",
   "crates/lisca-workspace",
-  "crates/lisca-server",
-  "crates/lisca-tauri",
+  "crates/lisca-runtime",
   "crates/lisca-native",
   "crates/lisca-napi",
-  "apps/server",
-  "apps/desktop/src-tauri",
+  "crates/lisca-control",
+  "crates/lisca-updater",
   "apps/desktop/rune",
 ]
 
@@ -22,7 +21,6 @@ repository = "https://github.com/lisca/lisca"
 all = "warn"
 
 [workspace.dependencies]
-axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 czi = { git = "https://github.com/keejkrej/czi-rs", rev = "19b54c0e4d4278e1b781388a76930b8a01170014", version = "1.0.0" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
@@ -40,10 +38,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tiff = "0.10"
 tokio = { version = "1", features = ["full"] }
-tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["trace"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ureq = "3.3"
 walkdir = "2.5"
 uuid = { version = "1", features = ["v4"] }
@@ -53,7 +48,8 @@ mplot = { git = "https://github.com/keejkrej/mplot-rs", rev = "8a596cdcb0f45eb1d
 marray = { git = "https://github.com/keejkrej/marray-rs", rev = "af67ac2d833f55e069f286022d0a0de0b9547bfb", version = "1.0.0", default-features = false }
 lisca = { path = "crates/lisca", default-features = false }
 lisca-workspace = { path = "crates/lisca-workspace" }
-lisca-server = { path = "crates/lisca-server" }
+lisca-runtime = { path = "crates/lisca-runtime" }
+lisca-control = { path = "crates/lisca-control" }
 # Transfection analysis (Otsu segment, traces, AUC, fit, plots).
 # ndarray 0.16 / imageproc 0.25 in that crate; this workspace stays on 0.17 / 0.27.
 # Call workspace-path APIs so ndarray types are not unified across the boundary.
@@ -63,10 +59,6 @@ lisca-transfection = { git = "https://github.com/keejkrej/lisca-transfection-ass
 lisca-killing = { git = "https://github.com/keejkrej/lisca-killing-assay", rev = "28a8d88252874782aa1b28c2c438d03f1009e99b" }
 # LNP binding assay (Picasso spot detection + Gaussian fit, per-ROI counts, figures).
 lisca-binding = { git = "https://github.com/keejkrej/lisca-binding-assay", rev = "647db5dbca16decc1690a1b28c1499cda149fee0" }
-tauri = "2"
-tauri-build = "2"
-tauri-plugin-dialog = "2"
-tauri-plugin-updater = "2"
 # Rune, the pure-Rust native UI stack for the LiSCA native shell. Same rev as every Rune Git
 # dependency and every Rune vendored patch below; `scripts/check-rune-pins.ts` guards that.
 rune = { git = "https://github.com/anomalyco/rune", rev = "a1f39c706320c8dea5d7832fb9ddd39b0a19975d", default-features = false, features = [

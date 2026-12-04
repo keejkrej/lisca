@@ -30,17 +30,18 @@ Existing Studio desktop installs discover the LiSCA release through a temporary 
 
 ## Repository
 
-pnpm, Vite+, and Cargo monorepo.
+pnpm, Bun, and Cargo monorepo.
 
-| Path                         | Contents                                                                                                                                  |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/{web,server,desktop}/` | Effect UI `web/`, Rust `server/`, and Tauri `desktop/` for LiSCA                                                                          |
-| `packages/`                  | TypeScript contracts, client, UI, and workspace fixtures                                                                                  |
-| `crates/`                    | Rust libraries, including the `lisca` analysis crate with the `lisca-analyze` and `lisca-crop` binaries, and the `lisca-app` server crate |
-| `python/`                    | ROI crop, dataset building, and training                                                                                                  |
-| `notebooks/`                 | Jupyter export for Hub and local zip users (tags `notebooks-v*`)                                                                          |
-| `models/`                    | Product models (Smart exclude, Smart segment)                                                                                             |
-| `docs/`                      | Domain notes and ADRs; user manual in `docs/manual/`                                                                                      |
+| Path                        | Contents                                                                                                               |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `apps/server/src/fullstack` | Bun + Effect product host and browser transport                                                                        |
+| `apps/desktop`              | Rune desktop identity, packaging, and updater                                                                          |
+| `packages/`                 | TypeScript UI, contracts, client, fixtures, and the `@lisca/native` addon loader                                       |
+| `crates/`                   | Native core and adapter, updater/signer, and the `lisca` analysis crate with the `lisca-analyze`/`lisca-crop` binaries |
+| `python/`                   | ROI crop, dataset building, and training                                                                               |
+| `notebooks/`                | Jupyter export for Hub and local zip users (tags `notebooks-v*`)                                                       |
+| `models/`                   | Product models (Smart exclude, Smart segment)                                                                          |
+| `docs/`                     | Domain notes and ADRs; user manual in `docs/manual/`                                                                   |
 
 Assay weights (the transfection pattern U-Net, the killing ResNet) live with the assay repositories and on Hugging Face. See `models/README.md`.
 
@@ -60,7 +61,7 @@ Assay science and the microscopy readers are public sibling repositories under [
 
 ## Install
 
-Node.js 24, pnpm 12.5.1, and a stable Rust toolchain. `.mise.toml` pins Node and pnpm. The Python package needs [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer.
+Node.js 24, Bun 1.3.14, pnpm 12.5.1, and a stable Rust toolchain. `.mise.toml` pins Node and pnpm. The Python package needs [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer.
 
 ```sh
 git clone https://github.com/keejkrej/lisca.git
@@ -68,7 +69,7 @@ cd lisca
 pnpm install
 ```
 
-On Linux, the Tauri shells and plot fonts need `pkg-config`, OpenSSL, GTK 3, WebKitGTK 4.1, librsvg, and fontconfig. `.github/workflows/checks.yml` is the list the CI image installs.
+On Linux, the Rune shell and plot fonts need `pkg-config`, OpenSSL, fontconfig, X11, Wayland, and xkbcommon development packages. `.github/workflows/checks.yml` is the list the CI image installs. There are no GTK or WebKit dependencies.
 
 Python crop and training tools:
 
@@ -81,13 +82,16 @@ uv sync --extra crop
 
 ## Use
 
-Start LiSCA's web UI and Rust server:
+Start the LiSCA Bun + Effect host:
 
 ```sh
 pnpm dev
 ```
 
-The UI listens on port 18767 and the Rust server on 19767.
+The host listens on `127.0.0.1:18767` and opens `/assay`; pass
+`pnpm dev -- --workspace /path/to/workspace` to land on a run. It builds the
+`@lisca/native` addon first if it is missing. There is no Vite server or Axum
+backend.
 
 Inspect LiSCA with a fixture workspace already open:
 
@@ -96,29 +100,53 @@ pnpm dev:mock
 pnpm dev:mock -- --assay killing-death-reporter --stage cropped
 ```
 
-That is the real LiSCA web UI on port 18777, with its server on 19777. It writes a fixture workspace under `.mock/` and opens that assay on Metadata once the server can read it. `pnpm dev` does not load this fixture. See `docs/adr/0010-studio-browser-mock.md`.
+That is the same fullstack host on port 18777. It writes a fixture workspace
+under `.mock/` and opens that run. `pnpm dev` does not load this fixture. See
+`docs/adr/0010-studio-browser-mock.md`.
 
 ```sh
 pnpm dev:desktop
 pnpm serve
+pnpm build
 pnpm dist
 ```
 
-`pnpm dev:desktop` starts the Tauri desktop shell. `pnpm serve` serves the built web app with its Rust server. `pnpm dist` packages the desktop installer.
+`pnpm dev:desktop` runs the pure-Rust Rune shell. `pnpm serve` starts the Bun
+host on the loopback dev port; Docker publishes nginx on loopback too. Remote
+access needs an SSH tunnel or an authenticated reverse proxy. `pnpm build` writes
+the client bundle with `Bun.build`. `pnpm dist` builds the Rune desktop app and
+packages the host OS installer (macOS `.app`/DMG, NSIS, or AppImage).
 
-### Native runtime slice
-
-The Bun + Effect fullstack, napi-rs, and Rune migration is in progress; the existing web, Axum, and Tauri paths still ship. The slice is isolated: it does not hydrate, package, or change the updater.
+### Native runtime
 
 ```sh
 pnpm native:build          # build the Node-API addon and binding.d.ts
 pnpm native:smoke          # Node and Bun smoke against a real frame and grid
-pnpm dev:fullstack         # Bun SSR host on /native-fullstack (port 18867)
+pnpm dev:fullstack         # Bun host on /assay (port 18867)
 pnpm test:fullstack        # Bun transport/SSR tests; real addon when built
 pnpm typecheck:fullstack
 ```
 
-Rune lives in `apps/desktop/rune`: `LISCA_WORKSPACE=<folder> cargo run -p lisca-rune`. Architecture is in `docs/design/native-runtime.md`; the decision is [ADR-0036](docs/adr/0036-bun-effect-native-fullstack.md).
+The architecture is in `docs/design/native-runtime.md`; the decision is
+[ADR-0037](docs/adr/0037-native-delivery-cutover.md). Rune lives in
+`apps/desktop/rune`: `LISCA_WORKSPACE=<folder> pnpm dev:desktop`.
+
+### Docker
+
+```sh
+sudo ./scripts/setup-lisca-host.sh
+docker compose up --build
+```
+
+The container runs Bun on loopback and publishes nginx on
+`127.0.0.1:${PUBLIC_PORT:-18767}`. It is loopback-only because the host has no
+authentication: use an SSH tunnel or an authenticated reverse proxy for remote
+access. The file, source, and workspace routes only accept paths under
+`LISCA_FS_ROOTS` (`/root/workspace:/root/source` in the image), so a request
+cannot select `/etc` or another host directory. Mounts are
+`${LISCA_ROOT:-/var/lisca}/{workspace,source,config,cache}`. See
+`docs/analysis/analysis.md` and `scripts/setup-lisca-host.sh` for the host
+layout.
 
 Release tags publish LiSCA. See `docs/agents/releases.md`.
 
@@ -168,6 +196,6 @@ pnpm check
 cd python && uv run pytest
 ```
 
-`pnpm check` runs lint, TypeScript, contract generation, Rust check and Clippy, and the workspace tests. `pnpm fmt` formats the JavaScript and TypeScript tree.
+`pnpm check` runs lint, TypeScript, the native-interface invariant, Rust check and Clippy, and the workspace tests. `pnpm fmt` formats the JavaScript and TypeScript tree.
 
 Domain language is in `CONTEXT.md`. Decisions are in `docs/adr/`. Analysis layout is in `docs/analysis/analysis.md`. LiSCA troubleshooting is in `docs/ui/troubleshooting.md`.

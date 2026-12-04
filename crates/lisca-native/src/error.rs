@@ -20,6 +20,10 @@ pub enum NativeErrorCode {
     Source,
     /// Grid detection ran but could not recover a lattice.
     Detection,
+    /// A saved file already exists and the caller did not ask to replace it.
+    Conflict,
+    /// The shared runtime host is not attached or could not start.
+    Unavailable,
     /// A native operation failed for a reason the core cannot classify.
     Internal,
 }
@@ -33,6 +37,8 @@ impl NativeErrorCode {
             Self::Decode => "decode",
             Self::Source => "source",
             Self::Detection => "detection",
+            Self::Conflict => "conflict",
+            Self::Unavailable => "unavailable",
             Self::Internal => "internal",
         }
     }
@@ -90,6 +96,14 @@ impl NativeError {
 
     pub fn detection(message: impl Into<String>) -> Self {
         Self::new(NativeErrorCode::Detection, message)
+    }
+
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self::new(NativeErrorCode::Conflict, message)
+    }
+
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self::new(NativeErrorCode::Unavailable, message)
     }
 
     pub fn internal(message: impl Into<String>) -> Self {

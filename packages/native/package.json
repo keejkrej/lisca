@@ -24,8 +24,9 @@
   "scripts": {
     "build:native": "node ./scripts/build.mjs",
     "smoke:native": "node ./scripts/smoke.mjs",
+    "verify:native": "node ./scripts/verify-artifact.mjs",
     "test": "node --test ./scripts/napi-cli.test.mjs",
-    "test:native": "node --test ./scripts/napi-cli.test.mjs && node ./scripts/smoke.mjs"
+    "test:native": "node --test ./scripts/napi-cli.test.mjs && node ./scripts/verify-artifact.mjs && node ./scripts/smoke.mjs"
   },
   "devDependencies": {
     "@napi-rs/cli": "3.11.1"

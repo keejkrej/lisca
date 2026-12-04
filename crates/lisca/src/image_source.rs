@@ -10,7 +10,7 @@ use std::{
     time::SystemTime,
 };
 
-use crate::protocol::{ContrastWindow, FramePayload, FrameRequest, ImageSource, WorkspaceScan};
+use crate::domain::{ContrastWindow, FramePayload, FrameRequest, ImageSource, WorkspaceScan};
 
 #[derive(Clone, Debug)]
 pub struct RawFrame {

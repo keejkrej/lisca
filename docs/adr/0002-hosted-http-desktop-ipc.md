@@ -1,5 +1,13 @@
 # Hosted builds use HTTP; desktop builds use in-process Tauri IPC
 
+- **Status:** superseded
+- **Superseded by:** [ADR-0037](0037-native-delivery-cutover.md)
+
+> **Historical record.** The Tauri IPC path and the Axum/OpenAPI web fallback
+> were removed by ADR-0037. The Rune shell now calls the native core in process
+> and the Bun fullstack host owns the web/LAN transport. This page is kept for
+> the route and same-origin history it records.
+
 The Rust backend is transport-neutral. Each product server crate exports an `app()` Axum router that
 is mounted in one of two shells:
 
@@ -28,7 +36,7 @@ generated method.
 - Adding another frontend host does not require duplicating backend behavior; it only needs a transport
   adapter for the shared router contract.
 - `GET /fs/file` is served by the shared router and is absent from the Effect `HttpApi` and
-  `openapi.json`. `scripts/check-openapi-routes.ts` allows that one Rust path.
+  `openapi.json`. The removed `scripts/check-openapi-routes.ts` allowed that one Rust path.
 
 ## Looks like a bug when
 

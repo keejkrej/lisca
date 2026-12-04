@@ -1,6 +1,6 @@
 use base64::prelude::{Engine as _, BASE64_STANDARD};
 
-use crate::protocol::{ContrastWindow, FramePayload, PixelType};
+use crate::domain::{ContrastWindow, FramePayload, PixelType};
 
 use super::RawFrame;
 
@@ -103,8 +103,8 @@ mod tests {
         quantile_floor_sorted_u16, quantile_floor_subsampled_u16, subsample_sorted_u16,
         to_frame_payload,
     };
+    use crate::domain::ContrastWindow;
     use crate::image_source::RawFrame;
-    use crate::protocol::ContrastWindow;
 
     #[test]
     fn floor_quantile_uses_lower_index() {

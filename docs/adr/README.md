@@ -13,7 +13,7 @@ Why a shipped choice looks the way it does. Agents write these during the change
 | ID                                                                 | Status     | Title                                                                           |
 | ------------------------------------------------------------------ | ---------- | ------------------------------------------------------------------------------- |
 | [0001](0001-app-shapes.md)                                         | superseded | Aligner and Annotator are single-page apps; only Studio routes                  |
-| [0002](0002-hosted-http-desktop-ipc.md)                            | accepted   | Hosted builds use HTTP; desktop builds use in-process Tauri IPC                 |
+| [0002](0002-hosted-http-desktop-ipc.md)                            | superseded | Hosted builds use HTTP; desktop builds use in-process Tauri IPC                 |
 | [0003](0003-same-origin-web-no-remote-server.md)                   | accepted   | Web builds are same-origin only; there is no remote-server mode                 |
 | [0004](0004-killing-predict-memory.md)                             | accepted   | Killing predict runs one position at a time and keeps one batch of frames       |
 | [0005](0005-transfection-control-bridge.md)                        | accepted   | Transfection batch comparison is an offline script                              |
@@ -40,10 +40,11 @@ Why a shipped choice looks the way it does. Agents write these during the change
 | [0027](0027-thin-sidecar-assay-callers.md)                         | accepted   | Thin assay callers into lisca-transfection, lisca-killing, and lisca-binding    |
 | [0028](0028-research-area-onboarding-and-assay-discovery.md)       | superseded | Research-area onboarding, two-level assay discovery, and local feedback         |
 | [0029](0029-optional-research-guide-without-personalization.md)    | accepted   | The research guide is optional browsing without personalization                 |
-| [0030](0030-webmcp-contract-adapter.md)                            | accepted   | WebMCP shares the product contract and transport                                |
+| [0030](0030-webmcp-contract-adapter.md)                            | superseded | WebMCP shares the product contract and transport                                |
 | [0031](0031-ui-sdk-owned-controls.md)                              | superseded | LiSCA owns controls built with UI SDK                                           |
 | [0032](0032-label-free-setup-outside-analysis.md)                  | accepted   | Studio keeps label-free inference setup out of Analysis                         |
 | [0033](0033-effect-ui-frontend.md)                                 | accepted   | LiSCA frontends use Effect UI and Effect UI Kit instead of SolidJS and UI SDK   |
 | [0034](0034-transfection-fit-without-measured-protein-lifetime.md) | accepted   | Fit transfection traces without estimating protein lifetime                     |
 | [0035](0035-one-lisca-app.md)                                      | accepted   | One LiSCA app replaces Studio, Aligner, and Annotator                           |
 | [0036](0036-bun-effect-native-fullstack.md)                        | accepted   | Bun + Effect fullstack and Node-API over a transport-free Rust native core      |
+| [0037](0037-native-delivery-cutover.md)                            | accepted   | Native delivery cutover: no Axum/Tauri fallback; Bun host, Rune, native signer  |

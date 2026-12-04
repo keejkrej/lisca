@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::analysis::sample::{build_sample_mapping, parse_interval_minutes, SampleMapping};
-use crate::protocol::AssayJsonFile;
+use crate::domain::AssayJsonFile;
 
 use super::to_killing_mapping;
 

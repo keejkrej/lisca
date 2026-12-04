@@ -1,4 +1,4 @@
-/** Wire contract schemas grouped by domain. */
+/** Browser-local value models grouped by domain. */
 export * from "./primitives";
 export * from "./shared";
 export * from "./host";
@@ -7,6 +7,4 @@ export * from "./tasks";
 export * from "./align";
 export * from "./roi-bbox";
 export * from "./annotate";
-export * from "./profile";
-export * from "./memory";
 export * from "./smart";

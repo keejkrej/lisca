@@ -1,8 +1,8 @@
-//! Server-side config directory (`~/.lisca` or `LISCA_CONFIG_DIR`).
+//! Lisca config directory (`~/.lisca` or `LISCA_CONFIG_DIR`).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-/// Resolve the Lisca config root used for profiles and memory.
+/// Resolve the Lisca config root used for the downloaded model cache.
 pub fn config_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("LISCA_CONFIG_DIR") {
         let trimmed = dir.trim();
@@ -46,26 +46,6 @@ fn env_nonempty(key: &str) -> Option<String> {
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-}
-
-pub fn profiles_index_path(config: &Path) -> PathBuf {
-    config.join("profiles-index.json")
-}
-
-pub fn profile_dir(config: &Path, profile_id: &str) -> PathBuf {
-    config.join("profiles").join(profile_id)
-}
-
-pub fn profile_meta_path(config: &Path, profile_id: &str) -> PathBuf {
-    profile_dir(config, profile_id).join("meta.json")
-}
-
-pub fn profile_memory_path(config: &Path, profile_id: &str) -> PathBuf {
-    profile_dir(config, profile_id).join("memory.json")
-}
-
-pub fn sessions_path(config: &Path) -> PathBuf {
-    config.join("sessions.json")
 }
 
 #[cfg(test)]

@@ -40,7 +40,8 @@ static API_KEY: Mutex<Option<String>> = Mutex::new(None);
 static PROVIDER: Mutex<Option<Provider>> = Mutex::new(None);
 
 /// Embedding provider for label-free frames.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Provider {
     OpenRouter,
     Ollama,
@@ -84,6 +85,7 @@ pub fn provider() -> Provider {
         .unwrap_or(Provider::OpenRouter)
 }
 
+#[cfg(test)]
 pub fn set_provider(provider: Provider) {
     let mut guard = PROVIDER
         .lock()
@@ -91,9 +93,9 @@ pub fn set_provider(provider: Provider) {
     *guard = Some(provider);
 }
 
-/// Content-addressed encoder identity (`<model>:<revision>:<dimensions>`).
-pub fn encoder_id() -> String {
-    format!("{}:{REVISION}:{DIMENSIONS}", provider().model_id())
+/// Encoder identity for an explicit provider, without reading process globals.
+pub fn encoder_id_for(provider: Provider) -> String {
+    format!("{}:{REVISION}:{DIMENSIONS}", provider.model_id())
 }
 
 pub struct PlaneInput<'a> {
@@ -148,6 +150,7 @@ struct OpenRouterErrorDetail {
     message: Option<String>,
 }
 
+#[cfg(test)]
 pub fn set_api_key(api_key: &str) {
     let trimmed = api_key.trim();
     let mut guard = API_KEY
@@ -160,30 +163,23 @@ pub fn set_api_key(api_key: &str) {
     }
 }
 
-/// Apply a settings update: switch provider and/or store (or clear) the key.
-pub fn configure(provider: Option<Provider>, api_key: Option<&str>) {
-    if let Some(provider) = provider {
-        set_provider(provider);
-    }
-    if let Some(key) = api_key {
-        set_api_key(key);
-    }
-}
-
-pub fn has_credentials() -> bool {
-    match provider() {
-        Provider::OpenRouter => has_api_key(),
-        // A local Ollama server needs no credential; the first embed call is what
-        // proves it is reachable, and it fails fast when it is not.
-        Provider::Ollama => true,
-    }
-}
-
 pub fn has_api_key() -> bool {
     resolve_api_key().is_ok()
 }
 
 pub fn resolve_api_key() -> Result<String, String> {
+    resolve_api_key_for(None)
+}
+
+/// Resolve a key for one call: an explicit non-empty key wins, otherwise the
+/// legacy global/env lookup applies.
+pub fn resolve_api_key_for(explicit: Option<&str>) -> Result<String, String> {
+    if let Some(key) = explicit {
+        let trimmed = key.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
     let in_memory = API_KEY
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -298,22 +294,32 @@ struct OllamaEmbedResponse {
     embeddings: Vec<Vec<f32>>,
 }
 
-pub fn embed_planes(planes: &[PlaneInput<'_>]) -> Result<Vec<Vec<f32>>, String> {
+/// Embed planes with an explicit provider and optional API key.
+///
+/// `api_key: None` keeps the legacy behavior and resolves the key from the
+/// in-memory compatibility store or `OPENROUTER_API_KEY`. A stateful
+/// [`crate::inference::InferenceService`] passes its own key here so per-host
+/// configuration never mutates process globals.
+pub fn embed_planes_with(
+    provider: Provider,
+    api_key: Option<&str>,
+    planes: &[PlaneInput<'_>],
+) -> Result<Vec<Vec<f32>>, String> {
     if planes.is_empty() {
         return Ok(Vec::new());
     }
-    match provider() {
-        Provider::OpenRouter => embed_openrouter(planes),
-        Provider::Ollama => embed_ollama(planes),
+    match provider {
+        Provider::OpenRouter => embed_openrouter(provider, api_key, planes),
+        Provider::Ollama => embed_ollama(provider, planes),
     }
 }
 
-fn embed_ollama(planes: &[PlaneInput<'_>]) -> Result<Vec<Vec<f32>>, String> {
-    let model = provider().model_id();
+fn embed_ollama(provider: Provider, planes: &[PlaneInput<'_>]) -> Result<Vec<Vec<f32>>, String> {
+    let model = provider.model_id();
     let url = format!("{}/api/embed", ollama_base_url());
     let mut all_vectors = Vec::with_capacity(planes.len());
 
-    for chunk in planes.chunks(provider().batch_size()) {
+    for chunk in planes.chunks(provider.batch_size()) {
         let mut input = Vec::with_capacity(chunk.len());
         for plane in chunk {
             input.push(OllamaEmbedInput {
@@ -362,9 +368,15 @@ fn embed_ollama(planes: &[PlaneInput<'_>]) -> Result<Vec<Vec<f32>>, String> {
     Ok(all_vectors)
 }
 
-fn embed_openrouter(planes: &[PlaneInput<'_>]) -> Result<Vec<Vec<f32>>, String> {
-    let api_key = resolve_api_key()?;
+fn embed_openrouter(
+    provider: Provider,
+    api_key: Option<&str>,
+    planes: &[PlaneInput<'_>],
+) -> Result<Vec<Vec<f32>>, String> {
+    let api_key = resolve_api_key_for(api_key)?;
     let url = embeddings_url();
+    let model_id = provider.model_id();
+    debug_assert_eq!(model_id, OPENROUTER_MODEL_ID);
 
     let mut data_uris = Vec::with_capacity(planes.len());
     for plane in planes {

@@ -1,9 +1,7 @@
 node_modules
 .deploy/
 dist
-apps/*/web/dist
 packages/*/dist
-dist-tauri
 *.tsbuildinfo
 .tanstack
 .zig-cache
@@ -25,10 +23,7 @@ python/checkpoints/
 .idea
 .vscode/*.log
 
-# Tauri
-apps/desktop/src-tauri/resources
-apps/desktop/src-tauri/target
-apps/desktop/src-tauri/gen/schemas
+# Desktop packaging output.
 apps/desktop/release/
 
 mcps/
