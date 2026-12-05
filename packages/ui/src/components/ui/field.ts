@@ -116,7 +116,7 @@ export function FieldDescription<M>(h: Html.H<M>, options: FieldDescriptionOptio
       cn(
         "z-field-description font-normal leading-normal group-has-data-[orientation=horizontal]/field:text-balance",
         "nth-last-2:-mt-1 last:mt-0",
-        "[&>a:hover]:text-primary [&>a]:underline [&>a]:underline-offset-4",
+        "[&>a]:text-lisca-accent-text [&>a]:underline [&>a]:underline-offset-4",
         options.class,
       ),
     );

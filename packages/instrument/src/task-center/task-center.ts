@@ -68,10 +68,10 @@ function taskDotClass(task: TaskSummary): string {
     return "bg-destructive";
   }
   if (task.status === "running" || task.status === "cancellation-requested") {
-    return "bg-primary motion-safe:animate-pulse";
+    return "bg-lisca-brand motion-safe:animate-pulse";
   }
   if (task.status === "completed" || task.status === "partially-complete") {
-    return "bg-primary";
+    return "bg-success-foreground";
   }
   return "bg-muted-foreground/50";
 }
@@ -86,9 +86,9 @@ function TaskProgressRail<M>(h: Html.H<M>, task: TaskSummary) {
     .attr("aria-valuenow", String(progress.completed))
     .class("flex h-1.5 w-full overflow-hidden rounded-none bg-muted")
     .children(
-      h.div.class("bg-primary").style({ width: `${progress.completedPercent}%` }),
+      h.div.class("bg-success-foreground").style({ width: `${progress.completedPercent}%` }),
       h.div
-        .class("bg-primary/35 motion-safe:animate-pulse")
+        .class("bg-lisca-brand/35 motion-safe:animate-pulse")
         .style({ width: `${progress.runningPercent}%` }),
       h.div.class("bg-destructive").style({ width: `${progress.failedPercent}%` }),
       h.div.class("bg-muted-foreground/35").style({ width: `${progress.cancelledPercent}%` }),
@@ -120,7 +120,7 @@ function WorkProgressRail<M>(
       .attr("aria-valuenow", String(work.completed))
       .attr("role", "progressbar")
       .class("h-1.5 overflow-hidden rounded-none bg-muted")
-      .children(h.div.class("h-full bg-primary").style({ width: `${percent}%` })),
+      .children(h.div.class("h-full bg-lisca-brand").style({ width: `${percent}%` })),
   );
 }
 
@@ -130,15 +130,15 @@ function statusTrack(status: StepDetail["status"]): {
   readonly value: number | null;
 } {
   if (status === "completed") {
-    return { width: "100%", className: "bg-primary", value: 1 };
+    return { width: "100%", className: "bg-success-foreground", value: 1 };
   }
   if (status === "running" || status === "cancellation-requested") {
-    return { width: "35%", className: "bg-primary/70 motion-safe:animate-pulse", value: null };
+    return { width: "35%", className: "bg-lisca-brand/70 motion-safe:animate-pulse", value: null };
   }
   if (status === "failed") {
     return { width: "100%", className: "bg-destructive", value: 1 };
   }
-  return { width: "0%", className: "bg-primary", value: 0 };
+  return { width: "0%", className: "bg-lisca-brand", value: 0 };
 }
 
 function StatusTrack<M>(h: Html.H<M>, label: string, status: StepDetail["status"]) {
@@ -549,7 +549,7 @@ const TaskCenterComponent = Html.component({
                         ? "bg-foreground text-background"
                         : indicator.tone === "attention"
                           ? "bg-destructive text-destructive-foreground"
-                          : "bg-primary text-primary-foreground",
+                          : "bg-lisca-brand text-lisca-brand-foreground",
                     ),
                   )
                   .children(

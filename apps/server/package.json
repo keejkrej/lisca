@@ -17,6 +17,8 @@
     "@effect/ui": "catalog:",
     "@lisca/native": "workspace:*",
     "@lisca/web-app": "workspace:*",
+    "@tailwindcss/node": "4.3.3",
+    "@tailwindcss/oxide": "4.3.3",
     "effect": "catalog:"
   },
   "devDependencies": {

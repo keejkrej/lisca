@@ -4,8 +4,10 @@
 //! (`image_source` and `aligner`); this module only translates descriptors and
 //! maps results into the module's DTOs.
 
-use lisca::aligner::{detect_grid as detect_grid_on_frame, DetectOptions};
-use lisca::domain::{FrameRequest, ImageSource};
+use std::collections::BTreeSet;
+
+use lisca::aligner::{detect_grid as detect_grid_on_frame, pattern_csv, DetectOptions};
+use lisca::domain::{AlignGridPatternBox, FrameRequest, ImageSource};
 use lisca::image_source::{load_frame as load_source_frame, scan_source};
 
 use crate::dto::{
@@ -13,6 +15,30 @@ use crate::dto::{
     SourceDescriptorV1, SourceSummaryV1, INTERFACE_VERSION,
 };
 use crate::error::NativeError;
+
+impl DetectGridResultV2 {
+    /// Serialize only the included pattern boxes with the aligner's canonical
+    /// ROI numbering. The exclusions also belong in the saved grid state.
+    pub fn csv_excluding(&self, excluded: &BTreeSet<(i32, i32)>) -> String {
+        if excluded.is_empty() {
+            return self.csv.clone();
+        }
+        let included: Vec<_> = self
+            .patterns
+            .iter()
+            .filter(|pattern| !excluded.contains(&(pattern.i, pattern.j)))
+            .map(|pattern| AlignGridPatternBox {
+                i: pattern.i,
+                j: pattern.j,
+                x: pattern.x,
+                y: pattern.y,
+                w: pattern.w,
+                h: pattern.h,
+            })
+            .collect();
+        pattern_csv(&included)
+    }
+}
 
 /// An open acquisition. The reader itself is opened by each operation so the
 /// handle stays cheap to clone and safe to use across a NAPI thread pool.

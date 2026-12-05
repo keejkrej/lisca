@@ -16,8 +16,10 @@ import {
   type FrameIndex,
   type SourceDescriptor,
 } from "./shared";
-import { renderDocument } from "./document";
+import { CLIENT_STYLESHEET_PATH, FAVICON_PATH, renderDocument } from "./document";
+import { loadNativeWebMcpTools } from "./native-api";
 import { encodeMaskPng } from "./png";
+import { hostedWebMcpTools, WEBMCP_CATALOG_PATH } from "./webmcp";
 
 const renderBudget = "3 seconds";
 
@@ -876,18 +878,69 @@ const frameApi = (api: ApiShape) =>
     ),
   );
 
-const clientApi = (clientScript?: string) =>
+const clientApi = (options?: FullstackHandlerOptions) =>
+  HttpRouter.use((router) =>
+    Effect.gen(function* () {
+      yield* router.add(
+        "GET",
+        CLIENT_SCRIPT_PATH,
+        Effect.succeed(
+          HttpServerResponse.text(
+            options?.clientScript ??
+              "/* LiSCA fullstack client bundle was not built for this handler. */\n",
+            {
+              contentType: "text/javascript; charset=utf-8",
+              headers: { "cache-control": "no-store" },
+            },
+          ),
+        ),
+      );
+      if (options?.clientStylesheet !== undefined) {
+        yield* router.add(
+          "GET",
+          CLIENT_STYLESHEET_PATH,
+          Effect.succeed(
+            HttpServerResponse.text(options.clientStylesheet, {
+              contentType: "text/css; charset=utf-8",
+              headers: { "cache-control": "no-store" },
+            }),
+          ),
+        );
+      }
+      if (options?.clientIcon !== undefined) {
+        yield* router.add(
+          "GET",
+          FAVICON_PATH,
+          Effect.succeed(
+            HttpServerResponse.uint8Array(options.clientIcon, {
+              contentType: "image/x-icon",
+              headers: { "cache-control": "no-store" },
+            }),
+          ),
+        );
+      }
+    }),
+  );
+
+const webMcpCatalogApi = HttpRouter.use((router) =>
+  router.add(
+    "GET",
+    WEBMCP_CATALOG_PATH,
+    loadNativeWebMcpTools.pipe(Effect.map((catalog) => json(hostedWebMcpTools(catalog)))),
+  ),
+);
+
+const inferenceStatusApi = (api: ApiShape) =>
   HttpRouter.use((router) =>
     router.add(
       "GET",
-      CLIENT_SCRIPT_PATH,
-      Effect.succeed(
-        HttpServerResponse.text(
-          clientScript ?? "/* LiSCA fullstack client bundle was not built for this handler. */\n",
-          {
-            contentType: "text/javascript; charset=utf-8",
-            headers: { "cache-control": "no-store" },
-          },
+      `${API_PREFIX}/inference/health`,
+      api.readInferenceStatus().pipe(
+        Effect.map((status) => json(status)),
+        Effect.catchTag("NativeUnavailable", () =>
+          Effect.succeed(
+            failure(503, "NativeUnavailable", "The inference status could not be read."),
+          ),
         ),
       ),
     ),
@@ -895,6 +948,8 @@ const clientApi = (clientScript?: string) =>
 
 export interface FullstackHandlerOptions {
   readonly clientScript?: string | undefined;
+  readonly clientStylesheet?: string | undefined;
+  readonly clientIcon?: Uint8Array | undefined;
   /** Explicit roots for tests or a host that already resolved its policy. */
   readonly fsRoots?: ReadonlyArray<string> | undefined;
   readonly fsPolicy?: FsRootPolicy | undefined;
@@ -924,7 +979,9 @@ export const makeRoutes = (api: ApiShape, options?: FullstackHandlerOptions) => 
     annotateApi(api),
     filesApi(fsPolicy),
     frameApi(api),
-    clientApi(options?.clientScript),
+    clientApi(options),
+    webMcpCatalogApi,
+    inferenceStatusApi(api),
     pages,
   ).pipe(Layer.provide(Layer.succeed(FullstackApi, api)));
 };

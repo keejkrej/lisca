@@ -5,13 +5,17 @@
 //! in its own module and is changed by named methods; direct core operations
 //! remain the source of truth for workspace files and task state.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    io,
+    path::PathBuf,
+    sync::{mpsc, Arc},
+};
 
 use lisca_native::runtime::{CropRequestV1, CropSourceV1, CropStatusV1};
 use lisca_native::{NativeInterface, NativeRuntime, SourceDescriptorV1};
-use rune::tok::{space, type_};
 use rune::{
-    col, row, text, AppSpec, Cx, El, FileDialogOptions, FileDialogResult, TextEdit, Tx, Waker,
+    col, el, row, text, AppSpec, Color, Cx, El, FileDialogOptions, FileDialogResult, TextEdit,
+    TextStyle, Tx, Waker,
 };
 
 use crate::align::AlignState;
@@ -27,8 +31,58 @@ use crate::updater::{launch_installed, UpdateState};
 use crate::worker::{Op, Reply, ReplyKind, Worker};
 use crate::workspace::{DialogTarget, WorkspaceState};
 
+mod quick_guide;
+pub(crate) mod shortcuts;
+
 pub const TITLE: &str = "LiSCA";
 pub const WINDOW_SIZE: (f32, f32) = (1180.0, 820.0);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rail {
+    Workflow,
+    Instrument,
+}
+
+#[derive(Clone, Copy)]
+enum Destination {
+    Stage(Route),
+    AlignPosition(bool),
+    Crop,
+    OpenWorkspace,
+    NewWorkspace,
+}
+
+struct LeavePrompt {
+    destination: Destination,
+    save_token: Option<u64>,
+    ready: bool,
+}
+
+#[derive(Clone, Copy)]
+enum ShellDialog {
+    Guide,
+    Settings(crate::settings::Tab),
+    Tasks,
+}
+
+struct CropPrompt {
+    positions: Vec<u32>,
+    existing: Vec<u32>,
+}
+
+#[derive(Default)]
+struct ShellState {
+    compact: bool,
+    viewport_height: f32,
+    rail_height: f32,
+    rail: Option<Rail>,
+    dialog: Option<ShellDialog>,
+    leave: Option<LeavePrompt>,
+    crop_prompt: Option<CropPrompt>,
+    dark: Option<bool>,
+    expert: bool,
+    shortcut_modifier_held: bool,
+}
 
 pub struct Desktop {
     pub nav: Navigation,
@@ -47,6 +101,7 @@ pub struct Desktop {
     pub notice: Option<String>,
     pub clock: f64,
 
+    shell: ShellState,
     core: Arc<NativeRuntime>,
     worker: Worker,
     next_token: u64,
@@ -61,16 +116,15 @@ impl Default for Desktop {
 impl Desktop {
     pub fn new() -> Self {
         let core = Arc::new(NativeRuntime::try_new().unwrap_or_else(|_| NativeRuntime::new()));
-        // Unit tests must never adopt a developer's persisted listener config or
-        // make a real feed request.
+        Self::with_native_core(core)
+    }
+
+    fn with_native_core(core: Arc<NativeRuntime>) -> Self {
+        // Unit tests must never make a real feed request.
         if cfg!(test) {
-            return Self::with_core_and_config_and_updates(core, None, UpdateState::disabled());
+            return Self::with_core(core);
         }
-        let mut desktop = Self::with_core_and_config_and_updates(
-            core,
-            app_mcp_config_path(),
-            UpdateState::native(),
-        );
+        let mut desktop = Self::with_core_and_updates(core, UpdateState::native());
         // A cargo run has no packaged bundle; do not poll the public feed from
         // development or headless snapshots. The explicit Check button remains.
         if desktop.updates.install_supported && !development_build() {
@@ -79,25 +133,13 @@ impl Desktop {
         desktop
     }
 
-    /// A window over an explicit host with no persisted MCP opt-in. Tests and
-    /// isolated runs use this so they never bind the user's configured port.
+    /// A window over an explicit host, without reading the update feed.
     pub fn with_core(core: Arc<NativeRuntime>) -> Self {
-        Self::with_core_and_config(core, None)
+        Self::with_core_and_updates(core, UpdateState::disabled())
     }
 
-    pub fn with_core_and_config(
-        core: Arc<NativeRuntime>,
-        mcp_config_path: Option<PathBuf>,
-    ) -> Self {
-        Self::with_core_and_config_and_updates(core, mcp_config_path, UpdateState::disabled())
-    }
-
-    fn with_core_and_config_and_updates(
-        core: Arc<NativeRuntime>,
-        mcp_config_path: Option<PathBuf>,
-        updates: UpdateState,
-    ) -> Self {
-        let control = ControlState::new(core.clone(), mcp_config_path);
+    fn with_core_and_updates(core: Arc<NativeRuntime>, updates: UpdateState) -> Self {
+        let control = ControlState::new(core.clone());
         let worker = Worker::spawn(core.clone());
         let notice = core.runtime_host().is_none().then(|| {
             "The task executor could not start; crop and analysis are unavailable.".to_string()
@@ -118,6 +160,7 @@ impl Desktop {
             updates,
             notice,
             clock: 0.0,
+            shell: ShellState::default(),
             core,
             worker,
             next_token: 1,
@@ -125,11 +168,14 @@ impl Desktop {
     }
 
     pub fn from_env() -> Self {
-        let mut desktop = Self::new();
+        Self::new().open_env_workspace()
+    }
+
+    fn open_env_workspace(mut self) -> Self {
         if let Some(path) = std::env::var_os("LISCA_WORKSPACE").map(PathBuf::from) {
-            desktop.open_workspace(path);
+            self.open_workspace(path);
         }
-        desktop
+        self
     }
 
     pub fn install_waker(&mut self, waker: Waker) {
@@ -141,9 +187,117 @@ impl Desktop {
     }
 
     pub fn select_route(&mut self, route: Route) {
+        let previous = self.route();
         if self.nav.select(route) {
+            if previous == Route::Align && route != Route::Align {
+                self.align.detection_token = 0;
+            }
             self.ensure_route();
         }
+    }
+
+    pub(crate) fn select_workflow_step(&mut self, route: Route) {
+        self.shell.rail = None;
+        if route != self.route() && !self.confirm_leave(Destination::Stage(route)) {
+            self.select_route(route);
+        }
+    }
+
+    fn confirm_leave(&mut self, destination: Destination) -> bool {
+        let dirty = match self.route() {
+            Route::Metadata => self.metadata.dirty,
+            Route::Align => self.align.dirty,
+            Route::Annotate => self.annotate.dirty,
+            _ => false,
+        };
+        if dirty {
+            self.shell.leave = Some(LeavePrompt {
+                destination,
+                save_token: None,
+                ready: false,
+            });
+        }
+        dirty
+    }
+
+    fn save_before_leaving(&mut self) {
+        let token = match self.route() {
+            Route::Metadata => {
+                let before = self.metadata.save_token;
+                self.save_metadata();
+                (self.metadata.save_token != before).then_some(self.metadata.save_token)
+            }
+            Route::Align => {
+                let before = self.align.save_token;
+                self.save_alignment();
+                (self.align.save_token != before).then_some(self.align.save_token)
+            }
+            Route::Annotate => {
+                let before = self.annotate.save_token;
+                self.save_annotation();
+                (self.annotate.save_token != before).then_some(self.annotate.save_token)
+            }
+            _ => None,
+        };
+        if let Some(leave) = &mut self.shell.leave {
+            leave.save_token = token;
+        }
+    }
+
+    fn complete_leave_save(&mut self, token: u64, clean: bool) {
+        if let Some(leave) = &mut self.shell.leave {
+            if leave.save_token == Some(token) {
+                leave.save_token = None;
+                leave.ready = clean;
+            }
+        }
+    }
+
+    fn discard_before_leaving(&mut self, tx: &mut Tx) {
+        match self.route() {
+            Route::Metadata => {
+                if let Some(document) = self.metadata.document.clone() {
+                    self.metadata
+                        .accept_document(self.metadata.load_token, document);
+                } else {
+                    self.metadata.reset();
+                }
+            }
+            Route::Annotate => self.reload_annotate_frame(),
+            Route::Align => self.align.discard_grid_draft(),
+            _ => {}
+        }
+        self.finish_leaving(tx);
+    }
+
+    fn finish_leaving(&mut self, tx: &mut Tx) {
+        if let Some(leave) = self.shell.leave.take() {
+            match leave.destination {
+                Destination::Stage(route) => self.select_route(route),
+                Destination::AlignPosition(forward) => self.move_align_position(forward),
+                Destination::Crop => self.plan_crop(),
+                Destination::OpenWorkspace => {
+                    self.choose_workspace_folder(DialogTarget::Workspace, tx)
+                }
+                Destination::NewWorkspace => {
+                    self.choose_workspace_folder(DialogTarget::NewWorkspace, tx)
+                }
+            }
+        }
+    }
+
+    fn open_tasks(&mut self) {
+        self.refresh_tasks();
+        self.shell.dialog = Some(ShellDialog::Tasks);
+    }
+
+    fn open_settings(&mut self) {
+        self.ensure_settings();
+        self.shell.dialog = Some(ShellDialog::Settings(crate::settings::Tab::Updates));
+    }
+
+    pub(crate) fn select_settings_tab(&mut self, tab: crate::settings::Tab) {
+        self.shell.dialog = Some(ShellDialog::Settings(tab));
     }
 
     fn token(&mut self) -> u64 {
@@ -191,6 +345,8 @@ impl Desktop {
         // analysis start still queued (or planning) is dropped or cancelled
         // instead of starting against the previous workspace.
         self.worker.advance_generation();
+        self.shell.crop_prompt = None;
+        self.shell.leave = None;
         if let Some(request_id) = self.align.crop.request_id.clone() {
             let _ = self.core.cancel_crop(&request_id);
         }
@@ -228,18 +384,33 @@ impl Desktop {
     }
 
     pub fn open_workspace_dialog(&mut self, tx: &mut Tx) {
+        if !self.confirm_leave(Destination::OpenWorkspace) {
+            self.choose_workspace_folder(DialogTarget::Workspace, tx);
+        }
+    }
+
+    pub fn open_new_assay_dialog(&mut self, tx: &mut Tx) {
+        if !self.confirm_leave(Destination::NewWorkspace) {
+            self.choose_workspace_folder(DialogTarget::NewWorkspace, tx);
+        }
+    }
+
+    fn choose_workspace_folder(&mut self, target: DialogTarget, tx: &mut Tx) {
         let token = self.token();
-        self.workspace.dialog = Some(crate::workspace::DialogRequest {
-            token,
-            target: DialogTarget::Workspace,
-        });
-        let options = FileDialogOptions {
-            title: "Open LiSCA workspace".to_string(),
-            ..Default::default()
-        };
-        tx.open_folder(options, move |s: &mut Desktop, result, _| {
-            s.accept_dialog(token, DialogTarget::Workspace, result);
-        });
+        self.workspace.dialog = Some(crate::workspace::DialogRequest { token, target });
+        tx.open_folder(
+            FileDialogOptions {
+                title: if target == DialogTarget::NewWorkspace {
+                    "Choose an output folder".to_string()
+                } else {
+                    "Open LiSCA workspace".to_string()
+                },
+                ..Default::default()
+            },
+            move |s: &mut Desktop, result, _| {
+                s.accept_dialog(token, target, result);
+            },
+        );
     }
 
     pub fn open_source_file_dialog(&mut self, tx: &mut Tx) {
@@ -279,7 +450,16 @@ impl Desktop {
         }
         match result {
             Ok(Some(path)) => match target {
-                DialogTarget::Workspace => self.open_workspace(path),
+                DialogTarget::Workspace => {
+                    self.open_workspace(path);
+                    self.select_route(Route::Metadata);
+                }
+                DialogTarget::NewWorkspace => {
+                    let assay = self.workspace.assay_choice;
+                    self.open_workspace(path);
+                    self.metadata.pending_assay = Some(assay);
+                    self.select_route(Route::Metadata);
+                }
                 DialogTarget::SourceFile => self.apply_source_path(path, false),
                 DialogTarget::SourceFolder => self.apply_source_path(path, true),
             },
@@ -300,6 +480,11 @@ impl Desktop {
     }
 
     fn apply_source_path(&mut self, path: PathBuf, folder: bool) {
+        if self.route() == Route::Align
+            && (!self.align.can_change_source() || self.workspace.loading)
+        {
+            return;
+        }
         let path_text = path.display().to_string();
         self.workspace_source_path = TextEdit::new(path_text.clone());
         let subfolder = self.workspace_source_subfolder.text.trim().to_string();
@@ -334,6 +519,9 @@ impl Desktop {
                 }
             }
         };
+        if self.route() == Route::Metadata && self.metadata.apply_source(&source) {
+            return;
+        }
         self.workspace.choose_source(source);
         self.align.reset();
         self.annotate.reset();
@@ -384,7 +572,7 @@ impl Desktop {
                 changed = true;
             } else if self.workspace.summary.is_some() {
                 self.align.source_error = Some(
-                    "No acquisition source is recorded. Choose a source file or folder on this stage or in Assay."
+                    "No acquisition source is recorded. Choose a source for this preview or set it in Metadata."
                         .to_string(),
                 );
                 return true;
@@ -392,6 +580,7 @@ impl Desktop {
         }
         if self.align.source.is_some()
             && self.align.axes.is_none()
+            && !self.workspace.loading
             && !self.align.source_loading
             && self.align.source_error.is_none()
         {
@@ -417,7 +606,13 @@ impl Desktop {
         self.align.source_token = token;
         self.align.source_loading = true;
         self.align.source_error = None;
-        self.submit(token, Op::InspectSource { source });
+        self.submit(
+            token,
+            Op::InspectSource {
+                source,
+                workspace: self.workspace_path(),
+            },
+        );
     }
 
     fn load_align_frame(&mut self) {
@@ -461,6 +656,9 @@ impl Desktop {
     }
 
     pub fn save_alignment(&mut self) {
+        if self.align.saving {
+            return;
+        }
         let Some(workspace) = self.workspace_path() else {
             return;
         };
@@ -471,6 +669,8 @@ impl Desktop {
         let token = self.token();
         self.align.save_token = token;
         self.align.save_error = None;
+        self.align.saving = true;
+        self.align.submitted_revision = self.align.revision;
         self.submit(token, Op::SaveBbox { input });
     }
 
@@ -488,7 +688,10 @@ impl Desktop {
     }
 
     pub fn align_clear_exclusions(&mut self) {
-        self.align.excluded.clear();
+        if !self.align.excluded.is_empty() {
+            self.align.excluded.clear();
+            self.align.mark_grid_dirty();
+        }
     }
 
     pub fn align_toggle_pattern(&mut self, x: f32, y: f32, w: f32, h: f32) {
@@ -500,6 +703,12 @@ impl Desktop {
     }
 
     pub(crate) fn align_step_position(&mut self, forward: bool) {
+        if !self.confirm_leave(Destination::AlignPosition(forward)) {
+            self.move_align_position(forward);
+        }
+    }
+
+    fn move_align_position(&mut self, forward: bool) {
         let positions = self
             .align
             .axes
@@ -519,9 +728,8 @@ impl Desktop {
             index.checked_sub(1).unwrap_or(positions.len() - 1)
         };
         self.align.pos = positions[index];
-        self.align.detection = None;
+        self.align.discard_grid_draft();
         self.align.saved_state = None;
-        self.align.excluded.clear();
         self.align.frame = None;
         self.align.frame_error = None;
         self.load_saved_align();
@@ -551,7 +759,22 @@ impl Desktop {
         self.load_align_frame();
     }
 
-    pub(crate) fn align_step_channel(&mut self) {
+    pub(crate) fn align_seek_time(&mut self, x: f32, width: f32) {
+        let Some(axes) = self.align.axes.as_ref() else {
+            return;
+        };
+        if width <= 0.0 || axes.times.is_empty() {
+            return;
+        }
+        let index = ((x / width).clamp(0.0, 1.0) * (axes.times.len() - 1) as f32).round() as usize;
+        let time = axes.times[index];
+        if self.align.time != time {
+            self.align.time = time;
+            self.load_align_frame();
+        }
+    }
+
+    pub(crate) fn align_step_channel(&mut self, forward: bool) {
         let channels = self
             .align
             .axes
@@ -565,11 +788,98 @@ impl Desktop {
             .iter()
             .position(|channel| *channel == self.align.channel)
             .unwrap_or(0);
-        self.align.channel = channels[(index + 1) % channels.len()];
-        self.load_align_frame();
+        let next = if forward {
+            (index + 1).min(channels.len() - 1)
+        } else {
+            index.saturating_sub(1)
+        };
+        if next != index {
+            self.align.channel = channels[next];
+            self.load_align_frame();
+        }
+    }
+
+    pub(crate) fn align_step_z(&mut self, forward: bool) {
+        let Some(axes) = self.align.axes.as_ref() else {
+            return;
+        };
+        let Some(index) = axes.z_slices.iter().position(|z| *z == self.align.z) else {
+            return;
+        };
+        let next = if forward {
+            (index + 1).min(axes.z_slices.len() - 1)
+        } else {
+            index.saturating_sub(1)
+        };
+        if next != index {
+            self.align.z = axes.z_slices[next];
+            self.load_align_frame();
+        }
     }
 
     pub fn start_crop(&mut self) {
+        if !self.confirm_leave(Destination::Crop) {
+            self.plan_crop();
+        }
+    }
+
+    fn plan_crop(&mut self) {
+        let Some(workspace) = self.workspace_path() else {
+            return;
+        };
+        let Some(axes) = self
+            .align
+            .axes
+            .as_ref()
+            .filter(|_| !self.align.source_loading)
+        else {
+            self.align.crop.error = Some("Load the acquisition before cropping.".to_string());
+            return;
+        };
+        if self.align.crop_scope_error.is_some() {
+            return;
+        }
+        let mut positions = self
+            .core
+            .list_saved_bbox_positions(&workspace)
+            .unwrap_or_else(|_| {
+                self.workspace
+                    .summary
+                    .as_ref()
+                    .map(|summary| summary.bbox_positions.clone())
+                    .unwrap_or_default()
+            });
+        if positions.is_empty() {
+            self.align.crop.error = Some("Save alignment before cropping.".to_string());
+            return;
+        }
+        positions.retain(|position| axes.positions.contains(position));
+        if positions.is_empty() {
+            self.align.crop.error = Some("No assay positions have saved alignment.".to_string());
+            return;
+        }
+        let existing: Vec<_> = positions
+            .iter()
+            .copied()
+            .filter(|pos| self.core.roi_pos_exists(&workspace, *pos))
+            .collect();
+        if !existing.is_empty() {
+            self.shell.crop_prompt = Some(CropPrompt {
+                positions,
+                existing,
+            });
+            return;
+        }
+        self.run_crop(positions, false);
+    }
+
+    fn confirm_crop(&mut self, overwrite: bool) {
+        if let Some(prompt) = self.shell.crop_prompt.take() {
+            self.run_crop(prompt.positions, overwrite);
+        }
+    }
+
+    fn run_crop(&mut self, positions: Vec<u32>, overwrite: bool) {
         let Some(workspace) = self.workspace_path() else {
             return;
         };
@@ -577,21 +887,6 @@ impl Desktop {
             self.align.crop.error = Some("No acquisition source is selected.".to_string());
             return;
         };
-        let mut positions = self
-            .workspace
-            .summary
-            .as_ref()
-            .map(|summary| summary.bbox_positions.clone())
-            .unwrap_or_default();
-        if positions.is_empty() {
-            positions = self
-                .core
-                .list_saved_bbox_positions(&workspace)
-                .unwrap_or_default();
-        }
-        if positions.is_empty() {
-            positions = vec![self.align.pos];
-        }
         if positions.is_empty() {
             self.align.crop.error = Some("No saved bbox positions to crop.".to_string());
             return;
@@ -604,7 +899,7 @@ impl Desktop {
         self.align.crop.request_id = None;
         let request = CropRequestV1 {
             output_format: None,
-            overwrite: true,
+            overwrite,
             positions,
             request_id: format!(
                 "crop-{}-{}-{token}",
@@ -699,7 +994,7 @@ impl Desktop {
         self.submit(token, Op::LoadLabels { path });
     }
 
-    fn reload_annotate_frame(&mut self) {
+    pub(crate) fn reload_annotate_frame(&mut self) {
         self.annotate.points.clear();
         self.annotate.dirty = false;
         // A Smart segment request for the previous frame must not land after
@@ -711,49 +1006,6 @@ impl Desktop {
 
     pub fn select_annotate_position(&mut self, pos: u32) {
         self.annotate.set_position(pos);
-        self.reload_annotate_frame();
-    }
-
-    pub(crate) fn step_annotate_time(&mut self, forward: bool) {
-        let times = self
-            .annotate
-            .scan
-            .as_ref()
-            .and_then(|scan| scan.positions.iter().find(|p| p.pos == self.annotate.pos))
-            .map(|position| position.times.clone())
-            .unwrap_or_default();
-        if times.is_empty() {
-            return;
-        }
-        let index = times
-            .iter()
-            .position(|time| *time == self.annotate.time)
-            .unwrap_or(0);
-        let index = if forward {
-            (index + 1) % times.len()
-        } else {
-            index.checked_sub(1).unwrap_or(times.len() - 1)
-        };
-        self.annotate.time = times[index];
-        self.reload_annotate_frame();
-    }
-
-    pub(crate) fn step_annotate_channel(&mut self) {
-        let channels = self
-            .annotate
-            .scan
-            .as_ref()
-            .and_then(|scan| scan.positions.iter().find(|p| p.pos == self.annotate.pos))
-            .map(|position| position.channels.clone())
-            .unwrap_or_default();
-        if channels.is_empty() {
-            return;
-        }
-        let index = channels
-            .iter()
-            .position(|channel| *channel == self.annotate.channel)
-            .unwrap_or(0);
-        self.annotate.channel = channels[(index + 1) % channels.len()];
         self.reload_annotate_frame();
     }
 
@@ -955,6 +1207,16 @@ impl Desktop {
         self.submit(token, Op::InferenceHealth);
     }
 
+    pub(crate) fn load_analysis_preview(&mut self, force: bool) {
+        let Some(workspace) = self.workspace_path() else {
+            return;
+        };
+        let token = self.token();
+        if let Some(path) = self.analysis.preview_request(token, force) {
+            self.submit(token, Op::AnalysisPlotPreview { workspace, path });
+        }
+    }
+
     // -- Settings: control, MCP, inference --------------------------------
 
     pub fn control_pause(&mut self, workspace: &str) {
@@ -971,26 +1233,6 @@ impl Desktop {
 
     pub fn control_stop(&mut self, workspace: &str) {
         self.control.stop(workspace);
-    }
-
-    pub fn enable_mcp(&mut self) {
-        self.control.mcp.set_enabled(true);
-    }
-
-    pub fn disable_mcp(&mut self) {
-        self.control.mcp.set_enabled(false);
-    }
-
-    pub fn apply_mcp_settings(&mut self) {
-        self.control.mcp.apply();
-    }
-
-    pub fn regenerate_mcp_token(&mut self) {
-        self.control.mcp.regenerate_token();
-    }
-
-    pub fn toggle_mcp_token(&mut self) {
-        self.control.mcp.reveal_token = !self.control.mcp.reveal_token;
     }
 
     pub fn copy_mcp_config(&mut self, tx: &mut Tx) {
@@ -1053,7 +1295,6 @@ impl Desktop {
     fn ensure_settings(&mut self) -> bool {
         let workspace = self.workspace_path();
         let mut changed = self.control.refresh(workspace.as_deref());
-        changed |= self.control.mcp.refresh();
         if !self.inference_settings.loaded
             && self.inference_settings.health_error.is_none()
             && !self.inference_settings.saving
@@ -1179,10 +1420,21 @@ impl Desktop {
                             if let Some(source) = self.workspace.source() {
                                 self.workspace_source_path =
                                     TextEdit::new(source.path().to_string());
+                                if let SourceDescriptorV1::Folder {
+                                    subfolder_template,
+                                    filename_template,
+                                    ..
+                                } = source
+                                {
+                                    self.workspace_source_subfolder =
+                                        TextEdit::new(subfolder_template.clone());
+                                    self.workspace_source_filename =
+                                        TextEdit::new(filename_template.clone());
+                                }
                             }
                         }
                         let desired = self.workspace.source().cloned();
-                        if self.align.source != desired {
+                        if self.align.source != desired && self.align.can_change_source() {
                             match desired {
                                 Some(source) => {
                                     self.align.set_source(source);
@@ -1193,7 +1445,13 @@ impl Desktop {
                     }
                     accepted
                 }
-                Err(error) => self.workspace.accept_error(token, error.to_string()),
+                Err(error) => {
+                    let accepted = self.workspace.accept_error(token, error.to_string());
+                    if accepted {
+                        self.notice = None;
+                    }
+                    accepted
+                }
             },
             ReplyKind::Assay(result) => match result {
                 Ok(document) => self.metadata.accept_document(token, document),
@@ -1203,14 +1461,45 @@ impl Desktop {
                 Ok(saved) => {
                     let accepted = self.metadata.accept_saved(token, saved);
                     if accepted {
+                        self.align.invalidate_source_scope();
+                        self.shell.crop_prompt = None;
                         self.refresh_workspace();
+                        self.complete_leave_save(token, !self.metadata.dirty);
                     }
                     accepted
                 }
-                Err(error) => self.metadata.accept_save_error(token, error.to_string()),
+                Err(error) => {
+                    self.complete_leave_save(token, false);
+                    self.metadata.accept_save_error(token, error.to_string())
+                }
             },
             ReplyKind::Source(result) => match result {
-                Ok(axes) => self.align.accept_source(token, axes),
+                Ok(source) => {
+                    let axes = source.axes;
+                    let first_scan = self.align.axes.is_none();
+                    let assay = self
+                        .workspace
+                        .summary
+                        .as_ref()
+                        .and_then(|summary| summary.assay.as_ref());
+                    let starts_first = matches!(
+                        assay.map(|assay| assay.assay_type.as_str()),
+                        Some("killing-death-reporter" | "killing-engagement" | "lnp-binding")
+                    );
+                    let start_time = if first_scan && !starts_first {
+                        axes.times.last().copied()
+                    } else {
+                        None
+                    };
+                    let accepted = self.align.accept_source(token, axes);
+                    if accepted {
+                        self.align.crop_scope_error = source.crop_scope_error;
+                        if let Some(time) = start_time {
+                            self.align.time = time;
+                        }
+                    }
+                    accepted
+                }
                 Err(error) => self.align.accept_source_error(token, error.to_string()),
             },
             ReplyKind::Frame(result) => match result {
@@ -1239,10 +1528,14 @@ impl Desktop {
                     if accepted {
                         self.load_saved_align();
                         self.refresh_workspace();
+                        self.complete_leave_save(token, !self.align.dirty);
                     }
                     accepted
                 }
-                Err(error) => self.align.accept_save_error(token, error.to_string()),
+                Err(error) => {
+                    self.complete_leave_save(token, false);
+                    self.align.accept_save_error(token, error.to_string())
+                }
             },
             ReplyKind::RoiScan(result) => match result {
                 Ok(scan) => {
@@ -1293,10 +1586,14 @@ impl Desktop {
                     let accepted = self.annotate.accept_save(token);
                     if accepted {
                         self.refresh_workspace();
+                        self.complete_leave_save(token, !self.annotate.dirty);
                     }
                     accepted
                 }
-                Err(error) => self.annotate.accept_save_error(token, error.to_string()),
+                Err(error) => {
+                    self.complete_leave_save(token, false);
+                    self.annotate.accept_save_error(token, error.to_string())
+                }
             },
             ReplyKind::Labels(result) => match result {
                 Ok(labels) => self.annotate.accept_labels(token, labels),
@@ -1310,7 +1607,7 @@ impl Desktop {
                     let accepted = self.annotate.accept_saved_labels(token, labels);
                     if accepted {
                         if let Some(last) = self.annotate.labels.last() {
-                            self.annotate.selected_label = Some(last.id.clone());
+                            self.annotate.select_new_label(last.id.clone());
                         }
                     }
                     accepted
@@ -1375,11 +1672,18 @@ impl Desktop {
                 }
             },
             ReplyKind::AnalysisRunManifest(result) => match result {
-                Ok(files) => self.analysis.accept_manifest(token, files),
+                Ok(files) => {
+                    let accepted = self.analysis.accept_manifest(token, files);
+                    if accepted {
+                        self.load_analysis_preview(true);
+                    }
+                    accepted
+                }
                 Err(error) => self
                     .analysis
                     .accept_manifest_error(token, error.to_string()),
             },
+            ReplyKind::AnalysisPlotPreview(result) => self.analysis.accept_preview(token, result),
             ReplyKind::InferenceHealth(result) => match result {
                 Ok(health) => {
                     let analysis = self.analysis.accept_health(token, Ok(health.clone()));
@@ -1523,10 +1827,13 @@ impl Desktop {
         for reply in self.worker.drain() {
             changed |= self.accept_reply(reply);
         }
+        if self.shell.leave.as_ref().is_some_and(|leave| leave.ready) {
+            self.finish_leaving(tx);
+            changed = true;
+        }
         changed |= self.poll_crop(now);
         changed |= self.poll_analysis();
         changed |= self.control.refresh(self.workspace_path().as_deref());
-        changed |= self.control.mcp.refresh();
         changed |= self.updates.poll();
         if let Some(installed) = self.updates.take_relaunch() {
             match launch_installed(&installed) {
@@ -1537,7 +1844,12 @@ impl Desktop {
         if changed {
             changed |= self.ensure_route();
         }
-        if self.route() == Route::Settings || self.control.needs_wake() || self.updates.busy() {
+        if self.route() == Route::Settings
+            || matches!(self.shell.dialog, Some(ShellDialog::Settings(_)))
+            || self.control.mcp.attached
+            || self.control.needs_wake()
+            || self.updates.busy()
+        {
             tx.wake_at(now + 0.5);
         }
         if self.tasks.auto_refresh
@@ -1563,18 +1875,6 @@ fn development_build() -> bool {
             text.contains("/target/debug/") || text.contains("/target/release/")
         })
         .unwrap_or(false)
-}
-
-fn app_mcp_config_path() -> Option<PathBuf> {
-    rune::dirs::AppDirs::new("com.lisca.app").map(|dirs| dirs.config().join("mcp.json"))
-}
-
-impl Drop for Desktop {
-    fn drop(&mut self) {
-        // Stops and joins the loopback listener; the persisted opt-in stays so
-        // the next launch can restore it.
-        self.control.shutdown();
-    }
 }
 
 fn crop_source(source: SourceDescriptorV1) -> CropSourceV1 {
@@ -1609,22 +1909,142 @@ fn setup(s: &mut Desktop, waker: Waker) {
 }
 
 pub fn view(s: &Desktop, cx: &mut Cx<Desktop>) -> El {
-    let p = Paint::for_cx(cx);
-    let stage = s.workspace_stage();
-    let body = match s.route() {
-        Route::Assay => crate::workspace::page(
-            &s.workspace,
+    let p = Paint::for_theme(s.shell.dark.unwrap_or_else(|| cx.system_dark()));
+    cx.foreground(p.t.text);
+    cx.focus_ring(1.0, 0.0, p.focus);
+
+    let stage = stage_view(s, p);
+    let compact = s.shell.compact;
+    let mut body = row().key("shell-body").w_full().h_full().min_h(0.0);
+    if !compact {
+        body = body.child(rail_padding(Some(ui::navigation(
             p,
-            &s.workspace_source_path,
-            &s.workspace_source_subfolder,
-            &s.workspace_source_filename,
-        ),
-        Route::Metadata => crate::metadata::page(&s.metadata, p, s.workspace_path().is_some()),
-        Route::Align => {
-            crate::align::page(&s.align, p, s.workspace_path().as_deref(), stage.as_deref())
+            s.route(),
+            s.shell.shortcut_modifier_held,
+        ))));
+    }
+
+    // Give each stage a definite viewport. A percentage-height scroll child
+    // cannot resolve against an auto-sized paper column in the Rune engine.
+    let viewport_height = if s.shell.viewport_height > 0.0 {
+        s.shell.viewport_height
+    } else {
+        WINDOW_SIZE.1
+    };
+    let paper_height =
+        (viewport_height - 2.0 * ui::SHELL_GUTTER - ui::TOP_BAR_HEIGHT - 12.0).max(0.0);
+    let mut sheet = col()
+        .key("content")
+        .w_full()
+        .h(paper_height)
+        .min_h(0.0)
+        .fill(p.t.card)
+        .border(1.0, p.t.card_border)
+        .child(stage.main);
+    if let Some(notice) = &s.notice {
+        sheet = sheet.child(
+            row()
+                .w_full()
+                .padding(8.0)
+                .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                .fill(p.t.card)
+                .border_sides([1.0, 0.0, 0.0, 0.0], p.t.separator)
+                .child(ui::status(p, "notice", notice.clone())),
+        );
+    }
+
+    let has_right = stage.right.is_some();
+    let rail_top =
+        ((viewport_height - 2.0 * ui::SHELL_GUTTER - s.shell.rail_height) / 2.0).max(10.0);
+    let right_panel = stage.right.map(|rail| ui::instrument_rail(rail, rail_top));
+    body = body.child(
+        col()
+            .key("main-column")
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .min_h(0.0)
+            .py(ui::SHELL_GUTTER)
+            .gap(12.0)
+            .child(top_bar(s, p, has_right))
+            .child(sheet),
+    );
+    if !compact {
+        body = body.child(rail_padding(right_panel));
+    } else if let Some(rail) = s.shell.rail {
+        let panel = match rail {
+            Rail::Workflow => Some(ui::navigation(p, s.route(), s.shell.shortcut_modifier_held)),
+            Rail::Instrument => right_panel,
+        };
+        if let Some(panel) = panel {
+            body = body.child(rail_overlay(p, rail, panel));
         }
-        Route::Annotate => crate::annotate::page(&s.annotate, p, s.workspace_path().as_deref()),
-        Route::Analysis => crate::analysis::page(
+    }
+
+    if let Some(dialog) = s.shell.dialog {
+        body = body.child(shell_dialog(s, p, dialog));
+    }
+    if let Some(leave) = &s.shell.leave {
+        body = body.child(leave_dialog(s, p, leave));
+    }
+    if let Some(prompt) = &s.shell.crop_prompt {
+        body = body.child(crop_dialog(p, prompt));
+    }
+    col()
+        .key("shell")
+        .w_full()
+        .h_full()
+        .fill(p.t.bg)
+        // Match the web's immediate page, dialog, and layout updates. Hover and
+        // direct interactions keep their own feedback.
+        .instant_changes()
+        .motion(rune::Spring::NONE)
+        .on_key_preview(Desktop::handle_command_key)
+        .on_layout_tx(|s: &mut Desktop, [_, _, width, height], tx| {
+            let compact = width < 1024.0 || width < height;
+            if compact == s.shell.compact && height == s.shell.viewport_height {
+                tx.live_only();
+            } else {
+                if compact != s.shell.compact {
+                    s.shell.rail = None;
+                }
+                s.shell.compact = compact;
+                s.shell.viewport_height = height;
+                tx.instant();
+            }
+        })
+        .child(body)
+}
+
+impl Desktop {
+    pub(crate) fn set_instrument_rail_height(&mut self, height: f32, tx: &mut Tx) {
+        if self.shell.rail_height == height {
+            tx.live_only();
+        } else {
+            self.shell.rail_height = height;
+            tx.instant();
+        }
+    }
+}
+
+fn stage_view(s: &Desktop, p: Paint) -> ui::Stage {
+    match s.route() {
+        Route::Assay => crate::workspace::stage(&s.workspace, p),
+        Route::Metadata => crate::metadata::stage(&s.metadata, p, s.workspace_path().is_some()),
+        Route::Align => crate::align::stage(
+            s,
+            p,
+            s.workspace_path().as_deref(),
+            s.workspace_stage().as_deref(),
+            s.shell.expert,
+        ),
+        Route::Annotate => crate::annotate::stage(
+            &s.annotate,
+            p,
+            s.workspace_path().as_deref(),
+            s.shell.expert,
+        ),
+        Route::Analysis => crate::analysis::stage(
             &s.analysis,
             p,
             s.workspace_path().as_deref(),
@@ -1634,117 +2054,377 @@ pub fn view(s: &Desktop, cx: &mut Cx<Desktop>) -> El {
                 .and_then(|summary| summary.assay.as_ref())
                 .map(|assay| assay.assay_type.as_str()),
         ),
-        Route::Tasks => crate::tasks::page(&s.tasks, p),
-        Route::Settings => crate::settings::page(
+        Route::Tasks => ui::Stage::document(crate::tasks::page(&s.tasks, p)),
+        Route::Settings => ui::Stage::document(crate::settings::page(
             &s.control,
             &s.inference_settings,
             &s.updates,
             p,
             s.workspace_path().as_deref(),
-        ),
-    };
-
-    let header = row()
-        .key("header")
-        .w_full()
-        .gap(space::S3)
-        .padding(space::S3)
-        .child(
-            col()
-                .gap(1.0)
-                .child(text(TITLE).font(type_::TITLE).color(p.t.text))
-                .child(
-                    text("Live-cell single-cell analysis")
-                        .font(type_::LABEL)
-                        .color(p.t.text_secondary),
-                ),
-        )
-        .child(
-            text(
-                s.workspace
-                    .path
-                    .as_ref()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_else(|| "No workspace".to_string()),
-            )
-            .key("header-workspace")
-            .font(type_::LABEL)
-            .color(p.t.text_secondary)
-            .grow(1.0)
-            .truncate(),
-        )
-        .child(ui::press_if(
-            true,
-            text(format!("Control · {}", s.control.summary()))
-                .key("header-control")
-                .font(type_::LABEL)
-                .color(if s.control.needs_wake() {
-                    p.accent
-                } else {
-                    p.t.text_secondary
-                })
-                .role("button")
-                .label("Open control settings"),
-            |s, _| s.select_route(Route::Settings),
-        ))
-        .child(ui::press_if(
-            true,
-            ui::button(p, "header-open", "Open workspace…", true, false),
-            |s, tx| s.open_workspace_dialog(tx),
-        ))
-        .child(ui::press_if(
-            s.workspace.path.is_some(),
-            ui::button(p, "header-refresh", "Refresh", !s.workspace.loading, false),
-            |s, _| s.refresh_workspace(),
-        ));
-
-    let mut notice = None;
-    if let Some(text_value) = &s.notice {
-        notice = Some(ui::status(p, "notice", text_value.clone()));
+        )),
     }
-
-    let workspace_open = s.workspace_path().is_some();
-    let mut root = col().w_full().h_full().fill(p.t.bg).child(header).child(
-        row()
-            .w_full()
-            .min_h(0.0)
-            .grow(1.0)
-            .gap(space::S2)
-            .padding(space::S2)
-            .child(ui::navigation(
-                p,
-                s.route(),
-                stage.as_deref(),
-                workspace_open,
-            ))
-            .child(
-                col()
-                    .key("content")
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .min_w(0.0)
-                    .padding(space::S2)
-                    .child(body),
-            ),
-    );
-    if let Some(notice) = notice {
-        root = root.child(
-            row()
-                .w_full()
-                .padding(space::S2)
-                .border_sides([1.0, 0.0, 0.0, 0.0], p.t.separator)
-                .child(notice),
-        );
-    }
-    root
 }
 
+fn top_bar(s: &Desktop, p: Paint, has_right: bool) -> El {
+    let mut left = row().grow(1.0).min_w(0.0).items_center().gap(8.0);
+    if s.shell.compact {
+        left = left.child(
+            ui::top_icon(p, "open-workflow-rail", "☰", "Workflow navigation")
+                .expanded(s.shell.rail == Some(Rail::Workflow))
+                .on_press(|s: &mut Desktop| s.shell.rail = Some(Rail::Workflow)),
+        );
+    }
+    if matches!(s.route(), Route::Annotate | Route::Analysis) {
+        left = left.child(
+            ui::button(p, Route::Tasks.key(), "Tasks", true, false)
+                .shortcut_hint(ui::command_hint("T"))
+                .on_press(Desktop::open_tasks),
+        );
+    }
+    if matches!(s.route(), Route::Align | Route::Annotate | Route::Analysis) {
+        left = left.child(
+            ui::checkbox(p, "header-expert", "Expert", s.shell.expert)
+                .shortcut_hint(ui::command_hint("E"))
+                .on_press(|s: &mut Desktop| s.shell.expert = !s.shell.expert),
+        );
+    }
+    let mut right = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .items_center()
+        .justify_end()
+        .gap(8.0)
+        .child(
+            ui::top_icon(p, "header-help", "ⓘ", "Quick guide")
+                .focusable(true)
+                .press_on_return()
+                .on_press(|s: &mut Desktop| s.shell.dialog = Some(ShellDialog::Guide)),
+        )
+        .child(
+            ui::top_icon(p, Route::Settings.key(), "⚙", Route::Settings.title())
+                .on_press(Desktop::open_settings),
+        )
+        .child(
+            ui::top_icon(
+                p,
+                "header-theme",
+                if p.dark { "☀" } else { "☾" },
+                if p.dark {
+                    "Switch to light mode"
+                } else {
+                    "Switch to dark mode"
+                },
+            )
+            .on_press(move |s: &mut Desktop| s.shell.dark = Some(!p.dark)),
+        );
+    if s.shell.compact && has_right {
+        right = right.child(
+            ui::top_icon(p, "open-instrument-rail", "≡", "Instrument controls")
+                .expanded(s.shell.rail == Some(Rail::Instrument))
+                .on_press(|s: &mut Desktop| s.shell.rail = Some(Rail::Instrument)),
+        );
+    }
+    row()
+        .key("header")
+        .role("region")
+        .label("LiSCA status bar")
+        .w_full()
+        .h(ui::TOP_BAR_HEIGHT)
+        .items_center()
+        .px(20.0)
+        .gap(12.0)
+        .fill(p.t.card)
+        .border(1.0, p.t.card_border)
+        .child(left)
+        .child(
+            text(TITLE)
+                .font(TextStyle::new(12.0, 600.0).tracking(2.4))
+                .color(p.t.text),
+        )
+        .child(right)
+}
+
+fn rail_padding(content: Option<El>) -> El {
+    let mut column = col()
+        .w(ui::RAIL_WIDTH)
+        .h_full()
+        .min_h(0.0)
+        .py(ui::SHELL_GUTTER);
+    if let Some(content) = content {
+        column = column.child(content);
+    }
+    column
+}
+
+fn rail_overlay(p: Paint, rail: Rail, panel: El) -> El {
+    let panel = rail_padding(Some(panel))
+        .fill(p.t.bg)
+        .border(1.0, p.t.card_border)
+        .modal(true, |s: &mut Desktop| s.shell.rail = None);
+    el().key("rail-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color::BLACK.alpha(0.35))
+        .child(match rail {
+            Rail::Workflow => panel.pin(Some(0.0), Some(0.0), None, Some(0.0)),
+            Rail::Instrument => panel.pin(None, Some(0.0), Some(0.0), Some(0.0)),
+        })
+}
+
+fn shell_dialog(s: &Desktop, p: Paint, dialog: ShellDialog) -> El {
+    let (title, description, height, content) = match dialog {
+        ShellDialog::Guide => return modal_scrim("shell-dialog-scrim", quick_guide::panel(s, p)),
+        ShellDialog::Settings(tab) => (
+            "Settings",
+            "Startup updates, label-free inference, and local agent access.",
+            374.0,
+            crate::settings::tabs(
+                tab,
+                &s.control,
+                &s.inference_settings,
+                &s.updates,
+                p,
+                s.workspace_path().as_deref(),
+            ),
+        ),
+        ShellDialog::Tasks => {
+            let (scope, description) = if s.route() == Route::Annotate {
+                (
+                    crate::tasks::TaskScope::Crop,
+                    "Background crop computations",
+                )
+            } else {
+                (
+                    crate::tasks::TaskScope::Analysis,
+                    "Background analysis computations",
+                )
+            };
+            let has_tasks = s.tasks.tasks.iter().any(|task| scope.includes(&task.kind));
+            let content = col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(crate::tasks::scoped_page(&s.tasks, p, scope));
+            (
+                "Tasks",
+                description,
+                if has_tasks { 580.0 } else { 294.0 },
+                content,
+            )
+        }
+    };
+    let panel = col()
+        .w_frac(0.94)
+        .max_w(520.0)
+        .h_frac(0.92)
+        .max_h(height)
+        .fill(p.t.card)
+        .border(1.0, p.t.card_border)
+        .role("dialog")
+        .label(title)
+        .modal(true, |s: &mut Desktop| s.shell.dialog = None)
+        .child(
+            col()
+                .w_full()
+                .padding(20.0)
+                .gap(8.0)
+                .border_sides([0.0, 0.0, 1.0, 0.0], p.t.separator)
+                .child(
+                    row()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(ui::heading(p, title))
+                        .child(
+                            ui::top_icon(p, "close-shell-dialog", "×", "Close")
+                                .on_press(|s: &mut Desktop| s.shell.dialog = None),
+                        ),
+                )
+                .child(ui::dim(p, description)),
+        )
+        .child(content);
+    modal_scrim("shell-dialog-scrim", panel)
+}
+
+fn modal_scrim(key: &'static str, panel: El) -> El {
+    el().key(key)
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color::BLACK.alpha(0.35))
+        .center()
+        .child(panel)
+}
+
+fn leave_dialog(s: &Desktop, p: Paint, leave: &LeavePrompt) -> El {
+    let workspace = s.workspace.path.is_some();
+    let (can_save, saving, error) = match s.route() {
+        Route::Metadata => (
+            s.metadata.can_save(workspace),
+            s.metadata.saving,
+            s.metadata.error.as_deref(),
+        ),
+        Route::Align => (
+            workspace && s.align.detection.is_some(),
+            s.align.saving,
+            s.align.save_error.as_deref(),
+        ),
+        _ => (
+            s.annotate.can_save(workspace),
+            false,
+            s.annotate.error.as_deref(),
+        ),
+    };
+    let busy = leave.save_token.is_some() || saving;
+    let mut dialog = ui::card(p, "leave-dialog")
+        .w_frac(0.94)
+        .max_w(520.0)
+        .padding(20.0)
+        .gap(12.0)
+        .border(1.0, p.t.card_border)
+        .role("dialog")
+        .label("Unsaved changes")
+        .modal(false, |s: &mut Desktop| s.shell.leave = None)
+        .child(ui::heading(p, "Unsaved changes"))
+        .child(ui::body(p, "Save your changes before leaving this step?"));
+    if let Some(error) = error {
+        dialog = dialog.child(ui::error(p, "leave-save-error", error));
+    }
+    dialog = dialog.child(
+        row()
+            .w_full()
+            .justify_end()
+            .gap(8.0)
+            .child(
+                ui::button(p, "leave-cancel", "Cancel", true, false)
+                    .on_press(|s: &mut Desktop| s.shell.leave = None),
+            )
+            .child(ui::press_if(
+                !busy,
+                ui::button(p, "leave-discard", "Skip Save", true, false),
+                |s, tx| s.discard_before_leaving(tx),
+            ))
+            .child(ui::press_if(
+                !busy && can_save,
+                ui::button(
+                    p,
+                    "leave-save",
+                    if busy { "Saving…" } else { "Save" },
+                    true,
+                    true,
+                ),
+                |s, _| s.save_before_leaving(),
+            )),
+    );
+    modal_scrim("leave-dialog-scrim", dialog)
+}
+
+fn crop_dialog(p: Paint, prompt: &CropPrompt) -> El {
+    let conflicts = prompt
+        .existing
+        .iter()
+        .map(|pos| format!("Pos{pos}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    modal_scrim(
+        "crop-dialog-scrim",
+        ui::card(p, "crop-confirmation")
+            .w_frac(0.94)
+            .max_w(520.0)
+            .padding(20.0)
+            .gap(12.0)
+            .border(1.0, p.t.card_border)
+            .role("dialog")
+            .label("Existing crops")
+            .modal(false, |s: &mut Desktop| s.shell.crop_prompt = None)
+            .child(ui::heading(p, "Existing crops"))
+            .child(ui::body(
+                p,
+                format!("These positions already have crops: {conflicts}."),
+            ))
+            .child(
+                row()
+                    .w_full()
+                    .justify_end()
+                    .gap(8.0)
+                    .child(
+                        ui::button(p, "crop-confirm-cancel", "Cancel", true, false)
+                            .on_press(|s: &mut Desktop| s.shell.crop_prompt = None),
+                    )
+                    .child(
+                        ui::button(p, "crop-confirm-skip", "Skip Existing", true, false)
+                            .on_press(|s: &mut Desktop| s.confirm_crop(false)),
+                    )
+                    .child(
+                        ui::button(p, "crop-confirm-overwrite", "Overwrite", true, true)
+                            .on_press(|s: &mut Desktop| s.confirm_crop(true)),
+                    ),
+            ),
+    )
+}
+
+const DEFAULT_THEME_ARGS: [&str; 2] = ["--theme", "light"];
+
 pub fn run() {
-    rune::run(AppSpec::<Desktop> {
+    let mut args: Vec<_> = std::env::args().skip(1).collect();
+    if !args.iter().any(|arg| arg == "--theme") {
+        args.extend(DEFAULT_THEME_ARGS.map(String::from));
+    }
+    rune::App::new(window_spec())
+        .modifier_keys()
+        .args(args)
+        .run();
+}
+
+pub fn run_mcp(with_window: bool) -> Result<(), String> {
+    use lisca_control::ControlHost;
+
+    let core = Arc::new(NativeRuntime::try_new().map_err(|error| error.to_string())?);
+    if !with_window {
+        return serve_mcp(&ControlHost::new(core));
+    }
+
+    let mut desktop = Desktop::with_native_core(core).open_env_workspace();
+    desktop.control.mcp.attached = true;
+    let host = desktop.control.host.clone();
+    let app = rune::App::new(window_spec())
+        .modifier_keys()
+        .init(move || desktop)
+        .args(DEFAULT_THEME_ARGS.map(String::from));
+    let app_handle = app.handle();
+    let (finished, result) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("lisca-mcp-stdio".to_string())
+        .spawn(move || {
+            let _ = finished.send(serve_mcp(&host));
+            app_handle.quit();
+        })
+        .map_err(|error| error.to_string())?;
+    app.try_run()?;
+    // Closing the window also ends the client session. A thread blocked on
+    // stdin must not delay process exit in that case.
+    result.try_recv().unwrap_or(Ok(()))
+}
+
+fn serve_mcp(host: &lisca_control::ControlHost) -> Result<(), String> {
+    lisca_control::serve_stdio(host, io::stdin().lock(), io::BufWriter::new(io::stdout()))
+        .map_err(|error| error.to_string())
+}
+
+fn window_spec() -> AppSpec<Desktop> {
+    #[cfg(not(target_os = "macos"))]
+    if let Err(error) =
+        rune::set_app_icon(include_bytes!("../../../../assets/brand/icon.png").as_slice())
+    {
+        eprintln!("LiSCA app icon: {error}");
+    }
+    AppSpec::<Desktop> {
+        // The same Outfit variable font shipped by the web theme, decompressed
+        // from the Latin rendition in @fontsource-variable/outfit.
+        fonts: &[include_bytes!("../assets/Outfit-Variable.ttf")],
+        families: ("Outfit Thin, sans-serif", "ui-monospace"),
         setup: Some(setup),
         poll: Some(Desktop::poll),
+        on_key: Some(Desktop::handle_key),
         ..AppSpec::new(TITLE, WINDOW_SIZE, Desktop::from_env, view)
-    });
+    }
 }
 
 #[cfg(test)]

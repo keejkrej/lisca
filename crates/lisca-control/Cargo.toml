@@ -5,7 +5,7 @@ publish = false
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Typed native operation catalog, workspace control gate, and loopback MCP listener for LiSCA."
+description = "Typed native operation catalog, workspace control gate, and stdio MCP for LiSCA."
 
 [lints]
 workspace = true
@@ -15,7 +15,6 @@ lisca-native = { path = "../lisca-native" }
 lisca-runtime = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 image.workspace = true

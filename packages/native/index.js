@@ -4,6 +4,8 @@ const native = loadNativeModule(resolveLibraryPath());
 
 /** Version of the exposed native operation surface. */
 export const interfaceVersion = native.interfaceVersion;
+/** Native MCP tool descriptors as JSON for browser WebMCP discovery. */
+export const webMcpToolDescriptors = native.webMcpToolDescriptors;
 // Workspace / assay
 export const openWorkspace = native.openWorkspace;
 export const readAssay = native.readAssay;

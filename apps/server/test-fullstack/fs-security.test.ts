@@ -514,6 +514,39 @@ describe("configured host directory policy", () => {
     expect(allowed.status).toBe(200);
     expect(existsSync(join(root, "new-workspace"))).toBe(true);
   });
+
+  it("switches between configured roots without exposing their parent", async () => {
+    const workspace = join(root, "workspace");
+    const source = join(root, "source");
+    mkdirSync(workspace);
+    mkdirSync(source);
+    const multiple = await buildHandler(
+      layerNativeApiWith(dummyBinding(), makeFsRootPolicy({ roots: [workspace, source] })),
+    );
+    try {
+      const start = await multiple.fetch(new Request("http://localhost/api/host/list"));
+      expect(start.status).toBe(200);
+      expect(await start.json()).toEqual({
+        path: null,
+        parent: null,
+        entries: [
+          { name: "workspace", path: workspace, isDirectory: true },
+          { name: "source", path: source, isDirectory: true },
+        ],
+      });
+
+      const readFolder = (path: string) =>
+        multiple.fetch(
+          new Request(`http://localhost/api/host/list?path=${encodeURIComponent(path)}`),
+        );
+      const listed = await readFolder(source);
+      expect(listed.status).toBe(200);
+      expect(await listed.json()).toMatchObject({ path: source, parent: "" });
+      expect((await readFolder(root)).status).toBe(422);
+    } finally {
+      await multiple.dispose();
+    }
+  });
 });
 
 describe("container default is loopback and rooted", () => {

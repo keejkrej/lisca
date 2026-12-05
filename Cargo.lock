@@ -2337,7 +2337,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "uuid",
 ]
 
 [[package]]
@@ -2362,10 +2361,12 @@ dependencies = [
 name = "lisca-napi"
 version = "0.1.0"
 dependencies = [
+ "lisca-control",
  "lisca-native",
  "napi",
  "napi-build",
  "napi-derive",
+ "serde_json",
 ]
 
 [[package]]

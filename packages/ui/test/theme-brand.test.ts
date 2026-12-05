@@ -48,15 +48,19 @@ describe("app brand tokens", () => {
     "utf8",
   );
 
-  it("keeps GFP biological-only and distinct from the LiSCA mint", () => {
+  it("keeps GFP biological-only and distinct from the UI accent", () => {
     expect(variables).toMatch(/--instrument-gfp:\s*#10b981;/);
     expect(variables).toMatch(/--destructive:\s*#dc2626;/);
-    expect(appBlock(variables, "lisca")).toMatch(/--lisca-brand:\s*#3ddc97;/);
+    expect(appBlock(variables, "lisca")).toMatch(/--lisca-brand:\s*#3b5cf6;/);
+    expect(appBlock(variables, "lisca")).toMatch(/--lisca-brand-foreground:\s*#ffffff;/);
     expect(appBlock(variables, "lisca")).not.toMatch(/#10b981/);
     expect(variables).not.toMatch(/\.dark\[data-lisca-app="lisca"\]/);
     expect(appBlock(variables, "lisca")).not.toMatch(/#dc2626/);
     expect(theme).toMatch(
-      /\[data-instrument-state-toggle\]\[aria-pressed="true"\] \{\r?\n  background-color: var\(--lisca-brand/,
+      /\[data-instrument-state-toggle\]\[aria-pressed="true"\] \{\s+background-color: var\(--selected\);\s+color: var\(--foreground\);\s*\}/,
+    );
+    expect(theme).toMatch(
+      /\.lisca-instrument-toggle-indicator\[data-state="on"\] \{\s+background-color: var\(--primary\);/,
     );
   });
 

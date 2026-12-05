@@ -215,7 +215,7 @@ export const ShellAgentActivity = Html.component({
               .attr("aria-hidden", "true")
               .class(
                 `size-2 shrink-0 rounded-full ${
-                  session.mode === "agent-running" ? "animate-pulse bg-primary" : "bg-amber-500"
+                  session.mode === "agent-running" ? "animate-pulse bg-lisca-brand" : "bg-amber-500"
                 }`,
               ),
             h.span

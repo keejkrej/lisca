@@ -1,11 +1,9 @@
 @import "./fonts.css";
-@import "tailwindcss";
+@import "tailwindcss" source(none);
 @import "@lisca/ui/theme.css";
 @custom-variant dark (&:where(.dark, .dark *));
-/* Automatic detection follows this file. pnpm links workspace packages through
-   node_modules, which Tailwind skips, and each app's Vite root does not include
-   them. Instrument classes (rail grids, lock buttons, task-center widths) have
-   to be listed here or they never reach the stylesheet. */
+/* The Bun host builds this stylesheet from the product and the shared views. */
+@source "./src";
 @source "../ui/src";
 @source "../instrument/src";
 
@@ -13,7 +11,7 @@
    whole shell — rails, top bar, and sheet together. */
 html,
 body,
-#root {
+#app {
   height: 100%;
   overflow: hidden;
   overscroll-behavior: none;

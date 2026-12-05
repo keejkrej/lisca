@@ -1,4 +1,4 @@
-//! Human/agent workspace control and the opt-in loopback MCP listener.
+//! Human/agent workspace control and desktop MCP client configuration.
 //!
 //! One [`ControlHost`] wraps the window's existing `Arc<NativeRuntime>`; the GUI
 //! and the MCP server therefore read and mutate exactly the same runtime and
@@ -7,17 +7,17 @@
 //! through `ControlHost::call_tool` as `Actor::Agent`.
 
 use std::{
+    io,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use rune::tok::{space, type_};
-use rune::{col, row, text, text_input, El, TextEdit, Tx};
+use rune::{col, row, text, El, Tx};
 
 use lisca_control::{
-    ControlHost, ControlMode, ControlTransition, McpConfig, McpServer, McpStatus, OperationKind,
-    WorkspaceControlStatus,
+    ControlHost, ControlMode, ControlTransition, OperationKind, WorkspaceControlStatus,
 };
 use lisca_native::{NativeInterface, NativeRuntime};
 
@@ -40,9 +40,8 @@ pub struct ControlState {
 }
 
 impl ControlState {
-    pub fn new(core: Arc<NativeRuntime>, mcp_config_path: Option<PathBuf>) -> Self {
+    pub fn new(core: Arc<NativeRuntime>) -> Self {
         let host = Arc::new(ControlHost::new(core));
-        let mcp = McpState::new(host.clone(), mcp_config_path);
         Self {
             host,
             current: None,
@@ -50,7 +49,7 @@ impl ControlState {
             error: None,
             last_action: None,
             active_since: None,
-            mcp,
+            mcp: McpState::default(),
         }
     }
 
@@ -187,10 +186,6 @@ impl ControlState {
             OperationKind::Mutation => {}
         }
     }
-
-    pub fn shutdown(&mut self) {
-        self.mcp.shutdown();
-    }
 }
 
 pub fn control_mode(mode: ControlMode) -> &'static str {
@@ -210,212 +205,49 @@ fn operation_kind(kind: OperationKind) -> &'static str {
     }
 }
 
-/// One opt-in loopback MCP server over the shared `ControlHost`.
+#[derive(Default)]
 pub struct McpState {
-    pub host: Arc<ControlHost>,
-    pub server: Option<McpServer>,
-    pub status: Option<McpStatus>,
-    pub error: Option<String>,
-    pub config_path: Option<PathBuf>,
-    pub enabled: bool,
-    pub port: TextEdit,
-    pub token: TextEdit,
-    pub reveal_token: bool,
-    last_copy: Option<String>,
-    token_regen: bool,
+    pub attached: bool,
+    copy_result: Option<Result<(), String>>,
 }
 
 impl McpState {
-    pub fn new(host: Arc<ControlHost>, config_path: Option<PathBuf>) -> Self {
-        let persisted = config_path
-            .as_deref()
-            .and_then(|path| std::fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice::<McpConfig>(&bytes).ok())
-            .unwrap_or_default();
-        let server = McpServer::new(host.clone(), persisted.clone(), config_path.clone());
-        server.restore();
-        let status = server.status();
-        if status.enabled {
-            if let Some(path) = &config_path {
-                let config = McpConfig {
-                    enabled: true,
-                    port: persisted.port,
-                    token: status.token.clone(),
-                };
-                let _ = write_mcp_config(path, &config);
-            }
-        }
-        let error = status.error.clone();
-        Self {
-            host,
-            server: Some(server),
-            enabled: status.enabled,
-            port: TextEdit::new(persisted.port.to_string()),
-            token: TextEdit::new(""),
-            reveal_token: false,
-            last_copy: None,
-            token_regen: false,
-            status: Some(status),
-            error,
-            config_path,
-        }
-    }
-
-    pub fn refresh(&mut self) -> bool {
-        let Some(server) = &self.server else {
-            return false;
-        };
-        let status = server.status();
-        let changed = self.status.as_ref() != Some(&status);
-        self.enabled = status.enabled;
-        self.error = status.error.clone();
-        self.status = Some(status);
-        changed
-    }
-
-    pub fn set_enabled(&mut self, enabled: bool) {
-        self.enabled = enabled;
-        self.apply();
-    }
-
-    pub fn apply(&mut self) {
-        let port = match self.port.text.trim().parse::<u16>() {
-            Ok(port) => port,
-            Err(_) => {
-                self.error = Some("MCP port must be a number from 0 to 65535.".to_string());
-                return;
-            }
-        };
-        let current_token = self
-            .status
-            .as_ref()
-            .map(|status| status.token.clone())
-            .unwrap_or_default();
-        let typed = self.token.text.trim().to_string();
-        let token = if self.token_regen {
-            String::new()
-        } else if typed.is_empty() {
-            current_token
-        } else {
-            typed
-        };
-        let config = McpConfig {
-            enabled: self.enabled,
-            port,
-            token,
-        };
-        if let Some(path) = &self.config_path {
-            if let Err(error) = write_mcp_config(path, &config) {
-                self.error = Some(error);
-                return;
-            }
-        }
-        // Stop and join the previous listener before binding a new port.
-        if let Some(server) = self.server.take() {
-            // `stop` leaves the persisted opt-in/port/token untouched; the new
-            // server is about to own the same config file.
-            server.stop();
-            drop(server);
-        }
-        let server = McpServer::new(self.host.clone(), config.clone(), self.config_path.clone());
-        let started = server.set_enabled(config.enabled);
-        self.status = Some(server.status());
-        self.error = started.err();
-        self.enabled = self
-            .status
-            .as_ref()
-            .map(|status| status.enabled)
-            .unwrap_or(false);
-        self.token = TextEdit::new("");
-        self.token_regen = false;
-        self.last_copy = None;
-        self.server = Some(server);
-    }
-
-    pub fn regenerate_token(&mut self) {
-        self.token_regen = true;
-        self.token = TextEdit::new("");
-        self.apply();
-    }
-
     pub fn copy_client_config(&mut self, tx: &mut Tx) {
-        let Some(status) = &self.status else {
-            self.error = Some("The MCP listener has no status yet.".to_string());
-            return;
-        };
-        let config = serde_json::json!({
-            "mcpServers": {
-                "lisca": {
-                    "type": "http",
-                    "url": status.url,
-                    "headers": { "Authorization": format!("Bearer {}", status.token) }
-                }
-            }
-        });
-        tx.copy(serde_json::to_string_pretty(&config).unwrap_or_default());
-        self.last_copy = Some("Client config copied".to_string());
+        self.copy_result = Some(
+            client_executable()
+                .map_err(|error| format!("Could not locate LiSCA: {error}"))
+                .and_then(|path| client_config(&path))
+                .map(|config| tx.copy(config)),
+        );
     }
+}
 
-    pub fn shutdown(&mut self) {
-        if let Some(server) = self.server.take() {
-            // Keep the persisted opt-in so a user's enabled listener comes back
-            // on the next launch; only the current thread/port is released.
-            server.stop();
-            drop(server);
+fn client_executable() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    #[cfg(target_os = "linux")]
+    if let (Some(image), Some(mount)) = (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR")) {
+        // The executable inside an AppImage's mount disappears when it exits.
+        if exe.starts_with(mount) {
+            return Ok(image.into());
         }
-        self.status = None;
     }
+    Ok(exe)
 }
 
-fn write_mcp_config(path: &Path, config: &McpConfig) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(config)
-        .map_err(|error| format!("could not serialize MCP settings: {error}"))?;
-    write_private_file(path, &bytes)
-}
-
-/// Persist MCP preferences so the bearer token is owner-only on Unix. Windows
-/// has no POSIX mode bits; the file is still written there through the same
-/// call so this never becomes a Unix-only feature.
-#[cfg(unix)]
-fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
-            .map_err(|error| format!("could not secure {}: {error}", parent.display()))?;
-    }
-    // Tighten a pre-existing file before truncating it so the token is never
-    // exposed under the process umask.
-    if path.exists() {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("could not secure {}: {error}", path.display()))?;
-    }
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|error| format!("could not save MCP settings to {}: {error}", path.display()))?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))
-        .map_err(|error| format!("could not secure {}: {error}", path.display()))?;
-    file.write_all(bytes)
-        .map_err(|error| format!("could not save MCP settings to {}: {error}", path.display()))?;
-    file.flush()
-        .map_err(|error| format!("could not save MCP settings to {}: {error}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
-    }
-    std::fs::write(path, bytes)
-        .map_err(|error| format!("could not save MCP settings to {}: {error}", path.display()))
+fn client_config(command: &Path) -> Result<String, String> {
+    let command = command
+        .to_str()
+        .ok_or_else(|| "The LiSCA executable path is not valid UTF-8.".to_string())?;
+    let config = serde_json::json!({
+        "mcpServers": {
+            "lisca": {
+                "type": "stdio",
+                "command": command,
+                "args": ["--mcp", "--window"]
+            }
+        }
+    });
+    serde_json::to_string_pretty(&config).map_err(|error| error.to_string())
 }
 
 pub fn control_card(s: &ControlState, p: Paint, workspace: Option<&str>) -> El {
@@ -423,7 +255,7 @@ pub fn control_card(s: &ControlState, p: Paint, workspace: Option<&str>) -> El {
         .child(ui::heading(p, "Workspace control"))
         .child(ui::dim(
             p,
-            "Rune edits run as Actor::Human through the same control register MCP tools use. An agent session can be paused, taken over, handed back, or stopped here.",
+            "In a window opened by an MCP client, you can pause agent work, take over, hand back, or stop.",
         ));
     let Some(workspace) = workspace else {
         return card.child(ui::dim(
@@ -598,147 +430,25 @@ pub fn control_card(s: &ControlState, p: Paint, workspace: Option<&str>) -> El {
 }
 
 pub fn mcp_card(s: &McpState, p: Paint) -> El {
-    let status = s.status.as_ref();
     let mut card = ui::card(p, "mcp-card")
-        .child(ui::heading(p, "MCP loopback"))
+        .child(ui::heading(p, "MCP"))
         .child(ui::dim(
             p,
-            "Off by default. The listener binds only 127.0.0.1 and requires its bearer token; no workspace files are exposed by a generic route.",
-        ));
-    card = card
-        .child(ui::field_row(
-            p,
-            "State",
-            match status {
-                Some(status) if status.running => format!("running · {} tools", status.tool_count),
-                Some(_) => "stopped".to_string(),
-                None => "not created".to_string(),
+            if s.attached {
+                "Connected over standard input and output."
+            } else {
+                "Add the configuration to your MCP client. The client opens a LiSCA window that shares its session."
             },
         ))
-        .child(ui::field_row(
-            p,
-            "URL",
-            status
-                .map(|status| status.url.clone())
-                .unwrap_or_else(|| "—".to_string()),
-        ))
-        .child(ui::field_row(
-            p,
-            "Catalog",
-            status
-                .map(|status| format!("v{}", status.catalog_version))
-                .unwrap_or_else(|| "—".to_string()),
-        ))
-        .child(ui::field_row(
-            p,
-            "Settings file",
-            s.config_path
-                .as_ref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_else(|| "in-memory only (no app config folder)".to_string()),
+        .child(ui::press_if(
+            true,
+            ui::button(p, "mcp-copy", "Copy client config", true, false),
+            |s, tx| s.copy_mcp_config(tx),
         ));
-
-    card = card.child(
-        row()
-            .w_full()
-            .gap(space::S2)
-            .child(ui::press_if(
-                true,
-                ui::button(p, "mcp-enable", "Enable MCP", true, true),
-                |s, _| s.enable_mcp(),
-            ))
-            .child(ui::press_if(
-                true,
-                ui::button(p, "mcp-disable", "Disable MCP", true, false),
-                |s, _| s.disable_mcp(),
-            ))
-            .child(ui::press_if(
-                true,
-                ui::button(p, "mcp-regenerate", "Regenerate token", true, false),
-                |s, _| s.regenerate_mcp_token(),
-            )),
-    );
-
-    card = card.child(
-        row()
-            .w_full()
-            .gap(space::S2)
-            .child(
-                text_input(&s.port, type_::BODY.mono())
-                    .key("mcp-port")
-                    .label("Loopback port (0 = ephemeral)")
-                    .single_line()
-                    .w(140.0)
-                    .padding(space::S2)
-                    .radius(6.0)
-                    .fill(p.t.bg)
-                    .border(1.0, p.t.card_border)
-                    .on_edit(|s: &mut crate::Desktop| &mut s.control.mcp.port),
-            )
-            .child(ui::press_if(
-                true,
-                ui::button(p, "mcp-apply", "Apply port / token", true, false),
-                |s, _| s.apply_mcp_settings(),
-            ))
-            .child(ui::press_if(
-                true,
-                ui::button(p, "mcp-copy", "Copy client config", true, false),
-                |s, tx| s.copy_mcp_config(tx),
-            )),
-    );
-    card = card.child(
-        text_input(&s.token, type_::BODY.mono())
-            .key("mcp-token")
-            .label("Bearer token override")
-            .secure()
-            .single_line()
-            .w_full()
-            .padding(space::S2)
-            .radius(6.0)
-            .fill(p.t.bg)
-            .border(1.0, p.t.card_border)
-            .on_edit(|s: &mut crate::Desktop| &mut s.control.mcp.token),
-    );
-    if let Some(status) = status {
-        let token = if s.reveal_token {
-            status.token.clone()
-        } else {
-            "••••••••••••••••••••••••".to_string()
-        };
-        card = card
-            .child(ui::field_row(p, "Bearer token", token))
-            .child(
-                row().w_full().gap(space::S2)
-                    .child(ui::press_if(
-                        true,
-                        ui::button(
-                            p,
-                            "mcp-reveal",
-                            if s.reveal_token { "Hide token" } else { "Reveal token" },
-                            true,
-                            false,
-                        ),
-                        |s, _| s.toggle_mcp_token(),
-                    ))
-                    .child(ui::dim(
-                        p,
-                        "The token is persisted only in the app config file, never in a workspace or ordinary log.",
-                    )),
-            )
-            .child(ui::status(
-                p,
-                "mcp-auth",
-                format!(
-                    "Authorization: Bearer {}",
-                    if s.reveal_token { status.token.as_str() } else { "<hidden>" }
-                ),
-            ));
-    }
-    if let Some(copy) = &s.last_copy {
-        card = card.child(ui::status(p, "mcp-copied", copy.clone()));
-    }
-    if let Some(error) = &s.error {
-        card = card.child(ui::error(p, "mcp-error", error.clone()));
+    match &s.copy_result {
+        Some(Ok(())) => card = card.child(ui::status(p, "mcp-copied", "Client config copied")),
+        Some(Err(error)) => card = card.child(ui::error(p, "mcp-error", error.clone())),
+        None => {}
     }
     card
 }
@@ -754,40 +464,15 @@ mod tests {
     }
 
     #[test]
-    fn mcp_defaults_are_off_and_tokens_are_not_hydrated_into_the_editor() {
-        let core = Arc::new(NativeRuntime::try_new().expect("runtime"));
-        let state = McpState::new(Arc::new(ControlHost::new(core)), None);
-        let status = state.status.as_ref().expect("status");
-        assert!(!status.enabled);
-        assert!(!status.running);
-        assert!(status.token.len() >= 64);
-        assert!(state.token.text.is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn mcp_settings_file_and_parent_are_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let temp = tempfile::tempdir().expect("temp");
-        let path = temp.path().join("app-config").join("mcp.json");
-        std::fs::create_dir_all(path.parent().expect("parent")).expect("config dir");
-        std::fs::write(&path, b"{}").expect("seed config");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
-            .expect("loosen seed");
-
-        write_mcp_config(&path, &McpConfig::default()).expect("write config");
-
-        let file = std::fs::metadata(&path).expect("file metadata");
-        let file_mode = file.permissions().mode();
-        assert!(file.file_type().is_file());
-        assert_eq!(file_mode & 0o170000, 0o100000, "regular file type bits");
-        assert_eq!(file_mode & 0o777, 0o600, "owner-only file mode");
-
-        let dir = std::fs::metadata(path.parent().expect("parent")).expect("dir metadata");
-        let dir_mode = dir.permissions().mode();
-        assert!(dir.file_type().is_dir());
-        assert_eq!(dir_mode & 0o170000, 0o040000, "directory type bits");
-        assert_eq!(dir_mode & 0o777, 0o700, "owner-only directory mode");
+    fn copied_config_launches_the_window_in_the_stdio_session() {
+        let exe = Path::new(r"C:\Program Files\LiSCA\lisca-rune.exe");
+        let config = client_config(exe).expect("serialize client config");
+        let value: serde_json::Value = serde_json::from_str(&config).expect("read client config");
+        assert_eq!(
+            value["mcpServers"]["lisca"],
+            serde_json::json!({
+                "type": "stdio", "command": exe, "args": ["--mcp", "--window"]
+            })
+        );
     }
 }

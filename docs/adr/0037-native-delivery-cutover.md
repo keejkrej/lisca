@@ -37,7 +37,12 @@ slice beside a legacy product:
 - **MCP:** the derived `@lisca/mcp` package and its OpenAPI-generated tool
   catalog are retired. Native control and any future agent surface are owned by
   the native core/control crate, not by a second host process that mirrors a
-  legacy HTTP document.
+  legacy HTTP document. Hosted LiSCA registers a read-only workflow subset with
+  the browser's WebMCP API. It takes tool descriptors from `lisca-control` and
+  calls the same filesystem-scoped product APIs as the web UI. The MCP client
+  launches the installed desktop binary with `--mcp` to reach native control over
+  stdio. This command runs independently of the desktop window and opens no TCP
+  listener. It supersedes the desktop MCP transport in ADR-0035.
 - **Delivery:** Docker runs the Bun host on loopback behind a same-container
   nginx listener. Nginx proxies the whole product to Bun; it does not serve an
   SPA, synthetic `/index.html`, or retired protocol prefixes. The desktop

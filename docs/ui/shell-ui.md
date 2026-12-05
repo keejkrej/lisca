@@ -7,9 +7,9 @@ how the shell modules implement that contract; it does not define app-specific a
 
 ## Theme
 
-Edit colors in `packages/design-tokens/src/tokens.ts`, then run `pnpm --filter @lisca/design-tokens generate`. `packages/ui/theme.css` keeps the `z-*` component classes (button, input, field, select, toggle, etc.) and imports the generated variables.
+The OpenCode colors shared by the web and native shells live in `packages/design-tokens/src/opencode-palette.json`. `packages/design-tokens/src/tokens.ts` maps them to web tokens. Run `pnpm --filter @lisca/design-tokens generate` after edits. `packages/ui/theme.css` imports the generated variables and defines the component classes.
 
-LiSCA sets `data-lisca-app` on the document root so `--primary`, `--ring`, and `--sidebar-primary` resolve to its brand color. GFP (`--instrument-gfp`) and destructive stay separate from brand chrome.
+LiSCA sets `data-lisca-app` on the document root. Primary actions use the neutral contrast surface. Neutral fills and checks mark selection. `--ring` follows the active scheme's keyboard focus color, and `--instrument-gfp` marks GFP signal.
 
 Do not scatter layout tint tokens (`railChrome`, `panel`, `stat`, etc.); shell surfaces use `background` + `border`.
 
@@ -64,7 +64,7 @@ Every stage reuses the same component rules, names, and order.
 
 ### LiSCA help and Expert
 
-LiSCA’s top-bar information button opens the page's quick guide. The right rail contains controls rather than a duplicate Instruction section. Expert mode is a workspace-level setting: render its compact checkmark toggle (Show/Edit family: persistent indicator, `aria-pressed`, brand fill when on) in the LiSCA top bar only on routes with an expert body. Place it immediately after Tasks in the left cluster; the right cluster contains the server alert (only when unreachable), information button, settings, and theme. Never put Expert at the bottom of a scrolling rail.
+LiSCA’s top-bar information button opens the page's quick guide. The right rail contains controls rather than a duplicate Instruction section. Expert mode is a workspace-level setting. Use the same persistent indicator and neutral pressed surface as Show and Edit. Place the toggle immediately after Tasks in the left cluster on routes with an expert body; the right cluster contains the server alert (only when unreachable), information button, settings, and theme. Never put Expert at the bottom of a scrolling rail.
 
 The LiSCA Align basic rail shows Navigation (Channel and Frame), Contrast, Grid, Tool, Selection, and
 Action. Expert adds Position, Z, Geometry, and Drift. The Annotate basic rail shows Navigation

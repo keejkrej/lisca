@@ -16,6 +16,8 @@ same `@lisca/web-app` root and `FullstackApi` port.
 | `/annotate?workspace=<path>`                                                       | Annotate stage                                                   |
 | `/analysis?workspace=<path>`                                                       | Analysis and result inspection                                   |
 | `/client.js`                                                                       | Bun-built browser bundle for the same root and routes            |
+| `/client.css`                                                                      | Compiled LiSCA product theme with Outfit fonts                   |
+| `/favicon.ico`                                                                     | LiSCA browser icon                                               |
 | `GET /api/workspace`                                                               | Browser transport: workspace overview                            |
 | `GET/POST /api/assay`                                                              | Browser transport: complete `assay.json` read and validated save |
 | `GET /api/source`                                                                  | Browser transport: source axes and display labels                |
@@ -27,6 +29,21 @@ same `@lisca/web-app` root and `FullstackApi` port.
 
 Everything is under the product's own root or `/api`. The host never serves a
 Vite SPA, calls `/app/*`, uses Tauri IPC, or mirrors a generated OpenAPI client.
+
+Native source, frame, grid detection, crop planning, and analysis starts
+get a 120-second Bun inactivity limit to account for slower bind mounts.
+The Docker nginx read limit is one hour, so the shorter Bun limit governs
+these requests.
+
+## Browser WebMCP
+
+Open the deployed LiSCA page in a Chromium-based browser with WebMCP enabled.
+Use the local loopback URL `http://127.0.0.1:18767` or HTTPS for a LAN address.
+LiSCA registers read-only workspace status, crop inspection, annotation, analysis,
+and task tools through `document.modelContext`.
+Inspect or execute them from the browser's WebMCP tooling. Supply paths as seen
+by the Docker container, such as `/root/workspace/my-workspace` or a source under
+`/root/source`. Tool calls use the same path policy and product APIs as the UI.
 
 ## Filesystem access policy
 
@@ -62,6 +79,10 @@ bun run test:fullstack     # deterministic Bun test entrypoint
 bun run typecheck:fullstack
 ```
 
+Run `pnpm build` from the repository root to write `client.js`, `client.css`,
+and `favicon.ico` to `apps/server/dist`. The host test exercises the same build
+and verifies the served layout utilities, embedded Outfit faces, and browser icon.
+
 `@lisca/native` must be built first, from the repository root:
 
 ```sh
@@ -88,6 +109,9 @@ skipping. Without the addon the host still starts and the page shows a typed
   serialized into `#state`; hydration adopts it. `client.js` is built from
   `apps/server/src/fullstack/client-entry.ts` with `Bun.build` and hydrates
   `#app` with `BrowserRouter` plus the HTTP port.
+- Tailwind compiles `@lisca/web-app/app.css` against the product, shell, and
+  instrument sources. Bun bundles the resulting CSS and embeds the local Outfit
+  WOFF2 assets in `/client.css`.
 - Metadata keeps the complete document in the Query result and the editable
   form in the component Model. Save commands serialize the canonical contract
   and reject invalid documents before calling the host. A missing native save
@@ -106,8 +130,8 @@ skipping. Without the addon the host still starts and the page shows a typed
   binary transport, PNG mask decode/encode, brush/eraser/opacity/undo Model
   state, atomic annotation save, SSR hydration and click tests.
 - Analysis/Tasks: analysis start and progress over the shared native runtime
-  host, task list/detail/cancel/dismiss and step cancel/retry, result manifest
-  links with PNG/SVG previews through the workspace-scoped Bun file route.
+  host, task list/detail/cancel/dismiss and step cancel/retry, grouped PNG/SVG
+  result previews and workspace-scoped file links, and browser PDF export.
 
 ## Known gaps
 
@@ -120,7 +144,3 @@ skipping. Without the addon the host still starts and the page shows a typed
   cancel/apply, and the filtered bbox CSV.
 - A controlled 32x32, two-Position, six-frame `skipSegment` transfection fixture
   now completes real native crop + analysis and writes result artifacts.
-- Result previews cover PNG/SVG and safe CSV/PDF downloads; old chart/PDF
-  composition surfaces are not ported.
-- The CSS in `document.ts` is a small functional stylesheet, not the Tailwind
-  product theme. Visual parity is not claimed here.

@@ -13,6 +13,8 @@ import {
   FrameUnreadable,
   HostDirectorySchema,
   HostUnavailable,
+  InferenceStatusSchema,
+  NativeUnavailable,
   SaveAssayResultSchema,
   SourceInspectionSchema,
   SourceUnreadable,
@@ -100,6 +102,18 @@ export const layerFullstackHttp = (
 
       const get = (path: string, urlParams?: Record<string, string>) =>
         http.get(path, urlParams === undefined ? undefined : { urlParams });
+
+      const readInferenceStatus: HostApi["readInferenceStatus"] = () =>
+        get(`${API_PREFIX}/inference/health`).pipe(
+          Effect.flatMap((response) =>
+            response.status === 200
+              ? HttpClientResponse.schemaBodyJson(InferenceStatusSchema)(response)
+              : Effect.fail(new Error("Inference status unavailable")),
+          ),
+          Effect.mapError(
+            () => new NativeUnavailable({ reason: "The inference status could not be read." }),
+          ),
+        );
 
       const readWorkspace: HostApi["readWorkspace"] = (workspacePath) =>
         get(`${API_PREFIX}/workspace`, { workspace: workspacePath })
@@ -1102,6 +1116,7 @@ export const layerFullstackHttp = (
       // Re-exported so a test or host can encode a fixture with the same container.
       void encodeFrame;
       return FullstackApi.of({
+        readInferenceStatus,
         readWorkspace,
         readAssayDocument,
         saveAssayDocument,

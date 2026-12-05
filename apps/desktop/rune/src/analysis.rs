@@ -5,13 +5,18 @@
 //! invents a result when the manifest is empty or when label-free inference has
 //! no configured provider.
 
+use std::collections::BTreeMap;
+use std::io::BufReader;
+use std::path::Path;
+
 use rune::tok::{space, type_};
-use rune::{col, row, text, El, ScrollSpec};
+use rune::{col, el, row, text, El, Pixels, ScrollSpec};
 
 use lisca_native::runtime::{
     AnalysisFileV1, AnalysisProgressV1, AnalysisStageV1, AnalysisStatusV1, InferenceHealthV1,
     TaskDetailV1,
 };
+use lisca_native::NativeError;
 
 use crate::ui::{self, Paint};
 
@@ -38,6 +43,142 @@ pub struct AnalysisState {
 
     pub inference: Option<InferenceHealthV1>,
     pub inference_error: Option<String>,
+    plot: PlotState,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlotSection {
+    Traces,
+    Summary,
+    Viability,
+    Area,
+    Fit,
+    Auc,
+    Parameters,
+    Comparison,
+}
+
+impl PlotSection {
+    const ORDER: [Self; 8] = [
+        Self::Traces,
+        Self::Summary,
+        Self::Viability,
+        Self::Area,
+        Self::Fit,
+        Self::Auc,
+        Self::Parameters,
+        Self::Comparison,
+    ];
+
+    fn for_file(file: &AnalysisFileV1) -> Option<Self> {
+        let name = file.file_name.to_ascii_lowercase();
+        let name = name.strip_suffix(".png")?;
+        Some(if name == "auc" {
+            Self::Auc
+        } else if matches!(
+            name,
+            "survival_curve" | "kill_curve" | "death_times" | "viability"
+        ) {
+            Self::Viability
+        } else if name.contains("_vs_") {
+            Self::Comparison
+        } else if name.contains("summary") {
+            Self::Summary
+        } else if name.starts_with("area") {
+            Self::Area
+        } else if name.contains("fit") {
+            Self::Fit
+        } else if name.contains("traces") {
+            Self::Traces
+        } else {
+            Self::Parameters
+        })
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Traces => "Traces",
+            Self::Summary => "Traces summary",
+            Self::Viability => "Viability",
+            Self::Area => "Mask area",
+            Self::Fit => "Traces fit",
+            Self::Auc => "AUC",
+            Self::Parameters => "Parameters",
+            Self::Comparison => "Parameters comparison",
+        }
+    }
+}
+
+#[derive(Default)]
+struct PlotState {
+    section: Option<PlotSection>,
+    generation: u64,
+    requested: Option<String>,
+    images: BTreeMap<String, PlotImage>,
+}
+
+#[derive(Default)]
+struct PlotImage {
+    token: Option<u64>,
+    error: Option<String>,
+    size: Option<(u32, u32)>,
+    pixels: Option<Pixels>,
+}
+
+pub struct PlotPreview {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+/// Read an existing PNG result on the background worker and ship only its
+/// pixels to Rune. Plot paths may come from older workspace manifests.
+pub fn decode_plot(workspace: &str, path: &str) -> Result<PlotPreview, NativeError> {
+    let workspace = Path::new(workspace)
+        .canonicalize()
+        .map_err(|error| NativeError::io(format!("Open workspace: {error}")))?;
+    let results = workspace
+        .join("results")
+        .canonicalize()
+        .map_err(|error| NativeError::io(format!("Open results: {error}")))?;
+    let candidate = Path::new(path);
+    let path = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        workspace.join(candidate)
+    };
+    let path = path
+        .canonicalize()
+        .map_err(|error| NativeError::io(format!("Open plot: {error}")))?;
+    if !results.starts_with(&workspace) || !path.starts_with(&results) {
+        return Err(NativeError::invalid_input(
+            "Plot must be inside the workspace results folder.",
+        ));
+    }
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+    {
+        return Err(NativeError::invalid_input("Expected a PNG result."));
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|error| NativeError::io(format!("Open plot: {error}")))?;
+    let mut reader = image::ImageReader::with_format(BufReader::new(file), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let rgba = reader
+        .decode()
+        .map_err(|error| NativeError::io(format!("Decode plot: {error}")))?
+        .into_rgba8();
+    let (width, height) = rgba.dimensions();
+    Ok(PlotPreview {
+        width,
+        height,
+        rgba: rgba.into_raw(),
+    })
 }
 
 impl AnalysisState {
@@ -174,6 +315,96 @@ impl AnalysisState {
     pub fn can_start(&self, workspace: bool) -> bool {
         workspace && !self.active() && !self.starting
     }
+
+    fn sections(&self) -> impl Iterator<Item = PlotSection> + '_ {
+        PlotSection::ORDER.into_iter().filter(|section| {
+            self.manifest
+                .iter()
+                .any(|file| PlotSection::for_file(file) == Some(*section))
+        })
+    }
+
+    fn plotted_files(&self, section: PlotSection) -> impl Iterator<Item = &AnalysisFileV1> {
+        self.manifest
+            .iter()
+            .filter(move |file| PlotSection::for_file(file) == Some(section))
+    }
+
+    fn select_section(&mut self, section: PlotSection) {
+        self.plot.section = Some(section);
+        self.plot.restart_gallery();
+    }
+
+    pub(crate) fn preview_request(&mut self, token: u64, force: bool) -> Option<String> {
+        let section = self
+            .plot
+            .section
+            .filter(|section| self.sections().any(|item| item == *section))
+            .or_else(|| self.sections().next());
+        if force || self.plot.section != section {
+            self.plot.restart_gallery();
+        }
+        self.plot.section = section;
+        let section = section?;
+        let requested = self.plot.requested.take();
+        let path = match requested {
+            Some(path) => self
+                .plotted_files(section)
+                .find(|file| file.path == path)?
+                .path
+                .clone(),
+            None => self.plotted_files(section).next()?.path.clone(),
+        };
+        let preview = self.plot.images.entry(path.clone()).or_default();
+        if preview.token.is_some() || preview.pixels.is_some() || preview.error.is_some() {
+            return None;
+        }
+        preview.token = Some(token);
+        Some(path)
+    }
+
+    pub(crate) fn accept_preview(
+        &mut self,
+        token: u64,
+        result: Result<PlotPreview, NativeError>,
+    ) -> bool {
+        let Some(preview) = self
+            .plot
+            .images
+            .values_mut()
+            .find(|image| image.token == Some(token))
+        else {
+            return false;
+        };
+        preview.token = None;
+        match result {
+            Ok(plot) => {
+                let image = Pixels::new();
+                image.set(plot.width, plot.height, plot.rgba);
+                preview.pixels = Some(image);
+                preview.size = Some((plot.width, plot.height));
+            }
+            Err(error) => preview.error = Some(error.to_string()),
+        }
+        true
+    }
+}
+
+impl PlotState {
+    fn restart_gallery(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.requested = None;
+        self.images.clear();
+    }
+
+    fn leave_viewport(&mut self, path: &str) {
+        if let Some(preview) = self.images.get_mut(path) {
+            // Keep the measured aspect ratio for stable scrolling while
+            // dropping the pixel buffer and fencing any outstanding reply.
+            preview.token = None;
+            preview.pixels = None;
+        }
+    }
 }
 
 /// The runtime reports `progress` in `0..=100`. Keep the source value and only
@@ -211,7 +442,12 @@ fn analysis_stage(stage: AnalysisStageV1) -> &'static str {
     }
 }
 
-pub fn view(s: &AnalysisState, p: Paint, workspace: Option<&str>, assay_type: Option<&str>) -> El {
+fn results_document(
+    s: &AnalysisState,
+    p: Paint,
+    workspace: Option<&str>,
+    assay_type: Option<&str>,
+) -> El {
     let Some(workspace) = workspace else {
         return ui::card(p, "analysis-empty")
             .child(ui::heading(p, "Analysis"))
@@ -219,35 +455,14 @@ pub fn view(s: &AnalysisState, p: Paint, workspace: Option<&str>, assay_type: Op
     };
     let mut content = col().w_full().gap(space::S3);
 
-    content = content.child(
-        ui::card(p, "analysis-run")
-            .child(ui::heading(p, "Assay pipeline"))
-            .child(ui::field_row(
-                p,
-                "Workspace",
-                format!("{} · {}", workspace, assay_type.unwrap_or("no assay type")),
-            ))
-            .child(row().w_full().gap(space::S2)
-                .child(ui::press_if(
-                    s.can_start(true),
-                    ui::button(p, "analysis-start", "Start analysis", true, true),
-                    |s, _| s.start_analysis(),
-                ))
-                .child(ui::press_if(
-                    s.active(),
-                    ui::button(p, "analysis-cancel", "Cancel run", true, false),
-                    |s, _| s.cancel_analysis(),
-                ))
-                .child(ui::press_if(
-                    true,
-                    ui::button(p, "analysis-refresh-results", "Refresh results", true, false),
-                    |s, _| s.refresh_analysis_results(),
-                )))
-            .child(ui::dim(
-                p,
-                "The DAG is built and run by the shared runtime host. This page only projects its task and result files; it does not reimplement a stage.",
-            )),
-    );
+    if let Some(section) = s.plot.section {
+        content = content.child(plot_view(s, p, section));
+    } else {
+        content = content.child(ui::heading(p, "Analysis")).child(ui::dim(
+            p,
+            format!("{} · {}", workspace, assay_type.unwrap_or("No assay")),
+        ));
+    }
 
     if let Some(progress) = &s.progress {
         content = content.child(
@@ -349,6 +564,108 @@ pub fn view(s: &AnalysisState, p: Paint, workspace: Option<&str>, assay_type: Op
     content = content.child(results_view(s, p));
     content = content.child(label_free_view(s, p));
     content
+}
+
+fn plot_view(s: &AnalysisState, p: Paint, section: PlotSection) -> El {
+    let mut gallery = col().w_full().min_w(0.0).gap(24.0).child(
+        ui::heading(p, section.label())
+            .font(rune::TextStyle::new(24.0, 600.0).lh(32.0).tracking(-0.48)),
+    );
+    let mut groups: Vec<(Option<&str>, Vec<&AnalysisFileV1>)> = Vec::new();
+    for file in s.plotted_files(section) {
+        let kind = sample_folder(&file.path).map(|_| file.file_name.as_str());
+        if let Some((_, group)) = groups.iter_mut().find(|(key, _)| *key == kind) {
+            group.push(file);
+        } else {
+            groups.push((kind, vec![file]));
+        }
+    }
+    groups.sort_by_key(|(name, _)| *name);
+    for (name, mut files) in groups {
+        files.sort_by_key(|file| (sample_folder(&file.path).unwrap_or_default(), &file.path));
+        let title = name.map_or_else(|| "All samples".into(), plot_title);
+        let mut group = col().w_full().gap(16.0).child(ui::body(p, title));
+        let two_columns = name.is_some() && files.len() > 1;
+        if two_columns {
+            for pair in files.chunks(2) {
+                let mut line = row().w_full().gap(16.0);
+                for file in pair {
+                    line = line.child(plot_panel(s, p, file).grow(1.0));
+                }
+                if pair.len() == 1 {
+                    line = line.child(el().grow(1.0));
+                }
+                group = group.child(line);
+            }
+        } else {
+            for file in files {
+                group = group.child(plot_panel(s, p, file).w_full());
+            }
+        }
+        gallery = gallery.child(group);
+    }
+    gallery
+}
+
+fn plot_title(name: &str) -> String {
+    let stem = name.strip_suffix(".png").unwrap_or(name);
+    match stem {
+        "traces" => "Intensity traces".into(),
+        "traces_shared_y" => "Intensity traces (shared y)".into(),
+        "traces_summary" => "Intensity summary".into(),
+        "traces_summary_shared_y" => "Intensity summary (shared y)".into(),
+        "area" => "Mask area".into(),
+        "area_shared_y" => "Mask area (shared y)".into(),
+        "auc" => "Area under the curve".into(),
+        _ => stem.replace('_', " "),
+    }
+}
+
+fn plot_panel(s: &AnalysisState, p: Paint, file: &AnalysisFileV1) -> El {
+    let state = s.plot.images.get(&file.path);
+    let sample = sample_folder(&file.path);
+    let title = sample.map_or_else(|| plot_title(&file.file_name), str::to_string);
+    let generation = s.plot.generation;
+    let path = file.path.clone();
+    let mut panel = col()
+        .min_w(0.0)
+        .gap(space::S2)
+        .key(format!("analysis-plot-panel-{generation}-{path}"))
+        .child(ui::dim(p, title))
+        .on_visible(move |state: &mut crate::Desktop, visible, _| {
+            if state.analysis.plot.generation != generation {
+                return;
+            }
+            if visible {
+                state.analysis.plot.requested = Some(path.clone());
+                state.load_analysis_preview(false);
+            } else {
+                state.analysis.plot.leave_viewport(&path);
+            }
+        });
+    if let Some(error) = state.and_then(|image| image.error.as_ref()) {
+        return panel.child(ui::error(p, "analysis-plot-error", error.clone()));
+    }
+    let size = state.and_then(|image| image.size).unwrap_or((700, 600));
+    let aspect = size.0 as f32 / size.1.max(1) as f32;
+    let mut image = el().w_full().aspect_ratio(aspect);
+    if let Some(pixels) = state.and_then(|image| image.pixels.as_ref()) {
+        image = image
+            .pixels(pixels)
+            .role("img")
+            .label(plot_title(&file.file_name));
+    } else {
+        image = image.fill(p.t.control_track);
+    }
+    panel = panel.child(image);
+    panel
+}
+
+fn sample_folder(path: &str) -> Option<&str> {
+    let mut parts = path.rsplit(['/', '\\']);
+    let _filename = parts.next()?;
+    let sample = parts.next()?;
+    (parts.next() == Some("results")).then_some(sample)
 }
 
 fn results_view(s: &AnalysisState, p: Paint) -> El {
@@ -458,7 +775,7 @@ fn label_free_view(s: &AnalysisState, p: Paint) -> El {
 fn step_color(p: Paint, status: &str) -> rune::Color {
     match status {
         "failed" | "cancelled" => ui_error_color(),
-        "completed" => p.accent,
+        "completed" => p.t.success,
         _ => p.t.text_secondary,
     }
 }
@@ -467,14 +784,86 @@ fn ui_error_color() -> rune::Color {
     rune::oklch(0.62, 0.19, 24.0)
 }
 
-pub fn page(s: &AnalysisState, p: Paint, workspace: Option<&str>, assay_type: Option<&str>) -> El {
-    col()
+pub(crate) fn select_view_shortcut(state: &mut crate::Desktop, index: usize) -> bool {
+    let Some(section) = state.analysis.sections().nth(index) else {
+        return false;
+    };
+    select_view(state, section);
+    true
+}
+
+fn select_view(state: &mut crate::Desktop, section: PlotSection) {
+    if state.analysis.plot.section != Some(section) {
+        state.analysis.select_section(section);
+        state.load_analysis_preview(false);
+    }
+}
+
+fn actions(s: &AnalysisState, p: Paint, workspace: bool) -> El {
+    let mut rail = col().w_full().gap(16.0);
+    let mut views = ui::rail_section(p, "analysis-view", "View");
+    let mut has_views = false;
+    for (index, section) in s.sections().enumerate() {
+        has_views = true;
+        views = views.child(ui::press_if(
+            true,
+            ui::chip(
+                p,
+                format!("analysis-view-{index}"),
+                format!("{} ({})", section.label(), index + 1),
+                s.plot.section == Some(section),
+            )
+            .w_full()
+            .shortcut_hint((index + 1).to_string()),
+            move |state, _| select_view(state, section),
+        ));
+    }
+    if has_views {
+        rail = rail.child(views);
+    }
+    rail.child(
+        ui::rail_section(p, "analysis-actions", "Action")
+            .child(ui::press_if(
+                s.can_start(workspace),
+                ui::button(p, "analysis-start", "Start analysis", true, !has_views).w_full(),
+                |s, _| s.start_analysis(),
+            ))
+            .child(ui::press_if(
+                s.active(),
+                ui::button(p, "analysis-cancel", "Cancel run", true, false).w_full(),
+                |s, _| s.cancel_analysis(),
+            ))
+            .child(ui::press_if(
+                workspace,
+                ui::button(
+                    p,
+                    "analysis-refresh-results",
+                    "Refresh results",
+                    true,
+                    false,
+                )
+                .w_full(),
+                |s, _| s.refresh_analysis_results(),
+            )),
+    )
+}
+
+pub fn stage(
+    s: &AnalysisState,
+    p: Paint,
+    workspace: Option<&str>,
+    assay_type: Option<&str>,
+) -> ui::Stage {
+    let document = col()
         .key("analysis-page")
         .w_full()
+        .h_full()
         .min_h(0.0)
-        .gap(space::S3)
+        .px(24.0)
+        .py(32.0)
         .scroll(ScrollSpec::default())
-        .child(view(s, p, workspace, assay_type))
+        .child(results_document(s, p, workspace, assay_type));
+    ui::Stage::instrument(document, actions(s, p, workspace.is_some()))
 }
 
 #[cfg(test)]
@@ -574,6 +963,60 @@ mod tests {
         };
         assert!(state.accept_manifest(2, vec![file]));
         assert_eq!(state.manifest.len(), 1);
+    }
+
+    #[test]
+    fn preview_reads_real_plot_pixels_only_inside_results() {
+        let workspace = tempfile::tempdir().unwrap();
+        let base = workspace.path();
+        let results = base.join("results");
+        std::fs::create_dir(&results).unwrap();
+        let image = image::RgbaImage::from_pixel(2, 1, image::Rgba([1, 2, 3, 255]));
+        image.save(results.join("traces.png")).unwrap();
+        image.save(base.join("outside.png")).unwrap();
+
+        let preview = decode_plot(base.to_str().unwrap(), "results/traces.png").unwrap();
+        assert_eq!((preview.width, preview.height), (2, 1));
+        assert_eq!(preview.rgba, [1, 2, 3, 255, 1, 2, 3, 255]);
+        assert!(decode_plot(base.to_str().unwrap(), "results/../outside.png").is_err());
+    }
+
+    #[test]
+    fn changing_the_plot_section_rejects_an_earlier_preview_reply() {
+        let mut s = AnalysisState::default();
+        s.manifest = ["results/traces.png", "results/auc.png"]
+            .into_iter()
+            .map(|path| AnalysisFileV1 {
+                csv: String::new(),
+                file_name: Path::new(path)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string(),
+                kind: "plot".to_string(),
+                path: path.into(),
+            })
+            .collect();
+        assert_eq!(
+            s.preview_request(1, false).as_deref(),
+            Some("results/traces.png")
+        );
+        s.select_section(PlotSection::Auc);
+        assert_eq!(
+            s.preview_request(2, false).as_deref(),
+            Some("results/auc.png")
+        );
+        let preview = || {
+            Ok(PlotPreview {
+                width: 1,
+                height: 1,
+                rgba: vec![1, 2, 3, 255],
+            })
+        };
+        assert!(!s.accept_preview(1, preview()));
+        assert!(s.plot.images["results/auc.png"].size.is_none());
+        assert!(s.accept_preview(2, preview()));
+        assert_eq!(s.plot.images["results/auc.png"].size, Some((1, 1)));
     }
 
     fn _step() -> StepDetailV1 {

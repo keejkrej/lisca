@@ -67,7 +67,7 @@ export function SmartSegmentModelDialog<M>(
               .class("mt-4 h-2 overflow-hidden rounded-none bg-muted")
               .children(
                 h.div
-                  .class("h-full bg-primary transition-[width]")
+                  .class("h-full bg-lisca-brand transition-[width]")
                   .style({ width: `${progress}%` }),
               ),
             h.div

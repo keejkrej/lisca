@@ -17,6 +17,7 @@ fn runtime(desktop: Desktop) -> Runtime<Desktop> {
     let spec = AppSpec::<Desktop> {
         setup: None,
         poll: Some(crate::poll),
+        on_key: Some(Desktop::handle_key),
         ..AppSpec::new(crate::TITLE, crate::WINDOW_SIZE, Desktop::new, crate::view)
     };
     let mut runtime = Runtime::new(
@@ -29,6 +30,8 @@ fn runtime(desktop: Desktop) -> Runtime<Desktop> {
         },
     );
     runtime.poll = spec.poll;
+    runtime.on_key = spec.on_key;
+    runtime.set_modifier_keys(true);
     runtime
 }
 
@@ -136,6 +139,435 @@ fn pump_desktop_until<F: FnMut(&Desktop) -> bool>(
 
 fn core() -> Arc<NativeRuntime> {
     Arc::new(NativeRuntime::try_new().expect("runtime host"))
+}
+
+fn tap(rt: &mut Runtime<Desktop>, key: &str) {
+    let (x, y) = rt
+        .find(key)
+        .unwrap_or_else(|| panic!("missing control {key}"));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.05);
+}
+
+fn bounds(rt: &Runtime<Desktop>, key: &str) -> [f32; 4] {
+    rt.presented(key)
+        .unwrap_or_else(|| panic!("missing element {key}"))
+        .0
+}
+
+#[test]
+fn shell_matches_studio_geometry_and_opens_rails_at_narrow_widths() {
+    let mut rt = runtime(Desktop::with_core(core()));
+    rt.set_viewport((1440.0, 900.0), 1.5);
+    rt.frame(0.0);
+    rt.frame(0.05);
+    rt.frame(0.5);
+    // Measured in the installed Studio 0.6.1 at the same logical viewport.
+    for (key, expected) in [
+        ("workflow-rail", [0.0, 16.0, 256.0, 868.0]),
+        ("header", [256.0, 16.0, 928.0, 56.0]),
+        ("content", [256.0, 84.0, 928.0, 800.0]),
+        ("instrument-rail", [1184.0, 16.0, 256.0, 868.0]),
+    ] {
+        let actual = bounds(&rt, key);
+        assert!(
+            actual
+                .into_iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() <= 1.0),
+            "{key}: {actual:?}"
+        );
+    }
+
+    rt.set_viewport((960.0, 760.0), 1.5);
+    rt.frame(0.2);
+    rt.frame(1.0);
+    assert_eq!(bounds(&rt, "content"), [0.0, 84.0, 960.0, 660.0]);
+    assert!(rt.find("workflow-rail").is_none());
+    assert!(rt.find("instrument-rail").is_none());
+    tap(&mut rt, "open-workflow-rail");
+    assert_eq!(bounds(&rt, "workflow-rail")[2], 256.0);
+    tap(&mut rt, Route::Metadata.key());
+    assert_eq!(rt.state.route(), Route::Metadata);
+    assert!(rt.find("rail-overlay").is_none());
+}
+
+#[test]
+fn loaded_assay_keeps_the_chooser_and_metadata_keeps_the_full_output_path() {
+    let temp = tempfile::tempdir().expect("temp");
+    let path = temp.path().join("an output folder with a readable name");
+    std::fs::create_dir(&path).expect("workspace");
+    let host = core();
+    host.save_assay(SaveAssayInputV2 {
+        workspace_path: path.display().to_string(),
+        json: assay_json(temp.path(), &path),
+    })
+    .expect("assay");
+    let mut rt = runtime(Desktop::with_core(host));
+    rt.set_viewport((1440.0, 900.0), 1.5);
+    rt.frame(0.0);
+    rt.frame(0.5);
+    let chooser = "workspace-assay-transfection";
+    let empty = bounds(&rt, chooser);
+
+    rt.update(|s, _| s.open_workspace(path.clone()));
+    pump_until(&mut rt, |s| s.workspace.summary.is_some(), "workspace open");
+    rt.frame(0.5);
+    assert_eq!(bounds(&rt, chooser), empty);
+    assert!(rt.find("workspace-open").is_some());
+    assert!(rt.find("workspace-new").is_some());
+    for key in [
+        "workspace-facts",
+        "workspace-source-path",
+        "workspace-refresh",
+    ] {
+        assert!(rt.find(key).is_none(), "{key} belongs outside Assay");
+    }
+
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    rt.update(|s, _| s.select_route(Route::Metadata));
+    pump_until(&mut rt, |s| s.metadata.document.is_some(), "metadata");
+    rt.frame(0.5);
+    let source = bounds(&rt, "metadata-source-group");
+    let output = bounds(&rt, "metadata-output-group");
+    let interval = bounds(&rt, "metadata-interval-group");
+    assert_eq!(
+        (source[0], source[2], source[3]),
+        (output[0], output[2], output[3])
+    );
+    assert_eq!(
+        (source[0], source[2], source[3]),
+        (interval[0], interval[2], interval[3])
+    );
+    tap(&mut rt, "metadata-output-copy");
+    let copied = clipboard.content().expect("copied output path");
+    assert_eq!(
+        Path::new(copied.text()).canonicalize().unwrap(),
+        path.canonicalize().unwrap()
+    );
+    assert!(!rt.state.metadata.dirty);
+}
+
+#[test]
+fn assay_tile_selection_follows_keyboard_activation() {
+    let mut rt = runtime(Desktop::with_core(core()));
+    rt.set_viewport((1440.0, 900.0), 1.5);
+    rt.frame(0.0);
+    let transfection = "workspace-assay-transfection";
+    let binding = "workspace-assay-lnp-binding";
+    assert_eq!(
+        &bounds(&rt, "workspace-assay-transfection-indicator")[2..],
+        &[14.0, 14.0]
+    );
+    assert!(rt.find("workspace-assay-lnp-binding-indicator").is_none());
+
+    rt.update(|_, tx| tx.focus(transfection, true));
+    rt.frame(0.1);
+    rt.key(rune::Key::Tab.into());
+    rt.frame(0.1);
+    assert_eq!(rt.presented_focus_key(), Some(binding));
+    assert!(rt.find("workspace-assay-transfection-indicator").is_some());
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.1);
+    assert_eq!(rt.state.workspace.assay_choice.id(), "lnp-binding");
+    assert!(rt.find("workspace-assay-transfection-indicator").is_none());
+    assert!(rt.find("workspace-assay-lnp-binding-indicator").is_some());
+}
+
+#[test]
+fn expert_toggle_draws_and_operates_a_fourteen_point_checkbox() {
+    let mut desktop = Desktop::with_core(core());
+    desktop.select_route(Route::Align);
+    let mut rt = runtime(desktop);
+    rt.set_viewport((1440.0, 900.0), 1.5);
+    rt.frame(0.0);
+    rt.frame(0.3);
+    let mark = bounds(&rt, "header-expert-indicator");
+    assert_eq!(&mark[2..], &[14.0, 14.0]);
+    assert!(rt.find("header-expert-indicator-check").is_none());
+    tap(&mut rt, "header-expert");
+    assert!(rt.find("header-expert-indicator-check").is_some());
+    assert_eq!(&bounds(&rt, "header-expert-indicator")[2..], &[14.0, 14.0]);
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Text(" ".into()),
+        mods: rune::Mods::default(),
+    });
+    rt.frame(0.3);
+    assert!(rt.find("header-expert-indicator-check").is_none());
+}
+
+#[test]
+fn workflow_shortcuts_navigate_and_toggle_expert_in_the_window() {
+    let mut rt = runtime(Desktop::with_core(core()));
+    rt.frame(0.0);
+    let modifier = if cfg!(target_os = "macos") {
+        rune::Modifier::SuperLeft
+    } else {
+        rune::Modifier::ControlLeft
+    };
+    let indicator = "nav-align-shortcut";
+    assert!(rt.find(indicator).is_none());
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Modifier {
+            modifier,
+            pressed: true,
+        },
+        mods: command_mods(),
+    });
+    rt.frame(0.05);
+    assert!(rt.find(indicator).is_some());
+    rt.key(
+        rune::Key::Modifier {
+            modifier,
+            pressed: false,
+        }
+        .into(),
+    );
+    rt.frame(0.05);
+    assert!(rt.find(indicator).is_none());
+
+    command_key(&mut rt, rune::Key::Command('3'));
+    assert_eq!(rt.state.route(), Route::Align);
+    command_key(&mut rt, rune::Key::Command('e'));
+    assert!(rt.find("header-expert-indicator-check").is_some());
+    command_key(&mut rt, rune::Key::Down);
+    assert_eq!(rt.state.route(), Route::Annotate);
+    command_key(&mut rt, rune::Key::Command('t'));
+    assert!(rt.find("shell-dialog-scrim").is_some());
+    command_key(&mut rt, rune::Key::Command('3'));
+    assert_eq!(rt.state.route(), Route::Annotate);
+    command_key(&mut rt, rune::Key::Command('t'));
+    assert!(rt.find("shell-dialog-scrim").is_none());
+    command_key(&mut rt, rune::Key::Up);
+    assert_eq!(rt.state.route(), Route::Align);
+}
+
+fn command_mods() -> rune::Mods {
+    rune::Mods {
+        cmd: true,
+        ctrl: !cfg!(target_os = "macos"),
+        logo: cfg!(target_os = "macos"),
+        ..rune::Mods::default()
+    }
+}
+
+fn command_key(rt: &mut Runtime<Desktop>, key: rune::Key) {
+    rt.key(rune::KeyEvent {
+        key,
+        mods: command_mods(),
+    });
+    rt.frame(0.1);
+}
+
+#[test]
+fn align_shortcuts_keep_sparse_frames_and_position_commands_separate() {
+    let mut desktop = Desktop::with_core(core());
+    desktop.nav.select(Route::Align);
+    desktop.align.axes = Some(lisca_native::SourceSummaryV1 {
+        version: lisca_native::INTERFACE_VERSION,
+        source: source(Path::new(".")),
+        positions: vec![7, 67],
+        position_labels: Vec::new(),
+        times: vec![0, 6, 12],
+        time_labels: Vec::new(),
+        channels: vec![0],
+        z_slices: vec![0],
+        z_slice_labels: Vec::new(),
+        channel_labels: Vec::new(),
+    });
+    desktop.align.pos = 7;
+    desktop.align.time = 6;
+    let mut rt = runtime(desktop);
+    rt.frame(0.0);
+    rt.key(rune::Key::Text("[".into()).into());
+    rt.frame(0.05);
+    assert_eq!(rt.state.align.time, 0);
+    rt.key(rune::Key::Left.into());
+    rt.frame(0.05);
+    assert_eq!(rt.state.align.time, 0, "first frame must not wrap");
+
+    rt.update(|_, tx| tx.focus("align-time-track", true));
+    rt.frame(0.05);
+    command_key(&mut rt, rune::Key::Right);
+    assert_eq!(rt.state.align.pos, 67);
+    assert_eq!(
+        rt.state.align.time, 0,
+        "a focused slider must not take Ctrl+Right"
+    );
+    command_key(&mut rt, rune::Key::Right);
+    assert_eq!(rt.state.align.pos, 67, "last position must not wrap");
+}
+
+#[test]
+fn annotate_shortcuts_leave_text_editing_and_unsaved_labels_alone() {
+    use lisca_native::{
+        AnnotationLabelV2, ContrastRangeV1, FrameV1, RoiBoxV2, RoiPositionV2, RoiWorkspaceScanV2,
+    };
+
+    let temp = tempfile::tempdir().expect("workspace");
+    let mut desktop = Desktop::with_core(core());
+    desktop.nav.select(Route::Annotate);
+    desktop.workspace.path = Some(temp.path().to_path_buf());
+    let roi = |id| RoiBoxV2 {
+        roi: id,
+        file_name: format!("Roi{id}.tif"),
+        x: 0,
+        y: 0,
+        w: 8,
+        h: 8,
+    };
+    desktop.annotate.scan = Some(RoiWorkspaceScanV2 {
+        version: lisca_native::INTERFACE_VERSION,
+        positions: vec![RoiPositionV2 {
+            pos: 0,
+            channels: vec![0],
+            times: vec![0, 6],
+            z_slices: vec![0],
+            rois: vec![roi(0), roi(3)],
+        }],
+    });
+    desktop.annotate.frame = Some(FrameV1::new(
+        8,
+        8,
+        vec![100; 64],
+        ContrastRangeV1 { min: 0, max: 200 },
+    ));
+    desktop.annotate.labels.push(AnnotationLabelV2 {
+        id: "cell".into(),
+        name: "Cell".into(),
+        color: "#123456".into(),
+    });
+    let mut rt = runtime(desktop);
+    rt.set_viewport((1440.0, 1120.0), 1.5);
+    rt.frame(0.0);
+    rt.frame(0.3);
+    tap(&mut rt, "annotate-edit-labels");
+    tap(&mut rt, "annotate-label-name");
+    command_key(&mut rt, rune::Key::Command('a'));
+    assert_eq!(
+        rt.state.route(),
+        Route::Annotate,
+        "Ctrl+A belongs to the field"
+    );
+
+    fn shift_one(rt: &mut Runtime<Desktop>) {
+        rt.key_with(
+            rune::KeyEvent {
+                key: rune::Key::Text("!".into()),
+                mods: rune::Mods {
+                    shift: true,
+                    ..rune::Mods::default()
+                },
+            },
+            rune::PhysicalKeyCode::Digit1,
+            Some('1'),
+        );
+        rt.frame(0.05);
+    }
+    shift_one(&mut rt);
+    assert_eq!(rt.state.annotate.new_label_name.text, "!");
+    assert!(rt.state.annotate.selected_label.is_none());
+    rt.update(|_, tx| tx.focus("header-expert", true));
+    rt.frame(0.05);
+    shift_one(&mut rt);
+    assert_eq!(rt.state.annotate.selected_label.as_deref(), Some("cell"));
+    assert!(rt.state.annotate.dirty);
+    command_key(&mut rt, rune::Key::Right);
+    assert_eq!(
+        rt.state.annotate.roi, 0,
+        "an unsaved label prevents leaving the ROI"
+    );
+    rt.key(rune::Key::Text("]".into()).into());
+    rt.frame(0.1);
+    assert_eq!(
+        rt.state.annotate.time, 0,
+        "an unsaved label prevents changing frame"
+    );
+}
+
+#[test]
+fn unsaved_metadata_guards_stage_and_workspace_navigation() {
+    let temp = tempfile::tempdir().expect("workspace");
+    let workspace = temp.path();
+    write_lattice(workspace);
+    let core = core();
+    core.save_assay(SaveAssayInputV2 {
+        workspace_path: workspace.to_string_lossy().to_string(),
+        json: assay_json(workspace, workspace),
+    })
+    .expect("fixture metadata");
+    let mut desktop = Desktop::with_core(core);
+    desktop.open_workspace(workspace.into());
+    desktop.select_route(Route::Metadata);
+    let mut rt = runtime(desktop);
+    pump_until(&mut rt, |s| s.metadata.document.is_some(), "metadata");
+    let original = std::fs::read_to_string(workspace.join("assay.json")).expect("saved JSON");
+    rt.update(|s, _| {
+        let draft = s
+            .metadata
+            .draft
+            .text
+            .replace("Rune desktop flow", "Unsaved");
+        s.metadata.draft.replace_text(draft);
+        s.metadata.mark_dirty();
+    });
+    rt.frame(0.05);
+    command_key(&mut rt, rune::Key::Command('1'));
+    assert!(rt.find("leave-dialog").is_some());
+    tap(&mut rt, "leave-cancel");
+    assert_eq!(rt.state.route(), Route::Metadata);
+    assert!(rt.state.metadata.draft.text.contains("Unsaved"));
+
+    rt.update(|s, tx| s.open_workspace_dialog(tx));
+    rt.frame(0.05);
+    assert!(
+        rt.file_dialog().is_none(),
+        "must decide before opening the picker"
+    );
+    tap(&mut rt, "leave-discard");
+    assert!(rt.file_dialog().is_some(), "discard may open the picker");
+    assert!(!rt.state.metadata.dirty);
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("assay.json")).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn save_shortcut_writes_metadata_with_the_editor_focused() {
+    let temp = tempfile::tempdir().expect("workspace");
+    let workspace = temp.path();
+    write_lattice(workspace);
+    let host = core();
+    host.save_assay(SaveAssayInputV2 {
+        workspace_path: workspace.to_string_lossy().to_string(),
+        json: assay_json(workspace, workspace),
+    })
+    .expect("fixture metadata");
+    let mut desktop = Desktop::with_core(host);
+    desktop.open_workspace(workspace.into());
+    desktop.select_route(Route::Metadata);
+    let mut rt = runtime(desktop);
+    pump_until(&mut rt, |s| s.metadata.document.is_some(), "metadata");
+    tap(&mut rt, "metadata-toggle-json");
+    rt.update(|s, tx| {
+        let json = s
+            .metadata
+            .draft
+            .text
+            .replace("Rune desktop flow", "Keyboard save");
+        s.metadata.draft.replace_text(json);
+        s.metadata.mark_dirty();
+        tx.focus("metadata-json", true);
+    });
+    rt.frame(0.05);
+    command_key(&mut rt, rune::Key::Command('s'));
+    pump_until(&mut rt, |s| s.metadata.saved.is_some(), "keyboard save");
+    let saved = std::fs::read_to_string(workspace.join("assay.json")).expect("saved JSON");
+    assert!(saved.contains("Keyboard save"));
+    assert!(!rt.state.metadata.dirty);
 }
 
 #[test]
@@ -255,6 +687,80 @@ fn metadata_save_keeps_a_later_edit_unsaved_and_writes_the_submitted_snapshot() 
 }
 
 #[test]
+fn saving_samples_reload_align_and_limits_crop_to_the_new_scope() {
+    let temp = tempfile::tempdir().expect("temp");
+    let workspace = temp.path();
+    write_lattice(workspace);
+    std::fs::create_dir(workspace.join("source/Pos1")).expect("second Position");
+    std::fs::copy(
+        workspace.join("source/Pos0/img_channel0_position0_time0_z0.png"),
+        workspace.join("source/Pos1/img_channel0_position1_time0_z0.png"),
+    )
+    .expect("second Position frame");
+    std::fs::create_dir(workspace.join("bbox")).expect("bbox");
+    std::fs::write(
+        workspace.join("bbox/Pos0.csv"),
+        "roi,x,y,w,h\n0,1,1,10,10\n",
+    )
+    .expect("old saved bbox");
+    let host = core();
+    host.save_assay(SaveAssayInputV2 {
+        workspace_path: workspace.to_string_lossy().into_owned(),
+        json: assay_json(workspace, workspace),
+    })
+    .expect("assay");
+    let mut desktop = Desktop::with_core(host);
+    desktop.open_workspace(workspace.to_path_buf());
+    desktop.select_route(Route::Align);
+    pump_desktop_until(
+        &mut desktop,
+        |d| d.align.frame.is_some(),
+        "original Position",
+    );
+    assert_eq!(desktop.align.axes.as_ref().unwrap().positions, [0]);
+
+    desktop.select_route(Route::Metadata);
+    pump_desktop_until(&mut desktop, |d| d.metadata.document.is_some(), "metadata");
+    let mut assay: serde_json::Value =
+        serde_json::from_str(&desktop.metadata.draft.text).expect("assay JSON");
+    assay["samples"][0]["positions"] = "1".into();
+    desktop.metadata.draft.replace_text(assay.to_string());
+    desktop.metadata.mark_dirty();
+    desktop.save_metadata();
+    pump_desktop_until(&mut desktop, |d| d.metadata.saved.is_some(), "save reply");
+    assert!(desktop.align.axes.is_none());
+
+    desktop.select_route(Route::Align);
+    pump_desktop_until(&mut desktop, |d| d.align.frame.is_some(), "new Position");
+    assert_eq!(desktop.align.axes.as_ref().unwrap().positions, [1]);
+    desktop.start_crop();
+    assert_eq!(
+        desktop.align.crop.error.as_deref(),
+        Some("No assay positions have saved alignment.")
+    );
+    assert!(!desktop.align.crop.starting);
+    assert!(!workspace.join("roi/Pos0").exists());
+
+    desktop.select_route(Route::Metadata);
+    assay["samples"][0]["positions"] = "2".into();
+    desktop.metadata.draft.replace_text(assay.to_string());
+    desktop.metadata.mark_dirty();
+    desktop.save_metadata();
+    pump_desktop_until(&mut desktop, |d| !d.metadata.saving, "invalid scope save");
+    desktop.select_route(Route::Align);
+    pump_desktop_until(
+        &mut desktop,
+        |d| d.align.frame.is_some(),
+        "unscoped preview",
+    );
+    assert_eq!(desktop.align.axes.as_ref().unwrap().positions, [0, 1]);
+    assert!(desktop.align.crop_scope_error.is_some());
+    desktop.start_crop();
+    assert!(!desktop.align.crop.starting);
+    assert!(!workspace.join("roi/Pos0").exists());
+}
+
+#[test]
 fn align_detects_saves_bbox_and_starts_a_real_crop() {
     let temp = tempfile::tempdir().expect("temp");
     let workspace = temp.path().to_path_buf();
@@ -297,6 +803,63 @@ fn align_detects_saves_bbox_and_starts_a_real_crop() {
         "crop completion",
     );
     assert!(workspace.join("roi/Pos0/index.json").is_file());
+    pump_desktop_until(
+        &mut desktop,
+        |d| {
+            d.workspace
+                .summary
+                .as_ref()
+                .is_some_and(|summary| summary.roi_positions == [0])
+        },
+        "crop summary",
+    );
+    let mut rt = runtime(desktop);
+    rt.frame(0.05);
+    let fit = bounds(&rt, "align-canvas");
+    let (frame_x, frame_y) = (fit[0] + fit[2] / 2.0, fit[1] + fit[3] / 2.0);
+    rt.magnify_event(rune::MagnifyEvent::new(1.0).at(frame_x, frame_y));
+    rt.frame(0.1);
+    assert!(bounds(&rt, "align-canvas")[2] >= fit[2] * 1.9);
+    rt.magnify_event(rune::MagnifyEvent::new(-0.5).at(frame_x, frame_y));
+    rt.frame(0.1);
+    assert!((bounds(&rt, "align-canvas")[2] - fit[2]).abs() <= 1.0);
+    let [x, y, w, h] = bounds(&rt, "instrument-rail");
+    let initial_crop = bounds(&rt, "align-crop-start");
+    if initial_crop[1] + initial_crop[3] > y + h {
+        rt.wheel_xy(x + w * 0.5, y + h * 0.5, 0.0, -1600.0);
+        rt.frame(0.1);
+        rt.frame(1.0);
+    }
+    let crop = bounds(&rt, "align-crop-start");
+    assert!(
+        crop[1] + crop[3] <= y + h,
+        "crop action remains clipped: {crop:?}"
+    );
+    let index = workspace.join("roi/Pos0/index.json");
+    let prior = std::fs::read(&index).expect("existing crop");
+    rt.update(|s, _| s.align.mark_grid_dirty());
+    rt.frame(0.05);
+    tap(&mut rt, Route::Metadata.key());
+    assert!(rt.find("leave-dialog").is_some());
+    tap(&mut rt, "leave-cancel");
+    assert_eq!(rt.state.route(), Route::Align);
+    assert!(rt.state.align.dirty);
+
+    command_key(&mut rt, rune::Key::Command('c'));
+    assert!(
+        rt.find("leave-dialog").is_some(),
+        "an unsaved grid cannot start crop"
+    );
+    assert!(rt.find("crop-confirmation").is_none());
+    tap(&mut rt, "leave-discard");
+    assert!(!rt.state.align.dirty);
+    assert!(rt.find("crop-confirmation").is_some());
+    tap(&mut rt, "crop-confirm-cancel");
+
+    tap(&mut rt, "align-crop-start");
+    assert!(rt.find("crop-confirmation").is_some());
+    tap(&mut rt, "crop-confirm-cancel");
+    assert_eq!(std::fs::read(index).unwrap(), prior);
 }
 
 #[test]
@@ -550,8 +1113,20 @@ fn headless_window_renders_every_route_and_opens_the_task_center() {
         rt.update(|s, _| s.select_route(route));
         rt.frame(0.0);
         assert!(rt.find("content").is_some(), "content survives {:?}", route);
-        assert!(rt.find(route.key()).is_some(), "{:?} nav", route);
+        if route != Route::Tasks {
+            assert!(rt.find(route.key()).is_some(), "{:?} nav", route);
+        }
     }
+    rt.update(|s, _| s.select_route(Route::Assay));
+    rt.frame(0.05);
+    assert!(rt.find(Route::Tasks.key()).is_none());
+    rt.update(|s, _| s.select_route(Route::Analysis));
+    rt.frame(0.05);
+    tap(&mut rt, Route::Tasks.key());
+    assert_eq!(rt.state.route(), Route::Analysis);
+    assert!(rt.find("shell-dialog-scrim").is_some());
+    tap(&mut rt, "close-shell-dialog");
+    assert!(rt.find("shell-dialog-scrim").is_none());
     // The file dialog opens headlessly and can be answered without a display.
     rt.update(|s, tx| s.open_workspace_dialog(tx));
     rt.frame(0.0);
@@ -814,129 +1389,34 @@ fn agent_control_blocks_a_rune_human_write_until_takeover() {
     control.finish(&permit);
 }
 
-fn http_post(url: &str, token: &str, body: &str) -> (u16, serde_json::Value) {
-    use std::io::{Read, Write};
-    let address = url
-        .trim_start_matches("http://")
-        .split('/')
-        .next()
-        .expect("host:port");
-    let mut stream = std::net::TcpStream::connect(address).expect("connect MCP");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .expect("read timeout");
-    let request = format!(
-        "POST /mcp HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    stream.write_all(request.as_bytes()).expect("write MCP");
-    let mut response = Vec::new();
-    stream.read_to_end(&mut response).expect("read MCP");
-    let response = String::from_utf8_lossy(&response);
-    let (head, body) = response.split_once("\r\n\r\n").expect("response body");
-    let status = head
-        .split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse().ok())
-        .expect("status");
-    let value = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
-    (status, value)
-}
-
 #[test]
-fn loopback_mcp_lists_and_calls_tools_then_stops_its_port() {
-    let temp = tempfile::tempdir().expect("temp");
-    let config_path = temp.path().join("app-config").join("mcp.json");
-    let workspace = temp.path().join("workspace");
-    std::fs::create_dir_all(&workspace).expect("workspace");
-    std::fs::write(
-        workspace.join("assay.json"),
-        r#"{"name":"MCP fixture","type":"transfection","interval":{"value":2,"unit":"minute"},"data":{"type":"nd2","path":"/missing.nd2"},"samples":[{"name":"S","positions":"0"}],"workspace":{"path":"/tmp/mcp"}}"#,
-    )
-    .expect("assay");
+fn stdio_agent_and_rune_window_share_the_workspace_control_register() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let path = workspace.path().to_string_lossy().into_owned();
+    let mut desktop = Desktop::with_core(core());
+    desktop.control_takeover(&path);
 
-    let mut desktop = Desktop::with_core_and_config(core(), Some(config_path.clone()));
-    desktop.control.mcp.port = TextEdit::new("0");
-    desktop.enable_mcp();
-    let status = desktop.control.mcp.status.clone().expect("MCP status");
-    assert!(status.running, "{status:?}");
-    assert!(status.tool_count > 30, "{}", status.tool_count);
-    assert!(
-        config_path.is_file(),
-        "preferences persisted outside workspace"
-    );
-
-    let (code, list) = http_post(
-        &status.url,
-        &status.token,
-        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
-    );
-    assert_eq!(code, 200, "{list}");
-    let tools = list["result"]["tools"].as_array().expect("tools");
-    assert!(tools.iter().any(|tool| tool["name"] == "workspace_status"));
-
-    let arguments = serde_json::json!({
-        "workspace": workspace.to_string_lossy()
-    });
     let call = serde_json::json!({
         "jsonrpc": "2.0",
-        "id": 2,
-        "method": "tools/call",
-        "params": { "name": "workspace_status", "arguments": arguments }
-    });
-    let (code, value) = http_post(&status.url, &status.token, &call.to_string());
-    assert_eq!(code, 200, "{value}");
-    assert_eq!(value["result"]["isError"], false, "{value}");
-    assert!(value["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or_default()
-        .contains("transfection"));
-
-    let (code, _) = http_post(
-        &status.url,
-        "wrong-token",
-        r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#,
-    );
-    assert_eq!(code, 401);
-
-    // The GUI takes control on the same register the loopback server uses;
-    // the next agent tool call is a real typed 409.
-    let workspace_path = workspace.to_string_lossy().into_owned();
-    desktop.control_takeover(&workspace_path);
-    let blocked = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": 4,
+        "id": 1,
         "method": "tools/call",
         "params": {
             "name": "labels_save",
-            "arguments": { "workspace": workspace_path, "labels": [] }
+            "arguments": { "workspace": path, "labels": [] }
         }
     });
-    let (code, value) = http_post(&status.url, &status.token, &blocked.to_string());
-    assert_eq!(code, 200, "{value}");
-    assert_eq!(value["result"]["isError"], true, "{value}");
-    assert_eq!(
-        value["result"]["structuredContent"]["status"], 409,
-        "{value}"
-    );
-    assert_eq!(
-        value["result"]["structuredContent"]["code"], "control_with_user",
-        "{value}"
-    );
-    desktop.control_handback(&workspace.to_string_lossy());
+    let text = format!("{call}\n");
+    let mut output = Vec::new();
+    lisca_control::serve_stdio(&desktop.control.host, text.as_bytes(), &mut output)
+        .expect("serve stdio");
 
-    let address = status
-        .url
-        .trim_start_matches("http://")
-        .split('/')
-        .next()
-        .unwrap();
-    desktop.control.mcp.set_enabled(false);
-    assert!(!desktop.control.mcp.status.as_ref().unwrap().running);
-    assert!(std::net::TcpStream::connect(address).is_err());
-    desktop.enable_mcp();
-    assert!(desktop.control.mcp.status.as_ref().unwrap().running);
-    desktop.control.shutdown();
+    let response: serde_json::Value = serde_json::from_slice(&output).expect("JSON-RPC response");
+    assert_eq!(response["result"]["isError"], true, "{response}");
+    assert_eq!(response["result"]["structuredContent"]["status"], 409);
+    assert_eq!(
+        response["result"]["structuredContent"]["code"],
+        "control_with_user"
+    );
 }
 
 #[test]
@@ -965,6 +1445,176 @@ fn an_agent_call_is_rejected_when_the_user_owns_control() {
         .expect_err("agent rejected");
     assert_eq!(failure.status, 409);
     assert_eq!(failure.code, "control_with_user");
+}
+
+#[test]
+fn shell_presents_pages_drawers_and_dialogs_on_the_first_frame() {
+    let mut rt = runtime(Desktop::with_core(core()));
+    rt.set_viewport((1440.0, 900.0), 1.5);
+    rt.frame(0.0);
+    rt.frame(0.016);
+
+    let element = |rt: &Runtime<Desktop>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some(key))
+    };
+    let start_y = element(&rt, "nav-align").unwrap().rect[1];
+    let center_y = element(&rt, "nav-assay").unwrap().rect[1];
+    let selection = element(&rt, "workflow-selection-window").unwrap();
+    assert_eq!(selection.rect[1], center_y);
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Command('3'),
+        mods: command_mods(),
+    });
+    rt.frame(0.016);
+    let align = element(&rt, "align-page").expect("Align appeared on the first frame");
+    assert_eq!(align.opacity, 1.0);
+    assert_eq!(align.rect, align.target);
+    assert!(element(&rt, "assay-page").is_none());
+
+    // The existing workflow track is the only shell geometry that moves on a stage switch.
+    for _ in 0..8 {
+        rt.frame(0.016);
+    }
+    let moving_y = element(&rt, "nav-align").unwrap().rect[1];
+    assert!(moving_y > center_y && moving_y < start_y);
+    let moving_selection = element(&rt, "workflow-selection-window").unwrap();
+    assert_eq!(moving_selection.rect, selection.rect);
+    assert_eq!(moving_selection.fill, selection.fill);
+    for _ in 0..13 {
+        rt.frame(0.016);
+    }
+    let settled_y = element(&rt, "nav-align").unwrap().rect[1];
+    assert!((settled_y - center_y).abs() < 0.1);
+
+    tap(&mut rt, "header-help");
+    assert_eq!(element(&rt, "quick-guide").unwrap().opacity, 1.0);
+    rt.key(rune::Key::Escape.into());
+    rt.frame(0.016);
+    assert!(element(&rt, "shell-dialog-scrim").is_none());
+    assert_eq!(rt.presented_focus_key(), Some("header-help"));
+
+    rt.set_viewport((960.0, 760.0), 1.5);
+    rt.frame(0.016);
+    rt.frame(0.016);
+    tap(&mut rt, "open-workflow-rail");
+    let drawer = element(&rt, "workflow-rail").expect("open drawer");
+    assert_eq!(drawer.opacity, 1.0);
+    assert_eq!(drawer.rect, drawer.target);
+    rt.key(rune::Key::Escape.into());
+    rt.frame(0.016);
+    assert!(element(&rt, "rail-overlay").is_none());
+
+    rt.set_viewport((1440.0, 900.0), 1.5);
+    rt.set_system_reduced_motion(true);
+    rt.frame(0.016);
+    rt.frame(0.016);
+    command_key(&mut rt, rune::Key::Command('1'));
+    assert_eq!(element(&rt, "nav-assay").unwrap().rect[1], center_y);
+}
+
+#[test]
+fn quick_guide_matches_studio_layout_and_restores_keyboard_focus() {
+    let mut desktop = Desktop::with_core(core());
+    desktop.select_route(Route::Analysis);
+    let mut rt = runtime(desktop);
+    rt.set_viewport((1440.0, 900.0), 1.5);
+    rt.frame(0.0);
+    rt.frame(0.3);
+    tap(&mut rt, "header-help");
+
+    let [x, y, width, height] = bounds(&rt, "quick-guide");
+    assert_eq!((x, width), (460.0, 520.0));
+    assert!((y - 138.0).abs() <= 2.0 && (height - 624.0).abs() <= 4.0);
+    let first = bounds(&rt, "guide-shortcut-0");
+    let second = bounds(&rt, "guide-shortcut-1");
+    assert_eq!(first[1], second[1]);
+    assert!(first[0] + first[2] < second[0]);
+    let text: Vec<_> = rt.elements().into_iter().filter_map(|el| el.text).collect();
+    assert!(text.contains(&crate::ui::command_hint("T")));
+    assert!(text.contains(&"Select result view".to_owned()));
+
+    let focused = |rt: &Runtime<Desktop>| {
+        rt.elements()
+            .into_iter()
+            .find(|el| el.focused)
+            .and_then(|el| el.key)
+    };
+    assert_eq!(focused(&rt).as_deref(), Some("close-shell-dialog"));
+    let close_focus_visible = |rt: &Runtime<Desktop>| {
+        rt.elements()
+            .into_iter()
+            .any(|el| el.key.as_deref() == Some("close-shell-dialog") && el.focus_visible)
+    };
+    assert!(!close_focus_visible(&rt));
+    command_key(&mut rt, rune::Key::Command('3'));
+    assert_eq!(rt.state.route(), Route::Analysis);
+    for key in [
+        "guide-body",
+        "guide-manual",
+        "guide-done",
+        "close-shell-dialog",
+    ] {
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.4);
+        assert_eq!(focused(&rt).as_deref(), Some(key));
+    }
+    rt.key(rune::Key::Escape.into());
+    rt.frame(0.5);
+    assert!(rt.find("quick-guide").is_none());
+    assert_eq!(focused(&rt).as_deref(), Some("header-help"));
+
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.6);
+    assert!(rt.find("quick-guide").is_some());
+    assert!(close_focus_visible(&rt));
+    for _ in 0..3 {
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.7);
+    }
+    assert_eq!(focused(&rt).as_deref(), Some("guide-done"));
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.8);
+    assert!(rt.find("quick-guide").is_none());
+    assert_eq!(focused(&rt).as_deref(), Some("header-help"));
+}
+
+#[test]
+fn quick_guide_scrolls_at_narrow_sizes_with_the_footer_pinned() {
+    let mut desktop = Desktop::with_core(core());
+    desktop.select_route(Route::Align);
+    let mut rt = runtime(desktop);
+    let height = 540.0;
+    rt.set_viewport((520.0, height), 1.5);
+    rt.frame(0.0);
+    rt.frame(0.3);
+    tap(&mut rt, "header-help");
+
+    let header = bounds(&rt, "guide-header");
+    let footer = bounds(&rt, "guide-footer");
+    assert!(footer[1] + footer[3] < height);
+    let first = bounds(&rt, "guide-shortcut-0");
+    let second = bounds(&rt, "guide-shortcut-1");
+    assert_eq!(first[0], second[0]);
+    assert!(first[1] + first[3] < second[1]);
+    let last = bounds(&rt, "guide-shortcut-7");
+    assert!(last[1] >= footer[1]);
+
+    let [x, y, width, height] = bounds(&rt, "guide-body");
+    rt.wheel_xy(x + width / 2.0, y + height / 2.0, 0.0, -960.0);
+    rt.frame(0.4);
+    rt.frame(1.0);
+    let last = bounds(&rt, "guide-shortcut-7");
+    assert!(
+        last[1] + last[3] <= footer[1],
+        "last shortcut {last:?}, body {:?}, footer {footer:?}",
+        bounds(&rt, "guide-body")
+    );
+    assert_eq!(bounds(&rt, "guide-header"), header);
+    assert_eq!(bounds(&rt, "guide-footer"), footer);
+    tap(&mut rt, "guide-done");
+    assert!(rt.find("quick-guide").is_none());
 }
 
 #[test]
@@ -1053,42 +1703,33 @@ fn settings_screen_renders_with_control_and_inference_sections() {
 }
 
 #[test]
-fn persisted_mcp_opt_in_restores_and_drop_releases_the_listener() {
-    let temp = tempfile::tempdir().expect("temp");
-    let config_path = temp.path().join("mcp.json");
-    std::fs::write(
-        &config_path,
-        r#"{"enabled":true,"port":0,"token":"persisted-test-token-0123456789"}"#,
-    )
-    .expect("config");
+fn settings_scroll_brings_the_mcp_copy_button_into_view() {
+    let mut desktop = Desktop::with_core(core());
+    desktop.select_route(Route::Settings);
+    let mut runtime = runtime(desktop);
+    let height = 560.0;
+    runtime.set_viewport((crate::WINDOW_SIZE.0, height), 2.0);
+    runtime.frame(0.0);
+    runtime.frame(0.05);
+    let (_, copy_y) = runtime.find("mcp-copy").expect("MCP copy button");
+    assert!(
+        copy_y >= height,
+        "fixture should require scrolling: {copy_y}"
+    );
 
-    let desktop = Desktop::with_core_and_config(core(), Some(config_path.clone()));
-    let status = desktop.control.mcp.status.clone().expect("status");
-    assert!(status.running);
-    assert_eq!(status.token, "persisted-test-token-0123456789");
-    let address = status
-        .url
-        .trim_start_matches("http://")
-        .split('/')
-        .next()
-        .unwrap()
-        .to_string();
-    assert!(std::net::TcpStream::connect(&address).is_ok());
-    drop(desktop);
-    assert!(std::net::TcpStream::connect(&address).is_err());
+    let [x, y, w, h] = bounds(&runtime, "settings-page");
+    let page_before = bounds(&runtime, "settings-page");
+    let sheet_before = bounds(&runtime, "content");
+    let (x, y) = (x + w / 2.0, y + h.min(height - y) / 2.0);
+    runtime.wheel_xy(x, y, 0.0, -960.0);
+    runtime.frame(0.1);
+    runtime.frame(1.0);
 
-    let desktop = Desktop::with_core_and_config(core(), Some(config_path));
-    let status = desktop.control.mcp.status.clone().expect("status");
-    assert!(status.running);
-    let address = status
-        .url
-        .trim_start_matches("http://")
-        .split('/')
-        .next()
-        .unwrap()
-        .to_string();
-    assert!(std::net::TcpStream::connect(&address).is_ok());
-    drop(desktop);
+    let (_, copy_y) = runtime.find("mcp-copy").expect("scrolled MCP copy button");
+    assert!(
+        copy_y < height,
+        "scroll should expose MCP copy: {copy_y}; page {page_before:?}; paper {sheet_before:?}"
+    );
 }
 
 #[test]

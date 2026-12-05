@@ -94,6 +94,7 @@ COPY --from=js-deps /app/node_modules ./node_modules
 COPY --from=js-deps /app/packages ./packages
 COPY --from=js-deps /app/apps/server ./apps/server
 COPY --from=js-deps /app/package.json /app/pnpm-workspace.yaml /app/pnpm-lock.yaml ./
+COPY --from=js-deps /app/assets/brand/favicon.ico ./assets/brand/favicon.ico
 
 # The loader prefers `lisca_napi.<platform>-<arch>.node` and falls back to
 # `lisca_napi.node`. Link both Linux names to the one target-arch addon so the
@@ -104,7 +105,7 @@ RUN ln -sf lisca_napi.node /app/packages/native/lisca_napi.linux-x64.node \
 
 COPY docker/nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY docker/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
 
 # Same host layout as the desktop app and the documented Docker mounts.
 VOLUME ["/root/workspace", "/root/source", "/root/.lisca", "/root/.cache"]

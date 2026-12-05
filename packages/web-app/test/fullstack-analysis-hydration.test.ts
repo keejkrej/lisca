@@ -2,6 +2,7 @@ import { Router } from "@effect/ui";
 import { ssr } from "@effect/ui/html/testing";
 import { TestHost } from "@effect/ui/testing";
 import { FullstackApp, FullstackRoute } from "../src/fullstack/index";
+import { FullstackApi } from "../src/fullstack/api";
 import { fakeFullstackApi, sampleWorkspacePath } from "../src/fullstack/testing/fake-api";
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
@@ -10,8 +11,101 @@ import { describe, expect, it } from "vite-plus/test";
 const url = `/analysis?workspace=${encodeURIComponent(sampleWorkspacePath)}`;
 
 describe("fullstack Analysis SSR -> hydration", () => {
+  it("renders released plot sections and opens guarded files outside product routing", async () => {
+    const fake = fakeFullstackApi();
+    const plotPath = `${sampleWorkspacePath}/results/sample A/traces.png`;
+    const aucPath = `${sampleWorkspacePath}/results/auc.png`;
+    const apiLayer = Layer.effect(
+      FullstackApi,
+      FullstackApi.pipe(
+        Effect.map((api) =>
+          FullstackApi.of({
+            ...api,
+            analysisManifest: (workspacePath) =>
+              api.analysisManifest(workspacePath).pipe(
+                Effect.map((manifest) => ({
+                  ...manifest,
+                  files: [
+                    ...manifest.files,
+                    { fileName: "traces.png", kind: "plot", path: plotPath },
+                    { fileName: "auc.png", kind: "plot", path: aucPath },
+                  ],
+                })),
+              ),
+          }),
+        ),
+      ),
+    ).pipe(Layer.provide(fake.layer));
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const page = yield* ssr(FullstackApp, Router.props(FullstackRoute), {
+          budget: "2 seconds",
+        });
+        const plotUrl = `/api/files?workspace=${encodeURIComponent(sampleWorkspacePath)}&path=${encodeURIComponent(plotPath)}`;
+        expect(
+          page.document.querySelector('[data-testid="analysis-gallery"] img')?.getAttribute("src"),
+        ).toBe(plotUrl);
+        const fileLink = Array.from(page.document.querySelectorAll("a")).find(
+          (anchor) => anchor.textContent?.trim() === "traces.png",
+        );
+        expect(fileLink?.getAttribute("href")).toBe(plotUrl);
+        expect(fileLink?.getAttribute("target")).toBe("_blank");
+
+        const auc = page.document.querySelector<HTMLButtonElement>(
+          'button[data-plot-section="auc"]',
+        );
+        expect(auc).not.toBeNull();
+        auc?.click();
+        yield* TestHost.settle;
+        expect(
+          page.document.querySelector('[data-testid="analysis-gallery"] img')?.getAttribute("src"),
+        ).toContain(encodeURIComponent(aucPath));
+        expect(
+          page.document
+            .querySelector('button[data-plot-section="auc"]')
+            ?.getAttribute("aria-pressed"),
+        ).toBe("true");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            apiLayer,
+            Router.memory({ routes: FullstackRoute, url }),
+            TestHost.layer(),
+            TestClock.layer(),
+          ),
+        ),
+      ),
+    );
+  });
+
   it("adopts the page and starts a real command", async () => {
     const fake = fakeFullstackApi();
+    const finishedPlot = `${sampleWorkspacePath}/results/sample A/traces.png`;
+    const apiLayer = Layer.effect(
+      FullstackApi,
+      FullstackApi.pipe(
+        Effect.map((api) =>
+          FullstackApi.of({
+            ...api,
+            startAnalysis: (workspacePath, requestId) =>
+              api.startAnalysis(workspacePath, requestId).pipe(
+                Effect.map((progress) => ({
+                  ...progress,
+                  resultFiles: [
+                    {
+                      kind: "plot",
+                      fileName: "traces.png",
+                      path: finishedPlot,
+                    },
+                  ],
+                })),
+              ),
+          }),
+        ),
+      ),
+    ).pipe(Layer.provide(fake.layer));
     await Effect.runPromise(
       Effect.gen(function* () {
         const server = yield* ssr(FullstackApp, Router.props(FullstackRoute), {
@@ -19,6 +113,7 @@ describe("fullstack Analysis SSR -> hydration", () => {
         });
         expect(server.adopted.some((path) => path.includes("AnalysisPage"))).toBe(true);
         expect(server.html).toContain("Start analysis");
+        expect(server.document.querySelector('[data-testid="analysis-gallery"]')).toBeNull();
 
         const start = Array.from(server.document.querySelectorAll("button")).find(
           (button) => button.textContent?.trim() === "Start analysis",
@@ -26,11 +121,16 @@ describe("fullstack Analysis SSR -> hydration", () => {
         expect(start).not.toBeUndefined();
         start!.click();
         yield* TestHost.settle;
+        expect(
+          server.document
+            .querySelector('[data-testid="analysis-gallery"] img')
+            ?.getAttribute("src"),
+        ).toContain(encodeURIComponent(finishedPlot));
       }).pipe(
         Effect.scoped,
         Effect.provide(
           Layer.mergeAll(
-            fake.layer,
+            apiLayer,
             Router.memory({ routes: FullstackRoute, url }),
             TestHost.layer(),
             TestClock.layer(),

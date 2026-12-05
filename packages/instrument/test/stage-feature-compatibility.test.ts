@@ -365,7 +365,7 @@ describe("stage rail tool compatibility", () => {
     await flushMicrotasks();
     expect(findButtonByAriaLabel(container, "Pan (1)")).toBe(panButton);
     expect(findButtonByAriaLabel(container, "Rotate (2)")!.className).toContain(
-      "z-button-variant-default",
+      "z-button-variant-selected",
     );
 
     root.send(Msg.SetLayout({ layout: "rail" }));

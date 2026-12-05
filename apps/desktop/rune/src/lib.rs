@@ -29,7 +29,7 @@ mod updater;
 mod worker;
 mod workspace;
 
-pub use app::{run, Desktop, TITLE, WINDOW_SIZE};
+pub use app::{run, run_mcp, Desktop, TITLE, WINDOW_SIZE};
 pub use route::Route;
 
 /// The window's view function, exported for headless integration tests.

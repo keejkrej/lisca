@@ -13,7 +13,6 @@ use serde_json::{json, Value};
 use crate::{
     catalog::{
         detect, parse_tool, save_bbox_input, tool_descriptors, ControlOperation, ToolDescriptor,
-        CATALOG_VERSION,
     },
     error::ControlFailure,
 };
@@ -389,28 +388,6 @@ impl ControlHost {
     ) -> Result<Value, ControlFailure> {
         let operation = parse_tool(name, arguments)?;
         self.execute(actor, agent_name, operation)
-    }
-
-    /// Secret-free health for the loopback listener.
-    pub fn health(&self) -> Value {
-        json!({
-            "status": "ok",
-            "product": "lisca",
-            "version": env!("CARGO_PKG_VERSION"),
-            "catalogVersion": CATALOG_VERSION,
-            "toolCount": self.tool_count(),
-        })
-    }
-
-    /// Secret-free status for the loopback listener.
-    pub fn status(&self) -> Value {
-        json!({
-            "enabled": true,
-            "running": true,
-            "catalogVersion": CATALOG_VERSION,
-            "toolCount": self.tool_count(),
-            "sessions": control(&self.runtime).map(|control| control.list()).unwrap_or_default(),
-        })
     }
 }
 

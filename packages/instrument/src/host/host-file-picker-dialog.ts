@@ -647,7 +647,7 @@ const HostFilePickerComponent = Html.component({
                                 cn(
                                   "flex max-w-56 items-center rounded-md border text-sm transition-colors",
                                   model.list?.path === path
-                                    ? "border-primary/60 bg-primary/10 text-foreground"
+                                    ? "border-border bg-selected font-semibold text-foreground"
                                     : "border-border text-muted-foreground hover:text-foreground",
                                 ),
                               )
@@ -662,7 +662,7 @@ const HostFilePickerComponent = Html.component({
                                   .on("click", PickerMessage.LoadDirectory({ path }))
                                   .children(
                                     Icon(h, "star-fill", {
-                                      class: "size-3.5 shrink-0 text-primary",
+                                      class: "size-3.5 shrink-0 text-lisca-accent-text",
                                     }),
                                     h.span.class("truncate").children(favoriteLabel(path)),
                                   ),

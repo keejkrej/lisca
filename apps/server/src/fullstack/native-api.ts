@@ -1,6 +1,6 @@
 import { mkdir, readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { Effect, Layer, Schema } from "effect";
 
 import {
@@ -19,6 +19,7 @@ import {
   FrameUnreadable,
   FullstackApi,
   HostUnavailable,
+  InferenceStatusSchema,
   NativeUnavailable,
   SourceUnreadable,
   WorkspaceUnreadable,
@@ -61,6 +62,8 @@ import {
 export interface NativeBinding {
   readonly openWorkspace: (workspacePath: string) => unknown;
   readonly loadFrame: (source: unknown, frame: unknown) => unknown;
+  readonly webMcpToolDescriptors?: (() => unknown) | undefined;
+  readonly inferenceHealth?: (() => unknown) | undefined;
   readonly readAssay?: ((workspacePath: string) => unknown) | undefined;
   readonly saveAssay?:
     | ((input: { readonly workspacePath: string; readonly json: string }) => unknown)
@@ -142,6 +145,8 @@ const findBinding = (module: unknown): NativeBinding | undefined => {
     const openWorkspace = lookup(surface, ["openWorkspace", "open_workspace"]);
     const loadFrame = lookup(surface, ["loadFrame", "load_frame"]);
     if (openWorkspace !== undefined && loadFrame !== undefined) {
+      const webMcpToolDescriptors = lookup(surface, ["webMcpToolDescriptors"]);
+      const inferenceHealth = lookup(surface, ["inferenceHealth", "inference_health"]);
       const readAssay = lookup(surface, ["readAssay", "read_assay"]);
       const saveAssay = lookup(surface, ["saveAssay", "save_assay"]);
       const inspectSource = lookup(surface, ["inspectSource", "inspect_source"]);
@@ -189,6 +194,8 @@ const findBinding = (module: unknown): NativeBinding | undefined => {
       return {
         openWorkspace,
         loadFrame,
+        webMcpToolDescriptors,
+        inferenceHealth,
         ...(readAssay === undefined ? {} : { readAssay }),
         ...(saveAssay === undefined ? {} : { saveAssay }),
         ...(inspectSource === undefined ? {} : { inspectSource }),
@@ -254,6 +261,19 @@ const requireBinding = Effect.tryPromise({
       ? cause
       : new NativeUnavailable({ reason: readableReason(cause) }),
 });
+
+export const loadNativeWebMcpTools = requireBinding.pipe(
+  Effect.flatMap((binding) =>
+    Effect.try({
+      try: (): unknown => {
+        const catalog = binding.webMcpToolDescriptors?.();
+        return typeof catalog === "string" ? JSON.parse(catalog) : [];
+      },
+      catch: (cause) => new NativeUnavailable({ reason: readableReason(cause) }),
+    }),
+  ),
+  Effect.catchTag("NativeUnavailable", () => Effect.succeed([])),
+);
 
 const optional = Schema.optional(Schema.NullishOr(Schema.String));
 
@@ -504,6 +524,26 @@ const makeLayer = (
   return Layer.succeed(
     FullstackApi,
     FullstackApi.of({
+      readInferenceStatus: () =>
+        Effect.gen(function* () {
+          const binding = yield* load;
+          const health = binding.inferenceHealth;
+          if (health === undefined) {
+            return yield* Effect.fail(
+              new NativeUnavailable({ reason: "The host does not expose inference status." }),
+            );
+          }
+          const unreadable = new NativeUnavailable({
+            reason: "The inference status could not be read.",
+          });
+          const raw = yield* Effect.tryPromise({
+            try: () => Promise.resolve(health()),
+            catch: () => unreadable,
+          });
+          return yield* Schema.decodeUnknownEffect(InferenceStatusSchema)(raw).pipe(
+            Effect.mapError(() => unreadable),
+          );
+        }),
       readWorkspace: (workspacePath) =>
         Effect.gen(function* () {
           yield* guardPath(
@@ -628,6 +668,17 @@ const makeLayer = (
       listDirectory: (path) =>
         Effect.tryPromise({
           try: async (): Promise<HostDirectory> => {
+            if (path === null && policy.mode === "configured" && policy.roots.length > 1) {
+              return {
+                path: null,
+                parent: null,
+                entries: policy.roots.map((root) => ({
+                  name: basename(root) || root,
+                  path: root,
+                  isDirectory: true,
+                })),
+              };
+            }
             // Local development keeps the host folder picker ergonomic. The
             // configured (Docker/production) policy confines browsing to its
             // mount roots so a remote caller cannot enumerate the host.
@@ -643,6 +694,15 @@ const makeLayer = (
             }
             const entries = await readdir(target, { withFileTypes: true });
             const parent = dirname(target);
+            const visibleParent =
+              parent === target
+                ? null
+                : policy.mode === "configured"
+                  ? await assertPathAuthorized(policy, parent).then(
+                      () => parent,
+                      () => (policy.roots.length > 1 ? "" : null),
+                    )
+                  : parent;
             const mapped = await Promise.all(
               entries.map(async (entry) => ({
                 name: entry.name,
@@ -659,7 +719,7 @@ const makeLayer = (
             );
             return {
               path: target,
-              parent: parent === target ? null : parent,
+              parent: visibleParent,
               entries: mapped,
             };
           },

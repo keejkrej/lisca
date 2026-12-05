@@ -1,15 +1,14 @@
 # Drive LiSCA with Claude Code
 
-The desktop app includes its own MCP server. You do **not** need Node.js, the LiSCA source code, or a separate server.
+The installed LiSCA desktop app includes a native MCP mode. Your client starts the executable and exchanges MCP messages over standard input and output.
 
 ## Connect once
 
-1. Open **Settings → Agents** in LiSCA.
-2. Click **Enable MCP**.
-3. Copy the displayed `claude mcp add ...` command and run it in a terminal.
-4. Restart or reconnect Claude Code if it was already running.
+1. Open **Settings** in LiSCA and find **MCP**.
+2. Click **Copy client config** and add the `lisca` entry to your client's MCP configuration.
+3. Reconnect the client. The copied configuration starts LiSCA with `--mcp --window`, which opens a window for that session.
 
-The command registers a local HTTP endpoint and its bearer token. The listener binds only to `127.0.0.1`, is off by default, and stops when LiSCA closes.
+Use the window opened by the client when you and the agent work on the same workspace. Close any other LiSCA window that has that workspace open. Closing the client session closes its window. To run without a window, remove `--window` from the configuration.
 
 You can now ask, for example:
 
@@ -17,13 +16,13 @@ You can now ask, for example:
 
 ## What the agent can do
 
-The agent uses the same backend as the running app. It can scan sources, detect and save pattern grids, crop ROIs, read and write annotations, build label-free reference sets, classify cells, start analysis, and inspect task progress. Work started by the agent appears in the app's task center rather than in a second server.
+The agent can scan sources, detect and save pattern grids, crop ROIs, read and write annotations, build label-free reference sets, classify cells, start analysis, and inspect task progress. Refresh the client-launched window's Task Center to see work started by the agent. Keep the MCP session open until running crop and analysis tasks finish.
 
 MCP performs backend actions; it does not move your mouse or click through the UI. Open the relevant Align, Annotate, or Analysis view to inspect the result. Some views need a reload to show files changed by the agent.
 
 ## Pause, take over, and hand back
 
-When an agent starts changing a workspace, LiSCA shows an activity indicator in the top bar with the current operation and progress. It stays visible across stages.
+When an agent starts changing a workspace in the client-launched window, LiSCA shows an activity indicator in the top bar with the current operation and progress. It stays visible across stages.
 
 - **Pause** safely cancels the active long operation and prevents further agent writes. The operation does not resume from a partial crop; a later operation starts a new task.
 - **Take over** gives you write control. Workflow controls are inert while the agent is running or paused; taking over re-enables them. Agent writes are refused while you edit.

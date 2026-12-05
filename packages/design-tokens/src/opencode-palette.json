@@ -1,0 +1,41 @@
+{
+  "source": "https://github.com/anomalyco/opencode/blob/dev/packages/ui/src/theme/themes/oc-2.json",
+  "accent": "#3b5cf6",
+  "accentForeground": "#ffffff",
+  "accentHover": "#0b34f4",
+  "primaryActionForeground": "#ffffff",
+  "light": {
+    "base": "#ffffff",
+    "deep": "#fafafa",
+    "layer": "#fafafa",
+    "control": "#f2f2f2",
+    "primaryAction": "#242424",
+    "primaryActionHover": "#3a3a3a",
+    "selectedSurface": "#f2f2f2",
+    "selectedTileSurface": "#eeeeee",
+    "text": "#161616",
+    "mutedText": "#5c5c5c",
+    "border": "#0000001a",
+    "focus": "#3b5cf6",
+    "accentText": "#3b5cf6",
+    "success": "#19733a",
+    "successBackground": "#e7f9ea"
+  },
+  "dark": {
+    "base": "#161616",
+    "deep": "#080808",
+    "layer": "#242424",
+    "control": "#242424",
+    "primaryAction": "#5c5c5c",
+    "primaryActionHover": "#6f6f6f",
+    "selectedSurface": "#2e2e2e",
+    "selectedTileSurface": "#3a3a3a",
+    "text": "#fafafa",
+    "mutedText": "#aeaeae",
+    "border": "#ffffff1a",
+    "focus": "#a2bcff",
+    "accentText": "#a2bcff",
+    "success": "#6bd586",
+    "successBackground": "#14361d"
+  }
+}

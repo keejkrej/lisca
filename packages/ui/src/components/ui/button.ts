@@ -10,6 +10,7 @@ export const buttonVariants = cva(
     variants: {
       variant: {
         default: "z-button-variant-default",
+        selected: "z-button-variant-selected",
         outline: "z-button-variant-outline",
         secondary: "z-button-variant-secondary",
         ghost: "z-button-variant-ghost",

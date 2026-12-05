@@ -15,6 +15,7 @@ import {
 } from "../src/fullstack/shared";
 import { layerNativeApi } from "../src/fullstack/native-api";
 import { makeHandler } from "../src/fullstack/server";
+import { WEBMCP_CATALOG_PATH, type WebMcpTool } from "../src/fullstack/webmcp";
 
 const nativeSpecifier = ["@lisca", "native"].join("/");
 
@@ -117,6 +118,27 @@ describe.skipIf(!nativeAvailable)("native @lisca/native product integration", ()
   let handler: (request: Request) => Promise<Response>;
   let dispose: () => Promise<void>;
 
+  it("serves hosted WebMCP descriptors from the native addon", async () => {
+    const response = await handler(new Request(`http://localhost${WEBMCP_CATALOG_PATH}`));
+    expect(response.status).toBe(200);
+    const tools = (await response.json()) as Array<Omit<WebMcpTool, "annotations" | "execute">>;
+    expect(tools).toContainEqual({
+      name: "workspace_status",
+      title: "Workspace status",
+      description: expect.any(String),
+      inputSchema: {
+        type: "object",
+        properties: { workspace: { type: "string", description: expect.any(String) } },
+        required: ["workspace"],
+      },
+    });
+    const names = tools.map(({ name }) => name);
+    expect(names).toContain("crop_inspect");
+    expect(names).not.toContain("control_takeover");
+    expect(names).not.toContain("assay_read");
+    expect(names).not.toContain("align_load_state");
+  });
+
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), "lisca-native-fullstack-"));
     workspace = join(root, "workspace");
@@ -149,18 +171,32 @@ describe.skipIf(!nativeAvailable)("native @lisca/native product integration", ()
     expect(typeof addon.inspectSource).toBe("function");
   });
 
-  it("server-renders the workspace summary the native core returned", async () => {
+  it("keeps the workspace summary available through the API on a loaded Assay page", async () => {
     const response = await handler(
       new Request(`http://localhost/assay?workspace=${encodeURIComponent(workspace)}`),
     );
     expect(response.status).toBe(200);
     const html = await response.text();
-    expect(html).toContain(workspace);
-    expect(html).toContain("Native demo");
-    expect(html).toContain("transfection");
-    expect(html).toContain("300 s");
-    expect(html).toContain("A (positions 0)");
+    expect(html).toContain("Research field");
+    expect(html).toContain('aria-label="Open existing assay"');
+    expect(html).toContain(">New</button>");
+    expect(html).not.toContain("Workspace details");
     expect(html).not.toContain('data-testid="workspace-error"');
+
+    const report = await handler(
+      new Request(`http://localhost/api/workspace?workspace=${encodeURIComponent(workspace)}`),
+    );
+    expect(report.status).toBe(200);
+    expect(await report.json()).toMatchObject({
+      workspacePath: workspace,
+      assayName: "Native demo",
+      assayType: "transfection",
+      intervalSeconds: 300,
+      samples: [
+        { name: "A", positions: "0" },
+        { name: "B", positions: "0" },
+      ],
+    });
   });
 
   it("server-renders the complete assay document on Metadata", async () => {
@@ -587,5 +623,21 @@ describe.skipIf(!nativeAvailable)("native @lisca/native product integration", ()
     expect(html).toContain("does not exist");
     expect(html).not.toContain("panicked at");
     expect(html).not.toContain("RUST_BACKTRACE");
+  });
+
+  it("keeps Assay actions and a readable warning for an invalid assay.json", async () => {
+    const invalid = join(root, "invalid-assay");
+    mkdirSync(invalid);
+    writeFileSync(join(invalid, "assay.json"), "{");
+    const response = await handler(
+      new Request(`http://localhost/assay?workspace=${encodeURIComponent(invalid)}`),
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain('data-testid="assay-warning"');
+    expect(html).toContain("assay.json is incomplete.");
+    expect(html).toContain('aria-label="Open existing assay"');
+    expect(html).toContain(">New</button>");
+    expect(html).not.toContain("Workspace details");
   });
 });

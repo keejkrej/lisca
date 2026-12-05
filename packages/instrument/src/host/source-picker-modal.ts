@@ -61,7 +61,7 @@ export function SourcePickerModal<M>(h: Html.H<M>, options: SourcePickerModalOpt
                 .on("click", options.onOpenFolder)
                 .children(
                   h.span
-                    .class("font-medium text-foreground text-lg group-hover:text-primary")
+                    .class("font-medium text-foreground text-lg group-hover:text-lisca-accent-text")
                     .children("Folder"),
                 ),
               h.button
@@ -70,7 +70,7 @@ export function SourcePickerModal<M>(h: Html.H<M>, options: SourcePickerModalOpt
                 .on("click", options.onOpenNd2)
                 .children(
                   h.span
-                    .class("font-medium text-foreground text-lg group-hover:text-primary")
+                    .class("font-medium text-foreground text-lg group-hover:text-lisca-accent-text")
                     .children("ND2"),
                 ),
               h.button
@@ -79,7 +79,7 @@ export function SourcePickerModal<M>(h: Html.H<M>, options: SourcePickerModalOpt
                 .on("click", options.onOpenCzi)
                 .children(
                   h.span
-                    .class("font-medium text-foreground text-lg group-hover:text-primary")
+                    .class("font-medium text-foreground text-lg group-hover:text-lisca-accent-text")
                     .children("CZI"),
                 ),
             ),

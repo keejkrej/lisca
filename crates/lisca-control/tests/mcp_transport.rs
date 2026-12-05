@@ -1,188 +1,88 @@
-use std::{
-    io::{Read, Write},
-    net::TcpStream,
-    sync::Arc,
-    time::Duration,
-};
+use std::sync::Arc;
 
-use lisca_control::{ControlHost, McpConfig, McpServer};
+use lisca_control::{serve_stdio, ControlHost};
 use lisca_native::NativeRuntime;
 use serde_json::{json, Value};
 
-fn host() -> Arc<ControlHost> {
-    Arc::new(ControlHost::new(Arc::new(
-        NativeRuntime::try_new().expect("runtime host"),
-    )))
+fn host() -> ControlHost {
+    ControlHost::new(Arc::new(NativeRuntime::try_new().expect("runtime host")))
 }
 
-struct Response {
-    status: u16,
-    body: String,
-}
-
-fn request(
-    port: u16,
-    method: &str,
-    path: &str,
-    token: Option<&str>,
-    body: Option<&Value>,
-) -> Response {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("timeout");
-    let body = body.map(|value| value.to_string()).unwrap_or_default();
-    let auth = token
-        .map(|token| format!("Authorization: Bearer {token}\r\n"))
-        .unwrap_or_default();
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    stream.write_all(request.as_bytes()).expect("write");
-    stream
-        .shutdown(std::net::Shutdown::Write)
-        .expect("shutdown");
-    let mut response = String::new();
-    stream.read_to_string(&mut response).expect("read");
-    let (head, body) = response
-        .split_once("\r\n\r\n")
-        .expect("HTTP response has a body");
-    let status = head
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|status| status.parse().ok())
-        .expect("status line");
-    Response {
-        status,
-        body: body.to_string(),
-    }
-}
-
-fn rpc(port: u16, token: &str, id: u64, method: &str, params: Option<Value>) -> Value {
-    let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-    let response = request(port, "POST", "/mcp", Some(token), Some(&body));
-    assert_eq!(response.status, 200, "{}", response.body);
-    serde_json::from_str(&response.body).expect("rpc json")
+fn call(id: u64, name: &str, arguments: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": { "name": name, "arguments": arguments }
+    })
 }
 
 #[test]
-fn loopback_mcp_lists_and_calls_native_tools_with_the_retained_token() {
+fn stdio_survives_bad_frames_and_returns_typed_native_tool_errors() {
     let temp = tempfile::tempdir().expect("temp");
-    let workspace = temp.path().to_string_lossy().to_string();
-    let host = host();
-    let token = "0123456789abcdef0123456789abcdef0123456789abcdef";
-    let server = McpServer::new(
-        host,
-        McpConfig {
-            enabled: true,
-            port: 0,
-            token: token.to_string(),
-        },
-        None,
-    );
-    server.start().expect("start");
-    let url = server.status().url;
-    let port: u16 = url
-        .trim_start_matches("http://127.0.0.1:")
-        .trim_end_matches("/mcp")
-        .parse()
-        .expect("port");
+    let requests = [
+        r#"{"jsonrpc": "2.0", "id": "start", "method": "initialize"}"#.to_string(),
+        r#"{"jsonrpc": "2.0", "method": "notifications/initialized"}"#.to_string(),
+        "{".to_string(),
+        "[]".to_string(),
+        r#"{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}"#.to_string(),
+        call(2, "workspace_status", json!({ "workspace": temp.path() })).to_string(),
+        call(3, "product", json!({})).to_string(),
+        call(4, "inference_health", json!({})).to_string(),
+        r#"{"jsonrpc": "2.0", "id": 5, "method": "missing"}"#.to_string(),
+    ];
+    // Both Windows CRLF and LF are newline frames. The final request is
+    // followed by EOF, after which the server must return.
+    let input = format!("{}\n", requests.join("\r\n"));
+    let mut output = Vec::new();
+    serve_stdio(&host(), input.as_bytes(), &mut output).expect("serve stdio");
+    let replies: Vec<Value> = String::from_utf8(output)
+        .expect("UTF-8 output")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("one JSON-RPC response per line"))
+        .collect();
 
-    // No token: the listener refuses the request.
-    let unauthorized = request(
-        port,
-        "POST",
-        "/mcp",
-        None,
-        Some(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })),
-    );
-    assert_eq!(unauthorized.status, 401);
+    assert_eq!(replies.len(), 8, "the notification has no reply");
+    assert_eq!(replies[0]["id"], "start");
+    assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(replies[1]["error"]["code"], -32700);
+    assert_eq!(replies[2]["error"]["code"], -32600);
 
-    let initialized = rpc(
-        port,
-        token,
-        1,
-        "initialize",
-        Some(json!({ "clientInfo": { "name": "test-agent" } })),
-    );
-    assert_eq!(initialized["result"]["serverInfo"]["name"], "lisca-native");
-    assert_eq!(initialized["result"]["protocolVersion"], "2025-06-18");
-
-    let listed = rpc(port, token, 2, "tools/list", None);
-    let tools = listed["result"]["tools"].as_array().expect("tools");
-    let names = tools
-        .iter()
-        .filter_map(|tool| tool.get("name").and_then(Value::as_str))
-        .collect::<Vec<_>>();
-    assert!(names.contains(&"workspace_status"));
-    assert!(names.contains(&"analysis_start"));
-    assert!(names.contains(&"align_detect"));
-    assert!(names.contains(&"inference_classify"));
-    assert!(!names.contains(&"product"));
-
-    let called = rpc(
-        port,
-        token,
-        3,
-        "tools/call",
-        Some(json!({
-            "name": "workspace_status",
-            "arguments": { "workspace": workspace }
-        })),
-    );
-    assert_eq!(called["result"]["isError"], false);
-    let text = called["result"]["content"][0]["text"]
+    let tools = replies[3]["result"]["tools"].as_array().expect("tools");
+    for name in [
+        "workspace_status",
+        "analysis_start",
+        "align_detect",
+        "inference_classify",
+    ] {
+        assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
+    }
+    assert!(!tools.iter().any(|tool| tool["name"] == "product"));
+    assert_eq!(replies[4]["result"]["isError"], false);
+    let text = replies[4]["result"]["content"][0]["text"]
         .as_str()
-        .expect("tool text");
+        .expect("workspace status");
     assert!(text.contains("path"), "{text}");
-
-    let retired = rpc(
-        port,
-        token,
-        4,
-        "tools/call",
-        Some(json!({ "name": "product", "arguments": {} })),
+    assert_eq!(replies[5]["result"]["isError"], true);
+    assert_eq!(
+        replies[5]["result"]["structuredContent"]["code"],
+        "retired_tool"
     );
-    assert_eq!(retired["result"]["isError"], true);
-    let text = retired["result"]["content"][0]["text"]
+    assert_eq!(replies[6]["result"]["isError"], false);
+    let health = replies[6]["result"]["content"][0]["text"]
         .as_str()
-        .expect("retired text");
-    assert!(text.contains("retired_tool"), "{text}");
-    assert!(text.contains("product"), "{text}");
-
-    let inference = rpc(
-        port,
-        token,
-        5,
-        "tools/call",
-        Some(json!({ "name": "inference_health", "arguments": {} })),
-    );
-    assert_eq!(inference["result"]["isError"], false);
-    let text = inference["result"]["content"][0]["text"]
-        .as_str()
-        .expect("inference text");
-    assert!(text.contains("modelId"), "{text}");
-    assert!(!text.contains("apiKey"), "{text}");
-
-    let health = request(port, "GET", "/health", Some(token), None);
-    assert_eq!(health.status, 200);
-    let health: Value = serde_json::from_str(&health.body).expect("health json");
-    assert_eq!(health["status"], "ok");
-
-    // A second server with the same config path must not bind the default port
-    // in a headless process until start() is called.
-    server.stop();
-    assert!(!server.status().running);
+        .expect("inference health");
+    assert!(health.contains("modelId"), "{health}");
+    assert!(!health.contains("apiKey"), "{health}");
+    assert_eq!(replies[7]["error"]["code"], -32601);
 }
 
 #[test]
-fn default_listener_is_off_and_uses_a_native_token() {
-    let server = McpServer::new(host(), McpConfig::default(), None);
-    let status = server.status();
-    assert!(!status.enabled);
-    assert!(!status.running);
-    assert!(status.token.len() >= 64);
-    assert!(status.tool_count > 30);
+fn stdio_closes_after_reporting_an_oversized_request() {
+    let input = vec![b' '; 1024 * 1024 + 1];
+    let mut output = Vec::new();
+    serve_stdio(&host(), input.as_slice(), &mut output).expect("serve stdio");
+    let reply: Value = serde_json::from_slice(&output).expect("JSON-RPC response");
+    assert_eq!(reply["error"]["code"], -32600);
+    assert_eq!(reply["error"]["message"], "MCP request exceeds 1 MiB");
 }

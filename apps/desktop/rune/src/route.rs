@@ -17,6 +17,14 @@ pub enum Route {
 }
 
 impl Route {
+    pub(crate) const WORKFLOW: [Route; 5] = [
+        Route::Assay,
+        Route::Metadata,
+        Route::Align,
+        Route::Annotate,
+        Route::Analysis,
+    ];
+
     /// The visible order, matching the pipeline Assay → Metadata → Align →
     /// Annotate → Analysis, with Task Center last.
     pub const ALL: [Route; 7] = [

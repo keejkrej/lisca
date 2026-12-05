@@ -38,6 +38,7 @@ import {
   startAnalysis,
   startCrop,
   task as getTask,
+  webMcpToolDescriptors,
   workspaceAnalysisManifest,
 } from "../index.js";
 
@@ -176,6 +177,12 @@ try {
   );
 
   assert.equal(interfaceVersion(), 2, "interface version");
+  const toolDescriptors = JSON.parse(webMcpToolDescriptors());
+  const workspaceStatusTool = toolDescriptors.find((tool) => tool.name === "workspace_status");
+  assert.ok(workspaceStatusTool, "workspace_status descriptor");
+  assert.equal(workspaceStatusTool.title, "Workspace status");
+  assert.equal(workspaceStatusTool.inputSchema.properties.workspace.type, "string");
+  assert.deepEqual(workspaceStatusTool.inputSchema.required, ["workspace"]);
 
   // Workspace opening does file I/O, so the addon must return a promise.
   const pendingWorkspace = openWorkspace(workspace);

@@ -5,80 +5,77 @@ import { Option, Schema } from "effect";
 
 import { MetadataEditor } from "../components/metadata-editor";
 import { ProductShell } from "../components/product-shell";
-import { ReadAssayDocument, ReadWorkspaceOverview } from "../queries";
-
-const optionalText = (value: string | null): string => value ?? "—";
+import { documentFromJson } from "../metadata";
+import { ReadAssayDocument } from "../queries";
+import { SelectableAssay } from "../routes";
 
 export const MetadataPageNoDeps = Html.component({
   name: "MetadataPage",
-  props: Schema.Struct({ workspacePath: Schema.String }),
+  props: Schema.Struct({
+    workspacePath: Schema.NullOr(Schema.String),
+    draftAssay: Schema.optional(SelectableAssay),
+  }),
   model: Schema.Struct({}),
   message: Schema.Never,
   queries: {
-    workspace: {
-      query: ReadWorkspaceOverview,
-      args: ({ props }) => ({ workspacePath: props.workspacePath }),
-    },
     assay: {
       query: ReadAssayDocument,
-      args: ({ props }) => ({ workspacePath: props.workspacePath }),
+      args: ({ props }) =>
+        props.workspacePath === null ? undefined : { workspacePath: props.workspacePath },
     },
   },
 }).make({
   init: () => ({}),
   update: ($) => $.model,
   view: (h) => {
-    const right = AsyncResult.match(h.queries.workspace, {
-      onInitial: () => h.aside.class("p-4 text-sm text-muted-foreground").children("Reading…"),
-      onFailure: (failure) =>
-        h.aside.class("p-4 text-sm text-destructive").children(
-          Option.match(AsyncResult.error(failure), {
-            onNone: () => "The workspace could not be read.",
-            onSome: (error) => error.reason,
-          }),
-        ),
-      onSuccess: ({ value }) =>
-        h.aside
-          .class("flex flex-col gap-1 p-4 text-sm")
-          .children(
-            h.h2
-              .class("text-xs font-semibold uppercase tracking-wide text-muted-foreground")
-              .children("Workspace"),
-            h.p.class("font-medium").children(value.stage),
-            h.p.class("text-muted-foreground").children(`Assay ${optionalText(value.assayType)}`),
-            h.p.class("text-muted-foreground").children(`${value.samples.length} samples`),
-            h.p.class("text-muted-foreground").children(`${value.roiCount} ROIs`),
-          ),
-    });
+    const workspacePath = h.props.workspacePath;
+    if (workspacePath === null) {
+      return MetadataEditor(h, {
+        key: "metadata-draft",
+        props: {
+          workspacePath: "",
+          document: documentFromJson("", ""),
+          ...(h.props.draftAssay === undefined ? {} : { draftAssay: h.props.draftAssay }),
+        },
+      });
+    }
 
-    const content = AsyncResult.match(h.queries.assay, {
+    return AsyncResult.match(h.queries.assay, {
       onInitial: () =>
-        h.main.class("page").children(h.p.class("status").children("Reading assay.json…")),
+        ProductShell(h, {
+          active: "metadata",
+          workspacePath,
+          children: h.p.class("px-8 py-10 text-muted-foreground").children("Reading assay.json…"),
+        }),
       onFailure: (failure) =>
-        h.main.class("page").children(
-          h.section
-            .class("card error")
+        ProductShell(h, {
+          active: "metadata",
+          workspacePath,
+          children: h.section
+            .class("w-full max-w-[52rem] space-y-3 px-8 py-10 text-destructive")
             .attr("role", "alert")
             .attr("data-testid", "assay-error")
             .children(
               h.h2("assay.json could not be read"),
-              h.p.class("status").children(
+              h.p.children(
                 Option.match(AsyncResult.error(failure), {
                   onNone: () => "The host did not answer.",
                   onSome: (error) => error.reason,
                 }),
               ),
             ),
-        ),
+        }),
       onSuccess: ({ value }) =>
         value.valid || value.json.trim() === ""
           ? MetadataEditor(h, {
-              key: `metadata-editor:${h.props.workspacePath}`,
-              props: { workspacePath: h.props.workspacePath, document: value },
+              key: `metadata-editor:${workspacePath}`,
+              props: { workspacePath, document: value },
             })
-          : h.main.class("page").children(
-              h.section
-                .class("card error")
+          : ProductShell(h, {
+              active: "metadata",
+              workspacePath,
+              children: h.section
+                .class("w-full max-w-[52rem] space-y-3 px-8 py-10 text-destructive")
                 .attr("role", "alert")
                 .attr("data-testid", "assay-error")
                 .children(
@@ -88,18 +85,9 @@ export const MetadataPageNoDeps = Html.component({
                     .children(value.errors.map((error) => h.li.children(error))),
                   h.pre.class("overflow-auto text-xs").children(value.json),
                 ),
-            ),
-    });
-
-    return ProductShell(h, {
-      active: "metadata",
-      workspacePath: h.props.workspacePath,
-      right,
-      children: content,
+            }),
     });
   },
 });
 
-export const MetadataPage = MetadataPageNoDeps.pipe(
-  Component.provide([ReadWorkspaceOverview.layer, ReadAssayDocument.layer]),
-);
+export const MetadataPage = MetadataPageNoDeps.pipe(Component.provide(ReadAssayDocument.layer));

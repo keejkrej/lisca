@@ -62,7 +62,7 @@ export function VariationExcludeDialog<M>(h: Html.H<M>, options: VariationExclud
                 .class(
                   cn(
                     "min-w-0 flex-1 rounded-t-sm",
-                    active ? "bg-primary" : "bg-muted-foreground/28",
+                    active ? "bg-lisca-brand" : "bg-muted-foreground/28",
                   ),
                 )
                 .style({

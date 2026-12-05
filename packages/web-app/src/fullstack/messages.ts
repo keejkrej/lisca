@@ -1,18 +1,17 @@
 import { UiSchema } from "@effect/ui";
 import { Schema } from "effect";
 
-import { HostDirectorySchema, HostEntrySchema } from "./types";
+import { FullstackRoute } from "./routes";
+import { AssayDocumentSchema } from "./types";
 
 export const PickerModeSchema = Schema.Literals(["workspace", "folder", "nd2_file", "czi_file"]);
 export type PickerMode = typeof PickerModeSchema.Type;
 
 export const MetadataMessage = UiSchema.TaggedEnum({
   ChangedName: { value: Schema.String },
-  ChangedAssayType: { value: Schema.String },
-  ChangedDataSourcePath: { value: Schema.String },
-  ChangedWorkspacePath: { value: Schema.String },
   ChangedInterval: { value: Schema.String },
   ChangedIntervalUnit: { value: Schema.String },
+  IntervalMenuChanged: { open: Schema.Boolean },
   ChangedSegmentationChannel: { value: Schema.String },
   ChangedSignalChannel: { value: Schema.String },
   ChangedSkipSegment: { checked: Schema.Boolean },
@@ -28,19 +27,24 @@ export const MetadataMessage = UiSchema.TaggedEnum({
 
   OpenedPicker: { mode: PickerModeSchema },
   ClosedPicker: {},
-  DirectoryRequested: { path: Schema.NullOr(Schema.String) },
-  DirectoryListed: { directory: HostDirectorySchema },
-  DirectoryFailed: { reason: Schema.String },
-  PickerEntryClicked: { entry: HostEntrySchema },
-  PickerFolderConfirmed: {},
-  ChangedNewFolderName: { value: Schema.String },
-  NewFolderRequested: {},
-  DirectoryCreated: { path: Schema.String },
+  PickedDirectory: { path: Schema.String },
+  PickedSourceFile: { path: Schema.String },
+  ClosedFolderTemplate: {},
+  ConfirmedFolderTemplate: {
+    path: Schema.String,
+    subfolderTemplate: Schema.String,
+    filenameTemplate: Schema.String,
+  },
 
   RequestedSave: {},
-  SavedAssay: { path: Schema.String },
+  OverwriteRequired: { workspacePath: Schema.String, json: Schema.String },
+  ConfirmedOverwrite: {},
+  CancelledOverwrite: {},
+  SavedAssay: { document: AssayDocumentSchema },
   FailedSave: { reason: Schema.String },
-  ResetForm: {},
-  WorkspaceWatched: {},
+  LeaveRequested: { route: FullstackRoute },
+  LeaveCancelled: {},
+  LeaveWithoutSaving: {},
+  LeaveFinished: {},
 });
 export type MetadataMessage = typeof MetadataMessage.Type;

@@ -1,22 +1,66 @@
-import { Component } from "@effect/ui";
-import { AsyncResult } from "effect/reactivity";
+import { Command, Component, Router, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
-import { Option, Schema } from "effect";
+import { ASSAY_TYPE } from "@lisca/client/app/assay-document";
+import { HostFilePickerDialog } from "@lisca/instrument";
+import { PanelSection, RailControlStack } from "@lisca/ui/patterns";
+import { Button } from "@lisca/ui/primitives";
+import { Effect, Option, Schema } from "effect";
+import { AsyncResult } from "effect/reactivity";
 
+import { FullstackApi } from "../api";
+import { ChooseAssay } from "../components/choose-assay";
 import { ProductShell } from "../components/product-shell";
+import { parentPathOf } from "../metadata";
 import { ReadWorkspaceOverview } from "../queries";
-import { PRODUCT_ROUTES } from "../routes";
+import { FullstackRoute, SelectableAssay } from "../routes";
 
-const listPositions = (positions: ReadonlyArray<number>): string =>
-  positions.length === 0 ? "none" : positions.join(", ");
+const WorkspaceMessage = UiSchema.TaggedEnum({
+  AssaySelected: { assayId: SelectableAssay },
+  PickerChanged: { open: Schema.Boolean },
+  PickedAssay: { path: Schema.String },
+  OpenedAssay: { workspacePath: Schema.String },
+  OpenFailed: { reason: Schema.String },
+  NewAssay: { assayId: SelectableAssay },
+});
 
-const optionalText = (value: string | null): string => value ?? "—";
+class OpenAssay extends Command.Service<OpenAssay>()("OpenFullstackAssay", {
+  args: { path: Schema.String },
+  success: WorkspaceMessage,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.map(FullstackApi, (host) => ({ path }: { readonly path: string }) => {
+      const workspacePath = parentPathOf(path);
+      if (workspacePath === null || path.split(/[\\/]/).at(-1) !== "assay.json") {
+        return Effect.succeed(
+          WorkspaceMessage.OpenFailed({ reason: "Choose an assay.json file." }),
+        );
+      }
+
+      return host.readAssayDocument(workspacePath).pipe(
+        Effect.match({
+          onFailure: (failure) => WorkspaceMessage.OpenFailed({ reason: failure.reason }),
+          onSuccess: (document) =>
+            document.json.trim() === ""
+              ? WorkspaceMessage.OpenFailed({
+                  reason: "The workspace does not contain assay.json.",
+                })
+              : WorkspaceMessage.OpenedAssay({ workspacePath }),
+        }),
+      );
+    }),
+  );
+}
 
 export const WorkspacePageNoDeps = Html.component({
   name: "WorkspacePage",
   props: Schema.Struct({ workspacePath: Schema.NullOr(Schema.String) }),
-  model: Schema.Struct({}),
-  message: Schema.Never,
+  model: Schema.Struct({
+    selectedAssay: Schema.NullOr(SelectableAssay),
+    pickerOpen: Schema.Boolean,
+    opening: Schema.Boolean,
+    error: Schema.NullOr(Schema.String),
+  }),
+  message: WorkspaceMessage,
   queries: {
     report: {
       query: ReadWorkspaceOverview,
@@ -25,129 +69,120 @@ export const WorkspacePageNoDeps = Html.component({
     },
   },
 }).make({
-  init: () => ({}),
-  update: ($) => $.model,
-  view: (h) => {
-    const row = (label: string, value: string) =>
-      h.div
-        .class("row")
-        .children(h.dt.class("row-label").children(label), h.dd.class("row-value").children(value));
-
-    return ProductShell(h, {
-      active: "workspace",
-      workspacePath: h.props.workspacePath ?? undefined,
-      children:
-        h.props.workspacePath === null
-          ? h.main
-              .class("page")
-              .children(
-                h.header
-                  .class("masthead")
-                  .children(
-                    h.p.class("eyebrow").children("LiSCA native fullstack"),
-                    h.h1("Workspace preview"),
-                  ),
-                h.section
-                  .class("card")
-                  .children(
-                    h.h2("Open a workspace"),
-                    h.p
-                      .class("status")
-                      .children(
-                        "Add ?workspace=<absolute path> to this page's URL. The native core reads the workspace through @lisca/native.",
-                      ),
-                  ),
-              )
-          : AsyncResult.match(h.queries.report, {
-              onInitial: () =>
-                h.main.class("page").children(h.p.class("status").children("Reading workspace…")),
-              onFailure: (failure) =>
-                h.main.class("page").children(
-                  h.section
-                    .class("card error")
-                    .attr("role", "alert")
-                    .attr("data-testid", "workspace-error")
-                    .children(
-                      h.h2("This workspace could not be read"),
-                      h.p.class("status").children(
-                        Option.match(AsyncResult.error(failure), {
-                          onNone: () => "The native core did not answer.",
-                          onSome: (error) => error.reason,
-                        }),
-                      ),
-                    ),
-                ),
-              onSuccess: ({ value }) =>
-                h.main.class("page").children(
-                  h.div.class("stack").children(
-                    value.assayError === null
-                      ? null
-                      : h.section
-                          .class("card warning")
-                          .attr("data-testid", "assay-warning")
-                          .children(h.h2("assay.json is incomplete"), h.p(value.assayError)),
-                    h.section
-                      .class("card")
-                      .attr("data-testid", "workspace-report")
-                      .children(
-                        h.h2("Workspace"),
-                        h.dl
-                          .class("rows")
-                          .children(
-                            row("Path", value.workspacePath),
-                            row("Stage", value.stage),
-                            row("Aligned positions", listPositions(value.alignedPositions)),
-                            row("ROI positions", listPositions(value.roiPositions)),
-                            row("ROIs", String(value.roiCount)),
-                            row("Annotations", value.hasAnnotations ? "yes" : "no"),
-                            row("Analysis", value.hasAnalysis ? "yes" : "no"),
-                          ),
-                      ),
-                    h.section
-                      .class("card")
-                      .attr("data-testid", "assay-report")
-                      .children(
-                        h.h2("Assay"),
-                        h.dl
-                          .class("rows")
-                          .children(
-                            row("Type", optionalText(value.assayType)),
-                            row("Name", optionalText(value.assayName)),
-                            row(
-                              "Interval",
-                              value.intervalSeconds === null ? "—" : `${value.intervalSeconds} s`,
-                            ),
-                            row("Source", optionalText(value.sourceKind)),
-                            row("Source path", optionalText(value.sourcePath)),
-                            row(
-                              "Samples",
-                              value.samples.length === 0
-                                ? "none"
-                                : value.samples
-                                    .map(
-                                      (sample) => `${sample.name} (positions ${sample.positions})`,
-                                    )
-                                    .join(", "),
-                            ),
-                          ),
-                      ),
-                    h.p
-                      .class("status")
-                      .children(
-                        h.a
-                          .attr(
-                            "href",
-                            `${PRODUCT_ROUTES.metadata}?workspace=${encodeURIComponent(value.workspacePath)}`,
-                          )
-                          .children("Edit Metadata →"),
-                      ),
-                  ),
-                ),
-            }),
+  init: () => ({ selectedAssay: null, pickerOpen: false, opening: false, error: null }),
+  update: {
+    AssaySelected: ($, { assayId }) => $.evolve({ selectedAssay: assayId }),
+    PickerChanged: ($, { open }) => $.evolve({ pickerOpen: open }),
+    PickedAssay: ($, { path }) =>
+      $.evolve({ pickerOpen: false, opening: true, error: null }).run(OpenAssay.make({ path })),
+    OpenedAssay: ($, { workspacePath }) =>
+      $.evolve({ opening: false }).run(
+        Router.push(
+          FullstackRoute,
+          FullstackRoute.Metadata({ search: { workspace: workspacePath } }),
+        ).pipe(Command.asNoop),
+      ),
+    OpenFailed: ($, { reason }) => $.evolve({ opening: false, error: reason }),
+    NewAssay: ($, { assayId }) =>
+      $.run(
+        Router.push(FullstackRoute, FullstackRoute.Metadata({ search: { assay: assayId } })).pipe(
+          Command.asNoop,
+        ),
+      ),
+  },
+  view: (h, model) => {
+    const currentAssay = AsyncResult.match(h.queries.report, {
+      onInitial: () => null,
+      onFailure: () => null,
+      onSuccess: ({ value }) => value.assayType,
     });
+    const selected =
+      model.selectedAssay ??
+      SelectableAssay.literals.find((id) => id === currentAssay) ??
+      ASSAY_TYPE.TRANSFECTION;
+    const workspaceStatus =
+      h.props.workspacePath === null
+        ? undefined
+        : AsyncResult.match(h.queries.report, {
+            onInitial: () => h.p.class("text-muted-foreground").children("Reading workspace…"),
+            onFailure: (failure) =>
+              h.p
+                .class("text-destructive")
+                .attr("role", "alert")
+                .attr("data-testid", "workspace-error")
+                .children(
+                  Option.match(AsyncResult.error(failure), {
+                    onNone: () => "This workspace could not be read.",
+                    onSome: (error) => error.reason,
+                  }),
+                ),
+            onSuccess: ({ value }) =>
+              value.assayError === null
+                ? undefined
+                : h.p
+                    .class("text-destructive")
+                    .attr("role", "alert")
+                    .attr("data-testid", "assay-warning")
+                    .children("assay.json is incomplete. ", value.assayError),
+          });
+
+    return h.div.class("contents").children(
+      ProductShell(h, {
+        active: "workspace",
+        workspacePath: h.props.workspacePath ?? undefined,
+        contentClass: "max-w-[52rem] items-center justify-center px-4 py-6 md:px-12 md:py-10",
+        right: PanelSection(h, {
+          key: "assay-actions",
+          appearance: "rail",
+          title: "Action",
+          children: RailControlStack(h).children(
+            Button(h, {
+              ariaLabel: "Open existing assay",
+              class: "relative w-full justify-center",
+              disabled: model.opening || model.pickerOpen,
+              size: "sm",
+              type: "button",
+              variant: "outline",
+              onPress: WorkspaceMessage.PickerChanged({ open: true }),
+            }).children(model.opening ? "Opening…" : "Open"),
+            Button(h, {
+              class: "relative w-full justify-center",
+              disabled: model.opening,
+              size: "sm",
+              type: "button",
+              onPress: WorkspaceMessage.NewAssay({ assayId: selected }),
+            }).children("New"),
+            workspaceStatus,
+          ),
+        }),
+        children: [
+          model.error === null
+            ? undefined
+            : h.p
+                .class("mb-4 text-sm text-destructive")
+                .attr("role", "alert")
+                .children(model.error),
+          ChooseAssay(h, {
+            key: `choose-assay:${currentAssay ?? ""}`,
+            props: { assayId: selected },
+            onEmit: { Selected: (selection) => WorkspaceMessage.AssaySelected(selection) },
+          }),
+        ],
+      }),
+      HostFilePickerDialog(h, {
+        key: "assay-file-picker",
+        description: "Choose a saved assay.json to resume.",
+        mode: "assay_json_file",
+        open: model.pickerOpen,
+        title: "Open existing assay",
+        onOpenChange: (open) => WorkspaceMessage.PickerChanged({ open }),
+        onPickDirectory: () => WorkspaceMessage.PickerChanged({ open: false }),
+        onPickFile: (path) => WorkspaceMessage.PickedAssay({ path }),
+      }),
+    );
   },
 });
 
 export const WorkspacePage = WorkspacePageNoDeps.pipe(
-  Component.provide([ReadWorkspaceOverview.layer]),
+  Component.provide([ReadWorkspaceOverview.layer, OpenAssay.layer]),
 );

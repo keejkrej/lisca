@@ -1,27 +1,44 @@
-import { Component, Subscription } from "@effect/ui";
+import { Command, Component, Router, Subscription } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Button } from "@lisca/ui/button";
-import { Field, FieldLabel } from "@lisca/ui/field";
-import { Input } from "@lisca/ui/input";
+import {
+  AnnotationControlRail,
+  AnnotationToolGrid,
+  buildAnnotationToolActions,
+  CanvasToastStack,
+  ContrastControl,
+  LabelCreationDialog,
+  RoiFrameNavigation,
+  type RoiFrameSelection,
+} from "@lisca/instrument";
+import { ModalScrim, PanelSection, RailControlStack } from "@lisca/ui/patterns";
+import { StageCanvas, ViewportCard } from "@lisca/ui/shell";
+import { contrastForFrameChange, selectedIndex } from "@lisca/utils";
 import { Effect, Option, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 
-import { AnnotateMessage, type AnnotateMessage as AnnotateMessageType } from "../annotate-messages";
+import {
+  AnnotateMessage,
+  AnnotationModeSchema,
+  AnnotationSelectionSchema,
+  AnnotationSnapshotSchema,
+  AnnotationToolSchema,
+  PendingAnnotationNavigation,
+  type AnnotateMessage as AnnotateMessageType,
+} from "../annotate-messages";
 import { SaveAnnotationLabels, SaveRoiAnnotation, SmartSegment } from "../annotate-commands";
 import { ReadAnnotationLabels, ReadRoiWorkspace } from "../annotate-queries";
 import { FullstackApi } from "../api";
-import { ProductShell } from "../components/product-shell";
+import { ProductExpertMode, ProductShell } from "../components/product-shell";
 import { AnnotationCanvas } from "../instrument";
 import { decodeMaskPng } from "../mask-png";
-import { ReadAssayDocument, ReadWorkspaceOverview } from "../queries";
+import { ReadAssayDocument } from "../queries";
+import { FullstackRoute } from "../routes";
 import { commitSmartMask } from "../smart-mask";
+import { guardUnsavedEdits } from "../unsaved-edits";
 import {
-  AnnotateUnavailable,
-  NativeUnavailable,
   type AnnotationLabel,
-  type AssayDocument,
   type LoadedFrame,
-  type RoiPosition,
   type RoiWorkspaceScan,
   type SmartSegmentPoint,
 } from "../types";
@@ -35,21 +52,34 @@ const AnnotateModelSchema = Schema.Struct({
   frame: Schema.NullOr(Schema.Unknown),
   labels: Schema.Array(Schema.Unknown),
   activeLabelId: Schema.NullOr(Schema.String),
-  tool: Schema.String,
+  classificationLabelId: Schema.NullOr(Schema.String),
+  mode: AnnotationModeSchema,
+  tool: AnnotationToolSchema,
   brushSize: Schema.Number,
   opacity: Schema.Number,
+  contrast: Schema.NullOr(Schema.Struct({ min: Schema.Number, max: Schema.Number })),
+  contrastLocked: Schema.Boolean,
   mask: Schema.Unknown,
-  history: Schema.Array(Schema.Unknown),
+  history: Schema.Array(AnnotationSnapshotSchema),
+  future: Schema.Array(AnnotationSnapshotSchema),
+  saved: AnnotationSnapshotSchema,
   dirty: Schema.Boolean,
   annotationDirty: Schema.Boolean,
-  labelNameDraft: Schema.String,
+  saving: Schema.Boolean,
+  labelDialogOpen: Schema.Boolean,
+  labelError: Schema.NullOr(Schema.String),
+  savingLabels: Schema.Boolean,
+  pending: Schema.NullOr(PendingAnnotationNavigation),
+  leaveApproved: Schema.Boolean,
   smartPrompts: Schema.Array(Schema.Unknown),
   smartLoading: Schema.Boolean,
   lastMaskSource: Schema.String,
   notice: Schema.String,
 });
 
-const frameDisplay = (frame: LoadedFrame | null) =>
+type AnnotateModel = typeof AnnotateModelSchema.Type;
+
+const frameDisplay = (frame: LoadedFrame | null, contrast: AnnotateModel["contrast"] = null) =>
   frame === null
     ? null
     : {
@@ -59,6 +89,7 @@ const frameDisplay = (frame: LoadedFrame | null) =>
         pixelType: "uint16" as const,
         contrastDomain: { min: frame.contrastMin, max: frame.contrastMax },
         suggestedContrast: { min: frame.contrastMin, max: frame.contrastMax },
+        ...(contrast === null ? {} : { appliedContrast: contrast }),
       };
 
 const emptyMask = (frame: LoadedFrame | null): Uint8Array =>
@@ -66,13 +97,30 @@ const emptyMask = (frame: LoadedFrame | null): Uint8Array =>
 
 const isMask = (value: unknown): value is Uint8Array => value instanceof Uint8Array;
 
-const frameKey = (model: {
-  readonly pos: number;
-  readonly roi: number;
-  readonly channel: number;
-  readonly time: number;
-  readonly z: number;
-}) => `${model.pos}:${model.roi}:${model.channel}:${model.time}:${model.z}`;
+const currentAnnotation = (model: AnnotateModel) => ({
+  classificationLabelId: model.classificationLabelId,
+  mask: model.mask,
+});
+
+const chooseFrame = (model: AnnotateModel, frame: typeof AnnotationSelectionSchema.Type) => ({
+  ...frame,
+  frame: null,
+  contrast: contrastForFrameChange(
+    model.contrast,
+    model.contrastLocked,
+    frameDisplay(model.frame as LoadedFrame | null),
+  ),
+  mask: emptyMask(null),
+  history: [],
+  future: [],
+  smartPrompts: [],
+  smartLoading: false,
+  lastMaskSource: "none",
+  dirty: false,
+  annotationDirty: false,
+  pending: null,
+  notice: "Loading ROI frame…",
+});
 
 export const AnnotateWorkspaceNoDeps = Html.component({
   name: "AnnotateWorkspace",
@@ -80,9 +128,11 @@ export const AnnotateWorkspaceNoDeps = Html.component({
     workspacePath: Schema.String,
     scan: Schema.Unknown,
     labels: Schema.Array(Schema.Unknown),
+    initialMode: AnnotationModeSchema,
   }),
   model: AnnotateModelSchema,
   message: AnnotateMessage,
+  reads: { expertMode: { owner: ProductExpertMode, optional: true } },
 }).make({
   init: ($) => {
     const scan = $.props.scan as RoiWorkspaceScan;
@@ -98,14 +148,25 @@ export const AnnotateWorkspaceNoDeps = Html.component({
       frame: null,
       labels,
       activeLabelId: labels[0]?.id ?? null,
+      classificationLabelId: null,
+      mode: $.props.initialMode,
       tool: "brush",
       brushSize: 12,
       opacity: 0.45,
+      contrast: null,
+      contrastLocked: false,
       mask: emptyMask(null),
       history: [],
+      future: [],
+      saved: { classificationLabelId: null, mask: emptyMask(null) },
       dirty: false,
       annotationDirty: false,
-      labelNameDraft: "",
+      saving: false,
+      labelDialogOpen: false,
+      labelError: null,
+      savingLabels: false,
+      pending: null,
+      leaveApproved: false,
       smartPrompts: [],
       smartLoading: false,
       lastMaskSource: "none",
@@ -113,23 +174,39 @@ export const AnnotateWorkspaceNoDeps = Html.component({
     };
   },
   update: {
-    SelectionChanged: ($, { pos, roi, channel, time, z }) =>
-      $.evolve({
-        pos,
-        roi,
-        channel,
-        time,
-        z,
-        frame: null,
-        mask: emptyMask(null),
-        history: [],
-        smartPrompts: [],
-        smartLoading: false,
-        lastMaskSource: "none",
-        dirty: false,
-        annotationDirty: false,
-        notice: "Loading ROI frame…",
-      }),
+    SelectionChanged: ($, { pos, roi, channel, time, z }) => {
+      if ($.model.saving || $.model.smartLoading) return $.model;
+      const current = $.model;
+      if (
+        pos === current.pos &&
+        roi === current.roi &&
+        channel === current.channel &&
+        time === current.time &&
+        z === current.z
+      )
+        return current;
+      const frame = { pos, roi, channel, time, z };
+      return current.annotationDirty
+        ? $.evolve({ pending: { kind: "frame" as const, frame } })
+        : $.evolve(chooseFrame(current, frame));
+    },
+    PageRequested: ($, { route }) =>
+      $.model.annotationDirty || $.model.saving || $.model.smartLoading
+        ? $.evolve({ pending: { kind: "page" as const, route } })
+        : $.run(Router.push(FullstackRoute, route).pipe(Command.asNoop)),
+    NavigationCancelled: ($) => $.evolve({ pending: null }),
+    LeaveWithoutSaving: ($) => {
+      const pending = $.model.pending;
+      if (pending === null || $.model.saving || $.model.smartLoading) return $.model;
+      return pending.kind === "frame"
+        ? $.evolve(chooseFrame($.model, pending.frame))
+        : $.evolve({ pending: null, leaveApproved: true }).run(
+            Router.push(FullstackRoute, pending.route).pipe(
+              Command.map(() => AnnotateMessage.LeaveFinished()),
+            ),
+          );
+    },
+    LeaveFinished: ($) => $.evolve({ leaveApproved: false }),
     FrameLoaded: ($, { frame }) => {
       const typed = frame as LoadedFrame;
       const current = $.model.mask;
@@ -142,9 +219,12 @@ export const AnnotateWorkspaceNoDeps = Html.component({
     AnnotationLoaded: ($, { annotation, mask }) => {
       const loadedMask = isMask(mask) ? mask : ($.model.mask as Uint8Array);
       const typed = annotation as { readonly classificationLabelId?: string | null };
+      const classificationLabelId = typed.classificationLabelId ?? null;
       return $.evolve({
         mask: loadedMask,
-        activeLabelId: typed.classificationLabelId ?? $.model.activeLabelId,
+        classificationLabelId,
+        activeLabelId: classificationLabelId ?? $.model.activeLabelId,
+        saved: { classificationLabelId, mask: loadedMask },
         dirty: false,
         annotationDirty: false,
         notice: "Annotation loaded.",
@@ -153,68 +233,104 @@ export const AnnotateWorkspaceNoDeps = Html.component({
     LoadFailed: ($, { reason }) => $.evolve({ notice: reason }),
     MaskCommitted: ($, { mask }) => {
       if (!isMask(mask)) return $.model;
-      const current = $.model.mask as Uint8Array;
-      const history = [...($.model.history as ReadonlyArray<Uint8Array>), current].slice(-20);
       return $.evolve({
         mask,
-        history,
+        history: [...$.model.history, currentAnnotation($.model)].slice(-20),
+        future: [],
         dirty: true,
         annotationDirty: true,
         notice: "Mask edited.",
       });
     },
+    AnnotationCommitted: ($, { classificationLabelId, mask }) =>
+      !isMask(mask)
+        ? $.model
+        : $.evolve({
+            classificationLabelId,
+            mask,
+            history: [...$.model.history, currentAnnotation($.model)].slice(-20),
+            future: [],
+            dirty: true,
+            annotationDirty: true,
+            notice: "Annotation edited.",
+          }),
     Undo: ($) => {
-      const history = $.model.history as ReadonlyArray<Uint8Array>;
+      const history = $.model.history;
       const previous = history.at(-1);
       if (previous === undefined) return $.model;
       return $.evolve({
-        mask: previous,
+        ...previous,
         history: history.slice(0, -1),
+        future: [...$.model.future, currentAnnotation($.model)],
         lastMaskSource: "undo",
         dirty: true,
         annotationDirty: true,
         notice: "Undo.",
       });
     },
+    Redo: ($) => {
+      const next = $.model.future.at(-1);
+      return next === undefined
+        ? $.model
+        : $.evolve({
+            ...next,
+            future: $.model.future.slice(0, -1),
+            history: [...$.model.history, currentAnnotation($.model)].slice(-20),
+            dirty: true,
+            annotationDirty: true,
+            notice: "Redo.",
+          });
+    },
+    Discard: ($) =>
+      $.evolve({
+        ...$.model.saved,
+        history: [],
+        future: [],
+        dirty: false,
+        annotationDirty: false,
+        smartPrompts: [],
+        notice: "Discarded unsaved annotation changes.",
+      }),
+    SetMode: ($, { mode }) => $.evolve({ mode }),
     SetTool: ($, { tool }) => $.evolve({ tool }),
     SetBrush: ($, { size }) => $.evolve({ brushSize: Math.max(1, Math.round(size)) }),
     SetOpacity: ($, { opacity }) => $.evolve({ opacity: Math.min(1, Math.max(0, opacity)) }),
-    SetActiveLabel: ($, { labelId }) => $.evolve({ activeLabelId: labelId, annotationDirty: true }),
-    LabelNameChanged: ($, { value }) => $.evolve({ labelNameDraft: value }),
-    AddLabelRequested: ($) => {
-      const name = $.model.labelNameDraft.trim();
-      if (name === "") return $.model;
-      const id = `label-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${$.model.labels.length}`;
-      const labels = [
-        ...($.model.labels as ReadonlyArray<AnnotationLabel>),
-        { id, name, color: "#38bdf8" },
-      ];
+    SetContrast: ($, { contrast, lock }) =>
+      $.evolve({ contrast, contrastLocked: lock || $.model.contrastLocked }),
+    SetContrastLocked: ($, { locked }) =>
+      $.evolve({
+        contrastLocked: locked,
+        contrast: contrastForFrameChange(
+          $.model.contrast,
+          locked,
+          frameDisplay($.model.frame as LoadedFrame | null),
+        ),
+      }),
+    SetActiveLabel: ($, { labelId }) => $.evolve({ activeLabelId: labelId }),
+    LabelDialogChanged: ($, { open }) => $.evolve({ labelDialogOpen: open, labelError: null }),
+    SaveLabelsRequested: ($, { labels }) =>
+      $.evolve({ savingLabels: true, labelError: null }).run(
+        SaveAnnotationLabels.make({ workspacePath: $.props.workspacePath, labels }),
+      ),
+    LabelsSaved: ($, { labels }) => {
+      const typed = labels as ReadonlyArray<AnnotationLabel>;
       return $.evolve({
-        labels,
-        activeLabelId: id,
-        labelNameDraft: "",
-        notice: "Label added.",
-      }).run(SaveAnnotationLabels.make({ workspacePath: $.props.workspacePath, labels }));
+        labels: typed,
+        activeLabelId: typed.some((label) => label.id === $.model.activeLabelId)
+          ? $.model.activeLabelId
+          : (typed[0]?.id ?? null),
+        savingLabels: false,
+        labelDialogOpen: false,
+        notice: "Labels saved.",
+      });
     },
-    DeleteLabelRequested: ($, { labelId }) => {
-      const labels = ($.model.labels as ReadonlyArray<AnnotationLabel>).filter(
-        (label) => label.id !== labelId,
-      );
-      return $.evolve({
-        labels,
-        activeLabelId: labels[0]?.id ?? null,
-        annotationDirty: true,
-        notice: "Label deleted.",
-      }).run(SaveAnnotationLabels.make({ workspacePath: $.props.workspacePath, labels }));
-    },
-    LabelsSaved: ($, { labels }) =>
-      $.evolve({ labels: labels as ReadonlyArray<AnnotationLabel>, notice: "Labels saved." }),
-    LabelsFailed: ($, { reason }) => $.evolve({ notice: reason }),
+    LabelsFailed: ($, { reason }) => $.evolve({ savingLabels: false, labelError: reason }),
     SaveRequested: ($) => {
       const frame = $.model.frame as LoadedFrame | null;
       const mask = $.model.mask as Uint8Array;
       if (frame === null || !isMask(mask)) return $.evolve({ notice: "No ROI frame loaded." });
-      return $.evolve({ notice: "Saving annotation…" }).run(
+      if ($.model.saving || $.model.smartLoading) return $.model;
+      return $.evolve({ saving: true, notice: "Saving annotation…" }).run(
         SaveRoiAnnotation.make({
           workspacePath: $.props.workspacePath,
           frame: {
@@ -224,17 +340,30 @@ export const AnnotateWorkspaceNoDeps = Html.component({
             time: $.model.time,
             z: $.model.z,
           },
-          classificationLabelId: $.model.activeLabelId,
+          classificationLabelId: $.model.classificationLabelId,
           mask: { width: frame.width, height: frame.height, bytes: mask },
         }),
       );
     },
-    AnnotationSaved: ($) =>
-      $.evolve({ dirty: false, annotationDirty: false, notice: "Annotation saved." }),
-    AnnotationFailed: ($, { reason }) => $.evolve({ notice: reason }),
+    AnnotationSaved: ($) => {
+      const pending = $.model.pending;
+      const update = $.evolve({
+        saving: false,
+        dirty: false,
+        annotationDirty: false,
+        saved: currentAnnotation($.model),
+        pending: null,
+        notice: "Annotation saved.",
+      });
+      if (pending === null) return update;
+      return pending.kind === "frame"
+        ? update.evolve(chooseFrame($.model, pending.frame))
+        : update.run(Router.push(FullstackRoute, pending.route).pipe(Command.asNoop));
+    },
+    AnnotationFailed: ($, { reason }) => $.evolve({ saving: false, notice: reason }),
     SmartPromptClicked: ($, { x, y, negative }) => {
       const frame = $.model.frame as LoadedFrame | null;
-      if (frame === null) return $.model;
+      if (frame === null || $.model.saving || $.model.smartLoading) return $.model;
       const prompts: SmartSegmentPoint[] = [
         ...($.model.smartPrompts as ReadonlyArray<SmartSegmentPoint>),
         { x, y, label: negative ? 0 : 1 },
@@ -273,7 +402,7 @@ export const AnnotateWorkspaceNoDeps = Html.component({
       }
       const committed = commitSmartMask({
         currentMask: $.model.mask as Uint8Array,
-        history: $.model.history as ReadonlyArray<Uint8Array>,
+        history: $.model.history.flatMap(({ mask }) => (isMask(mask) ? [mask] : [])),
         labels: $.model.labels as ReadonlyArray<AnnotationLabel>,
         activeLabelId: $.model.activeLabelId,
         width,
@@ -285,7 +414,8 @@ export const AnnotateWorkspaceNoDeps = Html.component({
       }
       return $.evolve({
         mask: committed.mask,
-        history: committed.history,
+        history: [...$.model.history, currentAnnotation($.model)].slice(-20),
+        future: [],
         smartLoading: false,
         lastMaskSource: "smart",
         dirty: true,
@@ -298,6 +428,7 @@ export const AnnotateWorkspaceNoDeps = Html.component({
     Notice: ($, { text }) => $.evolve({ notice: text }),
   },
   subscriptions: ($) => [
+    ...($.model.annotationDirty && !$.model.leaveApproved ? guardUnsavedEdits("annotation") : []),
     Subscription.make(
       "annotate-frame",
       [
@@ -348,221 +479,257 @@ export const AnnotateWorkspaceNoDeps = Html.component({
     ),
   ],
   view: (h, model) => {
-    const workspace = h.props.workspacePath;
     const scan = h.props.scan as RoiWorkspaceScan;
-    const position = scan.positions.find((entry) => entry.pos === model.pos) ?? scan.positions[0];
-    const roi = position?.rois.find((entry) => entry.roi === model.roi) ?? position?.rois[0];
-    const frame = model.frame as LoadedFrame | null;
+    const position = scan.positions.find((entry) => entry.pos === model.pos);
+    const roi = position?.rois.find((entry) => entry.roi === model.roi);
+    const frame = frameDisplay(model.frame as LoadedFrame | null, model.contrast);
     const mask = model.mask as Uint8Array;
     const labels = model.labels as ReadonlyArray<AnnotationLabel>;
-    const busy = frame === null;
-    const select = (
-      label: string,
-      value: number,
-      values: ReadonlyArray<number>,
-      onChange: (value: number) => AnnotateMessageType,
-    ) =>
-      Field(h, { class: "gap-1" }).children(
-        FieldLabel(h).children(label),
-        h.select
-          .attr("aria-label", label)
-          .value(String(value))
-          .on("change", ({ value: next }) => onChange(Number(next)))
-          .children(
-            values.map((entry) => h.option.attr("value", String(entry)).children(String(entry))),
-          ),
-      );
+    const busy = frame === null || model.saving || model.smartLoading;
+    const segmentation = model.mode === "segmentation";
+    const expert = h.reads.expertMode?.enabled ?? false;
+    const controlScan = {
+      positions: scan.positions.map((entry) => ({
+        pos: entry.pos,
+        channels: [...entry.channels],
+        times: [...entry.times],
+        zSlices: [...entry.zSlices],
+        rois: entry.rois.map((box) => ({ roi: box.roi, fileName: box.fileName, bbox: box })),
+      })),
+    };
+    const controlPosition = controlScan.positions.find((entry) => entry.pos === model.pos);
+    const sites = scan.positions.flatMap(({ pos, rois }) => rois.map(({ roi }) => ({ pos, roi })));
+    const site = sites.findIndex((entry) => entry.pos === model.pos && entry.roi === model.roi);
+    const selectFrame = (patch: Partial<RoiFrameSelection>): AnnotateMessageType => {
+      const next = scan.positions.find((entry) => entry.pos === (patch.pos ?? model.pos));
+      if (next === undefined) return AnnotateMessage.Notice({ text: "No ROI position selected." });
+      const roi = patch.roi === null ? next.rois[0]?.roi : (patch.roi ?? model.roi);
+      const channel = patch.channel ?? model.channel;
+      return AnnotateMessage.SelectionChanged({
+        pos: next.pos,
+        roi: next.rois.find((entry) => entry.roi === roi)?.roi ?? next.rois[0]?.roi ?? 0,
+        channel: next.channels.includes(channel) ? channel : (next.channels[0] ?? 0),
+        time: next.times[patch.timeIndex ?? selectedIndex(next.times, model.time)] ?? 0,
+        z: next.zSlices[patch.zIndex ?? selectedIndex(next.zSlices, model.z)] ?? 0,
+      });
+    };
+    const previous = sites[site - 1];
+    const next = sites[site + 1];
+    const transientNotice = [
+      "Loading ROI frame…",
+      "ROI frame loaded.",
+      "Annotation loaded.",
+    ].includes(model.notice)
+      ? undefined
+      : model.notice;
 
     return h.div.class("contents").children(
-      h.aside
-        .class("flex w-[20rem] shrink-0 flex-col gap-3 overflow-auto border-r border-border p-3")
-        .children(
-          h.div.class("text-xs uppercase tracking-wide text-muted-foreground").children("Annotate"),
-          select(
-            "Position",
-            model.pos,
-            scan.positions.map((entry) => entry.pos),
-            (pos) => {
-              const next = scan.positions.find((entry) => entry.pos === pos);
-              return AnnotateMessage.SelectionChanged({
-                pos,
-                roi: next?.rois[0]?.roi ?? 0,
-                channel: next?.channels[0] ?? 0,
-                time: next?.times[0] ?? 0,
-                z: next?.zSlices[0] ?? 0,
-              });
-            },
-          ),
-          select("ROI", model.roi, position?.rois.map((entry) => entry.roi) ?? [], (roiValue) =>
-            AnnotateMessage.SelectionChanged({
-              pos: model.pos,
-              roi: roiValue,
-              channel: model.channel,
-              time: model.time,
-              z: model.z,
-            }),
-          ),
-          select("Channel", model.channel, position?.channels ?? [], (channel) =>
-            AnnotateMessage.SelectionChanged({
-              pos: model.pos,
-              roi: model.roi,
-              channel,
-              time: model.time,
-              z: model.z,
-            }),
-          ),
-          select("Frame", model.time, position?.times ?? [], (time) =>
-            AnnotateMessage.SelectionChanged({
-              pos: model.pos,
-              roi: model.roi,
-              channel: model.channel,
-              time,
-              z: model.z,
-            }),
-          ),
-          select("Z plane", model.z, position?.zSlices ?? [], (z) =>
-            AnnotateMessage.SelectionChanged({
-              pos: model.pos,
-              roi: model.roi,
-              channel: model.channel,
-              time: model.time,
-              z,
-            }),
-          ),
-          Field(h, { class: "gap-1" }).children(
-            FieldLabel(h).children("Label"),
-            h.select
-              .attr("aria-label", "Label")
-              .value(model.activeLabelId ?? "")
-              .on("change", ({ value }) =>
-                AnnotateMessage.SetActiveLabel({ labelId: value === "" ? null : value }),
-              )
-              .children(
-                h.option.attr("value", "").children("No label"),
-                labels.map((label) => h.option.attr("value", label.id).children(label.name)),
-              ),
-          ),
-          Field(h, { class: "gap-1" }).children(
-            FieldLabel(h).children("Tool"),
-            h.select
-              .attr("aria-label", "Tool")
-              .value(model.tool)
-              .on("change", ({ value }) => AnnotateMessage.SetTool({ tool: value }))
-              .children(
-                h.option.attr("value", "brush").children("Brush"),
-                h.option.attr("value", "eraser").children("Eraser"),
-                h.option.attr("value", "smart").children("Smart segment"),
-                h.option.attr("value", "smart-erase").children("Smart erase"),
-              ),
-          ),
-          h.label.class("flex flex-col gap-1 text-xs").children(
-            h.span.children(`Brush ${model.brushSize}px`),
-            h.input
-              .attr("type", "range")
-              .attr("aria-label", "Brush size")
-              .attr("min", "1")
-              .attr("max", "80")
-              .attr("value", String(model.brushSize))
-              .on("input", ({ value }) => AnnotateMessage.SetBrush({ size: Number(value) })),
-          ),
-          h.label.class("flex flex-col gap-1 text-xs").children(
-            h.span.children(`Opacity ${Math.round(model.opacity * 100)}%`),
-            h.input
-              .attr("type", "range")
-              .attr("aria-label", "Overlay opacity")
-              .attr("min", "0")
-              .attr("max", "100")
-              .attr("value", String(Math.round(model.opacity * 100)))
-              .on("input", ({ value }) =>
-                AnnotateMessage.SetOpacity({ opacity: Number(value) / 100 }),
-              ),
-          ),
-          h.div.class("flex gap-2").children(
-            Button(h, {
-              variant: "outline",
-              size: "sm",
-              disabled: (model.history as ReadonlyArray<unknown>).length === 0,
-              onPress: AnnotateMessage.Undo(),
-            }).children("Undo"),
-            Button(h, {
-              variant: "default",
-              size: "sm",
-              disabled: busy || !model.annotationDirty,
-              onPress: AnnotateMessage.SaveRequested(),
-            }).children("Save annotation"),
-          ),
-          h.div.class("flex flex-col gap-2 rounded border border-border p-2").children(
-            h.p.class("text-xs font-medium").children("Labels"),
-            Input(h, {
-              ariaLabel: "New label name",
-              value: model.labelNameDraft,
-              placeholder: "New label",
-              onInput: (value) => AnnotateMessage.LabelNameChanged({ value }),
-            }),
-            h.div.class("flex gap-1").children(
-              Button(h, {
-                variant: "outline",
-                size: "sm",
-                disabled: model.labelNameDraft.trim() === "",
-                onPress: AnnotateMessage.AddLabelRequested(),
-              }).children("Add"),
-              Button(h, {
-                variant: "ghost",
-                size: "sm",
-                disabled: model.activeLabelId === null,
-                onPress: AnnotateMessage.DeleteLabelRequested({
-                  labelId: model.activeLabelId ?? "",
-                }),
-              }).children("Delete"),
+      ProductShell(h, {
+        active: "annotate",
+        workspacePath: h.props.workspacePath,
+        showExpert: true,
+        onNavigate: (route) => AnnotateMessage.PageRequested({ route }),
+        main: ViewportCard(h, {
+          children: StageCanvas(h, {
+            captionLeft:
+              roi === undefined ? "No ROI selected" : `ROI ${roi.roi} · Channel ${model.channel}`,
+            captionRight: roi === undefined ? "No frame" : `${roi.w} × ${roi.h} px`,
+            notice: h.div.class("contents").children(
+              h.span.class("sr-only").attr("data-testid", "annotate-status").children(model.notice),
+              transientNotice === undefined
+                ? undefined
+                : CanvasToastStack(h, {
+                    messages: [{ text: transientNotice }],
+                  }),
             ),
-          ),
-          h.p
-            .class("text-xs text-muted-foreground")
-            .attr("data-testid", "annotate-status")
-            .children(model.notice),
-        ),
-      h.div.class("flex min-h-0 flex-1 flex-col p-3").children(
-        h.div.class("min-h-0 flex-1").children(
-          AnnotationCanvas(h, {
-            key: "annotation-canvas",
-            frame: frameDisplay(frame),
-            labels,
-            mask,
-            activeLabelId: model.activeLabelId,
-            tool: model.tool as never,
-            brushSize: model.brushSize,
-            overlayOpacity: model.opacity,
-            disabled: busy,
-            emptyText: "Loading ROI frame…",
-            smartSegmentPrompts: (model.smartPrompts as ReadonlyArray<SmartSegmentPoint>).map(
-              (point) => ({ x: point.x, y: point.y, label: (point.label === 0 ? 0 : 1) as 0 | 1 }),
-            ),
-            onMaskCommit: (next) => AnnotateMessage.MaskCommitted({ mask: next }),
-            onSmartSegmentClick: ({ x, y, negative }) =>
-              AnnotateMessage.SmartPromptClicked({ x, y, negative }),
-            onSmartEraseClick: ({ x, y }) =>
-              AnnotateMessage.SmartPromptClicked({ x, y, negative: true }),
+            children: AnnotationCanvas(h, {
+              key: "annotation-canvas",
+              class: "h-full w-full",
+              frame,
+              labels,
+              mask,
+              activeLabelId: model.activeLabelId,
+              tool: model.tool,
+              brushSize: model.brushSize,
+              overlayOpacity: model.opacity,
+              disabled: busy || !segmentation,
+              emptyText: "Loading ROI frame…",
+              smartSegmentPrompts: (model.smartPrompts as readonly SmartSegmentPoint[]).map(
+                (point) => ({ x: point.x, y: point.y, label: point.label === 0 ? 0 : 1 }),
+              ),
+              onMaskCommit: (next) => AnnotateMessage.MaskCommitted({ mask: next }),
+              onSmartSegmentClick: ({ x, y, negative }) =>
+                AnnotateMessage.SmartPromptClicked({ x, y, negative }),
+              onSmartEraseClick: ({ x, y }) =>
+                AnnotateMessage.SmartPromptClicked({ x, y, negative: true }),
+            }),
           }),
-        ),
-        h.p
-          .class("text-xs text-muted-foreground")
-          .children(
-            roi === undefined
-              ? "No ROI selected."
-              : `ROI ${roi.roi} · ${roi.w}×${roi.h} · ${roi.fileName}`,
+        }),
+        right: [
+          RoiFrameNavigation(h, {
+            key: "annotate-navigation",
+            standard: !expert,
+            position: controlPosition,
+            scan: controlScan,
+            sectionAppearance: "rail",
+            selection: {
+              pos: model.pos,
+              roi: model.roi,
+              channel: model.channel,
+              timeIndex: selectedIndex(position?.times, model.time),
+              zIndex: selectedIndex(position?.zSlices, model.z),
+            },
+            onSelectionChange: selectFrame,
+          }),
+          ContrastControl(h, {
+            key: "annotate-contrast",
+            ariaLabel: "Contrast",
+            contrast: model.contrast,
+            contrastLocked: model.contrastLocked,
+            disabled: frame === null,
+            frame,
+            role: "region",
+            sectionAppearance: "rail",
+            onContrastChange: (contrast, options) =>
+              AnnotateMessage.SetContrast({ contrast, lock: options?.lock ?? false }),
+            onContrastLockedChange: (locked) => AnnotateMessage.SetContrastLocked({ locked }),
+          }),
+          h.div.class("contents").children(
+            AnnotationControlRail<AnnotateMessageType>(h, {
+              key: "annotate-controls",
+              insertAfterMode: segmentation
+                ? PanelSection(h, {
+                    key: "annotate-tool",
+                    appearance: "rail",
+                    title: "Tool",
+                    children: AnnotationToolGrid(h, {
+                      key: "annotation-tools",
+                      layout: "rail",
+                      canEditTools: !busy,
+                      shortcutsEnabled: !busy,
+                      toolActions: buildAnnotationToolActions(model.tool, () => {}, busy, {
+                        viewable: frame !== null,
+                      }),
+                      onSelectTool: (tool) => AnnotateMessage.SetTool({ tool }),
+                    }),
+                  })
+                : undefined,
+              activeLabelId: model.activeLabelId,
+              annotation: {
+                current: { classificationLabelId: model.classificationLabelId, mask },
+                dirty: model.annotationDirty && !model.saving && !model.smartLoading,
+                canUndo: model.history.length > 0 && !busy,
+                canRedo: model.future.length > 0 && !busy,
+                undo: AnnotateMessage.Undo(),
+                redo: AnnotateMessage.Redo(),
+                discard: AnnotateMessage.Discard(),
+                commit: (annotation) => AnnotateMessage.AnnotationCommitted(annotation),
+              },
+              brushSize: model.brushSize,
+              canEdit: !busy,
+              frame,
+              labels,
+              mode: model.mode,
+              openLabelDialog: AnnotateMessage.LabelDialogChanged({ open: true }),
+              overlayOpacity: model.opacity,
+              sectionAppearance: "rail",
+              setActiveLabelId: (labelId) => AnnotateMessage.SetActiveLabel({ labelId }),
+              setBrushSize: (size) => AnnotateMessage.SetBrush({ size }),
+              setMode: (mode) => AnnotateMessage.SetMode({ mode }),
+              setOverlayOpacity: (opacity) => AnnotateMessage.SetOpacity({ opacity }),
+              workspacePath: h.props.workspacePath,
+            }),
           ),
-      ),
+          PanelSection(h, {
+            key: "annotate-actions",
+            appearance: "rail",
+            title: "Action",
+            children: RailControlStack(h).children(
+              Button(h, {
+                ariaLabel: "Save annotation",
+                class: "w-full justify-center",
+                disabled: busy || !model.annotationDirty,
+                size: "sm",
+                variant: "outline",
+                onPress: AnnotateMessage.SaveRequested(),
+              }).children("Save"),
+              Button(h, {
+                class: "w-full justify-center",
+                size: "sm",
+                variant: "outline",
+                disabled: busy || previous === undefined,
+                onPress: previous === undefined ? undefined : selectFrame(previous),
+              }).children("Back"),
+              Button(h, {
+                class: "w-full justify-center",
+                size: "sm",
+                variant: "outline",
+                disabled: busy || next === undefined,
+                onPress: next === undefined ? undefined : selectFrame(next),
+              }).children("Next"),
+              Button(h, {
+                class: "w-full justify-center",
+                size: "sm",
+                disabled: busy,
+                onPress: AnnotateMessage.PageRequested({
+                  route: FullstackRoute.Analysis({ search: { workspace: h.props.workspacePath } }),
+                }),
+              }).children("Analyze"),
+            ),
+          }),
+        ],
+      }),
+      LabelCreationDialog<AnnotateMessageType>(h, {
+        key: "annotation-label-dialog",
+        open: model.labelDialogOpen,
+        labels,
+        error: model.labelError,
+        saving: model.savingLabels,
+        workspacePath: h.props.workspacePath,
+        onOpenChange: (open) => AnnotateMessage.LabelDialogChanged({ open }),
+        onSave: (labels) => AnnotateMessage.SaveLabelsRequested({ labels }),
+      }),
+      model.pending === null
+        ? undefined
+        : ModalScrim<AnnotateMessageType>(h, {
+            key: "annotate-unsaved",
+            ariaLabel: "Unsaved annotation changes",
+            onDismiss: () => AnnotateMessage.NavigationCancelled(),
+            children: [
+              h.h2.class("text-lg font-semibold").children("Unsaved annotation changes"),
+              h.p
+                .class("text-muted-foreground")
+                .children("Save the current annotation before continuing?"),
+              h.div.class("flex justify-end gap-2").children(
+                Button(h, {
+                  size: "sm",
+                  variant: "ghost",
+                  onPress: AnnotateMessage.NavigationCancelled(),
+                }).children("Cancel"),
+                Button(h, {
+                  size: "sm",
+                  variant: "outline",
+                  disabled: busy,
+                  onPress: AnnotateMessage.LeaveWithoutSaving(),
+                }).children("Skip Save"),
+                Button(h, {
+                  size: "sm",
+                  disabled: busy,
+                  onPress: AnnotateMessage.SaveRequested(),
+                }).children("Save"),
+              ),
+            ],
+          }),
     );
   },
 });
-
 export const AnnotateWorkspace = AnnotateWorkspaceNoDeps.pipe(
   Component.provide([SaveAnnotationLabels.layer, SaveRoiAnnotation.layer, SmartSegment.layer]),
 );
 
 const AnnotateSessionNoDeps = Html.component({
   name: "AnnotateSession",
-  props: Schema.Struct({ workspacePath: Schema.String }),
+  props: Schema.Struct({ workspacePath: Schema.String, initialMode: AnnotationModeSchema }),
   model: Schema.Struct({}),
   message: Schema.Never,
   queries: {
@@ -579,6 +746,13 @@ const AnnotateSessionNoDeps = Html.component({
   init: () => ({}),
   update: ($) => $.model,
   view: (h) => {
+    const placeholder = (message: string) =>
+      ProductShell(h, {
+        active: "annotate",
+        workspacePath: h.props.workspacePath,
+        contentClass: "h-full items-center justify-center px-6 py-10",
+        children: h.p.class("text-sm text-muted-foreground").children(message),
+      });
     const scan = AsyncResult.match(h.queries.scan, {
       onInitial: () => ({ value: null as RoiWorkspaceScan | null, error: null as string | null }),
       onFailure: (failure) => ({
@@ -596,19 +770,17 @@ const AnnotateSessionNoDeps = Html.component({
       onSuccess: ({ value }) => value as ReadonlyArray<AnnotationLabel>,
     });
     if (scan.error !== null) {
-      return h.p.class("p-4 text-sm text-destructive").children(scan.error);
+      return placeholder(scan.error);
     }
     if (scan.value === null) {
-      return h.p.class("p-4 text-sm text-muted-foreground").children("Scanning ROI workspace…");
+      return placeholder("Scanning ROI workspace…");
     }
     if (scan.value.positions.length === 0) {
-      return h.p
-        .class("p-4 text-sm text-destructive")
-        .children("No cropped ROI Positions. Run Align and Crop first.");
+      return placeholder("No cropped ROI Positions. Run Align and Crop first.");
     }
     return AnnotateWorkspace(h, {
       key: `annotate-workspace-${h.props.workspacePath}-${labels.map((label) => label.id).join(",")}`,
-      props: { workspacePath: h.props.workspacePath, scan: scan.value, labels },
+      props: { ...h.props, scan: scan.value, labels },
     });
   },
 });
@@ -623,10 +795,6 @@ export const AnnotatePageNoDeps = Html.component({
   model: Schema.Struct({}),
   message: Schema.Never,
   queries: {
-    workspace: {
-      query: ReadWorkspaceOverview,
-      args: ({ props }) => ({ workspacePath: props.workspacePath }),
-    },
     assay: {
       query: ReadAssayDocument,
       args: ({ props }) => ({ workspacePath: props.workspacePath }),
@@ -636,30 +804,33 @@ export const AnnotatePageNoDeps = Html.component({
   init: () => ({}),
   update: ($) => $.model,
   view: (h) => {
-    const content = AsyncResult.match(h.queries.assay, {
-      onInitial: () =>
-        h.p.class("p-4 text-sm text-muted-foreground").children("Reading assay.json…"),
+    const placeholder = (message: string) =>
+      ProductShell(h, {
+        active: "annotate",
+        workspacePath: h.props.workspacePath,
+        contentClass: "h-full items-center justify-center px-6 py-10",
+        children: h.p.class("text-sm text-muted-foreground").children(message),
+      });
+    return AsyncResult.match(h.queries.assay, {
+      onInitial: () => placeholder("Reading assay.json…"),
       onFailure: (failure) =>
-        h.p.class("p-4 text-sm text-destructive").children(
+        placeholder(
           Option.match(AsyncResult.error(failure), {
             onNone: () => "assay.json could not be read.",
             onSome: (error) => error.reason,
           }),
         ),
-      onSuccess: () =>
+      onSuccess: ({ value }) =>
         AnnotateSession(h, {
           key: `annotate-session-${h.props.workspacePath}`,
-          props: { workspacePath: h.props.workspacePath },
+          props: {
+            workspacePath: h.props.workspacePath,
+            initialMode:
+              value.summary?.analysis?.skipSegment === true ? "classification" : "segmentation",
+          },
         }),
-    });
-    return ProductShell(h, {
-      active: "annotate",
-      workspacePath: h.props.workspacePath,
-      children: content,
     });
   },
 });
 
-export const AnnotatePage = AnnotatePageNoDeps.pipe(
-  Component.provide([ReadWorkspaceOverview.layer, ReadAssayDocument.layer]),
-);
+export const AnnotatePage = AnnotatePageNoDeps.pipe(Component.provide(ReadAssayDocument.layer));

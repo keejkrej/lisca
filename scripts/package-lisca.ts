@@ -35,8 +35,9 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import rcedit from "rcedit";
 
 import {
   artifactNames,
@@ -52,6 +53,8 @@ import {
 import { runSync } from "./node-run.ts";
 
 const root = resolve(import.meta.dirname, "..");
+const runeAssets = join(root, "apps", "desktop", "rune", "assets");
+const desktopLicenses = ["Outfit-OFL.txt", "Phosphor-LICENSE.txt"];
 
 async function main(): Promise<void> {
   const product = readProduct(root);
@@ -116,7 +119,7 @@ async function main(): Promise<void> {
       await packageLinux(product, binary, releaseRoot, releaseArtifacts);
       break;
     case "windows":
-      packageWindows(product, binary, releaseRoot, releaseArtifacts);
+      await packageWindows(product, binary, releaseRoot, releaseArtifacts);
       break;
   }
 
@@ -126,13 +129,6 @@ async function main(): Promise<void> {
   console.log(
     `\nInstallers written to ${join(releaseRoot, options.target === "macos" ? "dmg" : options.target === "windows" ? "nsis" : "appimage")}`,
   );
-}
-
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch((error: unknown) => {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exit(1);
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -196,6 +192,7 @@ function packageMac(
   copyFileSync(resolve(root, config.macos.icon), join(resources, "icon.icns"));
   // Brand assets travel with the bundle for the Rune package.
   cpSync(resolve(root, "assets", "brand"), join(resources, "brand"), { recursive: true });
+  copyDesktopLicenses(resources);
 
   runSync("plutil", ["-lint", join(contents, "Info.plist")], { cwd: root });
   signMacApp(app);
@@ -260,6 +257,7 @@ async function packageLinux(
     join(desktopDir, `${config.productName.toLowerCase()}.desktop`),
     linuxDesktopEntry(config),
   );
+  copyDesktopLicenses(join(appDir, "usr", "share", "licenses", config.productName.toLowerCase()));
   symlinkSync(`usr/bin/${config.linux.binaryName}`, join(appDir, "AppRun"));
   symlinkSync(
     `usr/share/icons/hicolor/256x256/apps/${config.productName.toLowerCase()}.png`,
@@ -295,6 +293,13 @@ async function packageLinux(
   }
 }
 
+function copyDesktopLicenses(destination: string): void {
+  mkdirSync(destination, { recursive: true });
+  for (const name of desktopLicenses) {
+    copyFileSync(join(runeAssets, name), join(destination, name));
+  }
+}
+
 const APPIMAGE_RUNTIMES: Record<string, { url: string; sha256: string }> = {
   x86_64: {
     url: "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64",
@@ -324,18 +329,18 @@ async function downloadAppImageRuntime(stage: string, machine: string): Promise<
   return target;
 }
 
-function packageWindows(
+async function packageWindows(
   config: ProductConfig,
   binary: string,
   releaseRoot: string,
   release: boolean,
-): void {
+): Promise<void> {
   const stage = join(releaseRoot, "nsis");
   mkdirSync(stage, { recursive: true });
   const exe = join(stage, `${config.windows.executableName}.exe`);
   copyFileSync(binary, exe);
 
-  stampWindowsExecutable(config, exe);
+  await stampWindowsExecutable(config, exe);
 
   const script = join(stage, "installer.nsi");
   writeFileSync(script, nsisScript(config, exe));
@@ -349,35 +354,17 @@ function packageWindows(
   }
 }
 
-function stampWindowsExecutable(config: ProductConfig, exe: string): void {
-  if (process.platform !== "win32") return;
-  const icon = resolve(root, "assets/brand/icon.ico");
-  const command = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
-  const result = spawnSync(
-    command,
-    [
-      "--silent",
-      "exec",
-      "rcedit",
-      exe,
-      "--set-icon",
-      icon,
-      "--set-file-version",
-      config.version,
-      "--set-product-version",
-      config.version,
-      "--set-version-string",
-      "ProductName",
-      config.productName,
-      "--set-version-string",
-      "CompanyName",
-      config.windows.publisher,
-    ],
-    { cwd: root, encoding: "utf8" },
-  );
-  if (result.status !== 0) {
-    console.warn(`rcedit did not stamp ${exe}: ${result.stderr || result.error || "unknown"}`);
-  }
+export async function stampWindowsExecutable(config: ProductConfig, exe: string): Promise<void> {
+  const version = versionQuad(config.version);
+  await rcedit(exe, {
+    icon: resolve(root, "assets/brand/icon.ico"),
+    "file-version": version,
+    "product-version": version,
+    "version-string": {
+      ProductName: config.productName,
+      CompanyName: config.windows.publisher,
+    },
+  });
 }
 
 function requireCommand(command: string, hint: string): void {
@@ -403,6 +390,15 @@ const toWindowsPath = (path: string) => path.replaceAll("/", "\\");
 
 export function nsisScript(config: ProductConfig, exe: string): string {
   const installDir = "$LOCALAPPDATA\\LiSCA";
+  const installer = toWindowsPath(
+    resolve(dirname(exe), artifactNames(config, "windows").installer),
+  );
+  const installLicenses = desktopLicenses
+    .map((name) => `  File "${toWindowsPath(join(runeAssets, name))}"`)
+    .join("\n");
+  const uninstallLicenses = desktopLicenses
+    .map((name) => `  Delete "$INSTDIR\\${name}"`)
+    .join("\n");
   return `Unicode true
 !include "MUI2.nsh"
 !define APP_NAME "${config.productName}"
@@ -410,7 +406,7 @@ export function nsisScript(config: ProductConfig, exe: string): string {
 !define APP_VERSION "${config.version}"
 
 Name "\${APP_NAME}"
-OutFile "${toWindowsPath(join("apps/desktop/release/nsis", artifactNames(config, "windows").installer))}"
+OutFile "${installer}"
 InstallDir "${installDir}"
 InstallDirRegKey HKCU "Software\\\${APP_NAME}" "InstallDir"
 RequestExecutionLevel user
@@ -434,6 +430,7 @@ VIAddVersionKey "FileVersion" "\${APP_VERSION}"
 Section "Install"
   SetOutPath "$INSTDIR"
   File "${toWindowsPath(exe)}"
+${installLicenses}
   WriteUninstaller "$INSTDIR\\Uninstall.exe"
   CreateShortCut "$SMPROGRAMS\\\${APP_NAME}.lnk" "$INSTDIR\\\${APP_EXE}"
   CreateShortCut "$DESKTOP\\\${APP_NAME}.lnk" "$INSTDIR\\\${APP_EXE}"
@@ -441,6 +438,7 @@ Section "Install"
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\\${APP_NAME}" "DisplayName" "\${APP_NAME}"
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\\${APP_NAME}" "DisplayVersion" "\${APP_VERSION}"
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\\${APP_NAME}" "Publisher" "${config.windows.publisher}"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\\${APP_NAME}" "DisplayIcon" "$INSTDIR\\\${APP_EXE}"
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\\${APP_NAME}" "UninstallString" "$INSTDIR\\Uninstall.exe"
   WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\\${APP_NAME}" "NoModify" 1
   WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\\${APP_NAME}" "NoRepair" 1
@@ -450,6 +448,7 @@ Section "Uninstall"
   Delete "$DESKTOP\\\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\\\${APP_NAME}.lnk"
   Delete "$INSTDIR\\\${APP_EXE}"
+${uninstallLicenses}
   Delete "$INSTDIR\\Uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\\${APP_NAME}"
@@ -530,4 +529,11 @@ function assertArtifact(path: string): void {
   if (stats.isFile() && stats.size === 0) {
     throw new Error(`${path} is empty.`);
   }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error: unknown) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  });
 }

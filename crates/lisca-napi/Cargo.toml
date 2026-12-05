@@ -14,9 +14,11 @@ crate-type = ["cdylib"]
 all = "warn"
 
 [dependencies]
+lisca-control = { workspace = true }
 lisca-native = { path = "../lisca-native" }
 napi = { version = "3.16", default-features = false, features = ["napi8", "dyn-symbols"] }
 napi-derive = "3.7"
+serde_json = { workspace = true }
 
 [build-dependencies]
 napi-build = "2.7"

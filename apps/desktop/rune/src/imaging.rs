@@ -40,7 +40,8 @@ pub fn frame_rgba_with_mask(
     if mask.width != frame.width || mask.height != frame.height {
         return rgba;
     }
-    for (pixel, &class) in rgba.chunks_exact_mut(4).zip(&mask.pixels) {
+    let (pixels, _) = rgba.as_chunks_mut::<4>();
+    for (pixel, &class) in pixels.iter_mut().zip(&mask.pixels) {
         if class != 0 {
             pixel[0] = ((u16::from(pixel[0]) * 45 + u16::from(34u8) * 210) / 255) as u8;
             pixel[1] = ((u16::from(pixel[1]) * 45 + u16::from(197u8) * 210) / 255) as u8;

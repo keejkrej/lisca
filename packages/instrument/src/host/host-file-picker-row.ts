@@ -50,7 +50,7 @@ export function HostFilePickerRow<M>(h: Html.H<M>, options: HostFilePickerRowOpt
               cn(
                 "inline-flex h-full shrink-0 items-center px-3 py-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 options.favorite
-                  ? "text-primary hover:text-primary/80"
+                  ? "text-lisca-accent-text hover:text-lisca-accent-text/80"
                   : "text-muted-foreground/40 hover:text-foreground group-hover:text-muted-foreground",
               ),
             )

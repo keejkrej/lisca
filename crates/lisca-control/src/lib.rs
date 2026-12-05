@@ -1,10 +1,8 @@
 //! Native MCP and workspace-control support for LiSCA.
 //!
-//! This crate is the transport-free control plane the desktop host needs before
-//! the Tauri/Axum deletion: a typed operation catalog, the shared human/agent
-//! workspace gate, and a loopback MCP listener. It calls [`lisca_native`] and
-//! [`lisca_runtime`] directly. It does not include `openapi.json`, does not call
-//! `/app/*`, and installs no Axum router.
+//! The typed operation catalog and shared human/agent workspace gate use
+//! [`lisca_native`] and [`lisca_runtime`] directly. The stdio adapter exposes
+//! the same operations to MCP clients.
 //!
 //! ```
 //! use std::sync::Arc;
@@ -31,7 +29,7 @@ pub use catalog::{
 };
 pub use error::ControlFailure;
 pub use host::ControlHost;
-pub use mcp::{McpConfig, McpServer, McpStatus};
+pub use mcp::serve_stdio;
 
 /// Re-exported control types so a Rune/NAPI/MCP consumer shares one register
 /// definition instead of copying the port.

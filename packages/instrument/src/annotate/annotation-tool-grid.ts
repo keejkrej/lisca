@@ -122,7 +122,7 @@ function renderToolButton<M>(
     size: "sm",
     title: options.label,
     type: "button",
-    variant: options.action.active ? "default" : "outline",
+    variant: options.action.active ? "selected" : "outline",
     onPress: options.onPress,
   }).children(
     Icon(h, iconName, { class: "size-4 shrink-0" }),
@@ -206,7 +206,7 @@ const AnnotationToolGridComponent = Html.component({
               size: "sm",
               title: label,
               type: "button",
-              variant: action.active ? "default" : "outline",
+              variant: action.active ? "selected" : "outline",
               onPress: AnnotationToolGridMessage.SelectedTool({ tool: action.id }),
             })
               .key(action.id)

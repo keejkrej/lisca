@@ -3,65 +3,44 @@ import { Effect, Schema } from "effect";
 
 import { FullstackApi } from "./api";
 import { MetadataMessage } from "./messages";
+import { ReadAssayDocument } from "./queries";
 
 export class SaveAssay extends Command.Service<SaveAssay>()("fullstack/SaveAssay", {
-  args: { workspacePath: Schema.String, json: Schema.String },
+  args: { workspacePath: Schema.String, json: Schema.String, checkDestination: Schema.Boolean },
   success: MetadataMessage,
   mode: "queue",
+  invalidates: ({ workspacePath }) => [ReadAssayDocument.entry({ workspacePath })],
+  writes: (result) =>
+    MetadataMessage.is("SavedAssay")(result)
+      ? [ReadAssayDocument.set({ workspacePath: result.document.path }, result.document)]
+      : [],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* FullstackApi;
-      return ({ workspacePath, json }: { readonly workspacePath: string; readonly json: string }) =>
-        api.saveAssayDocument(workspacePath, json).pipe(
-          Effect.match({
-            onSuccess: () => MetadataMessage.SavedAssay({ path: workspacePath }),
-            onFailure: (error) => MetadataMessage.FailedSave({ reason: error.reason }),
-          }),
-        );
-    }),
-  );
-}
-
-export class ListHostDirectory extends Command.Service<ListHostDirectory>()(
-  "fullstack/ListHostDirectory",
-  {
-    args: { path: Schema.NullOr(Schema.String) },
-    success: MetadataMessage,
-    mode: "queue",
-  },
-) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* FullstackApi;
-      return ({ path }: { readonly path: string | null }) =>
-        api.listDirectory(path).pipe(
-          Effect.match({
-            onSuccess: (directory) => MetadataMessage.DirectoryListed({ directory }),
-            onFailure: (error) => MetadataMessage.DirectoryFailed({ reason: error.reason }),
-          }),
-        );
-    }),
-  );
-}
-
-export class CreateHostDirectory extends Command.Service<CreateHostDirectory>()(
-  "fullstack/CreateHostDirectory",
-  {
-    args: { parentPath: Schema.String, name: Schema.String },
-    success: MetadataMessage,
-    mode: "queue",
-  },
-) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const api = yield* FullstackApi;
-      return ({ parentPath, name }: { readonly parentPath: string; readonly name: string }) =>
-        api.createDirectory(parentPath, name).pipe(
-          Effect.match({
-            onSuccess: (result) => MetadataMessage.DirectoryCreated({ path: result.path }),
-            onFailure: (error) => MetadataMessage.DirectoryFailed({ reason: error.reason }),
-          }),
+      return ({
+        workspacePath,
+        json,
+        checkDestination,
+      }: {
+        readonly workspacePath: string;
+        readonly json: string;
+        readonly checkDestination: boolean;
+      }) =>
+        Effect.gen(function* () {
+          if (checkDestination) {
+            const existing = yield* api.readAssayDocument(workspacePath);
+            if (existing.json !== "")
+              return MetadataMessage.OverwriteRequired({ workspacePath, json });
+          }
+          const { path, summary } = yield* api.saveAssayDocument(workspacePath, json);
+          return MetadataMessage.SavedAssay({
+            document: { version: 1, path, valid: true, errors: [], json, summary },
+          });
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.succeed(MetadataMessage.FailedSave({ reason: error.reason })),
+          ),
         );
     }),
   );

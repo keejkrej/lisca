@@ -8,6 +8,7 @@ import type {
   FrameUnreadable,
   HostDirectory,
   HostUnavailable,
+  InferenceStatus,
   LoadedFrame,
   NativeUnavailable,
   SaveAssayResult,
@@ -61,6 +62,7 @@ import type {
 export class FullstackApi extends Context.Service<
   FullstackApi,
   {
+    readonly readInferenceStatus: () => Effect.Effect<InferenceStatus, NativeUnavailable>;
     readonly readWorkspace: (
       workspacePath: string,
     ) => Effect.Effect<WorkspaceOverview, WorkspaceUnreadable | NativeUnavailable>;

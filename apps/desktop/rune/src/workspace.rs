@@ -1,22 +1,77 @@
-//! The Assay stage: open a workspace, inspect what the core found, and choose a
-//! source when `assay.json` does not carry one.
+//! The Assay stage's workflow chooser and shared workspace state.
 
 use std::path::PathBuf;
 
-use rune::tok::{space, type_};
-use rune::{col, row, text_input, El, ScrollSpec};
+use rune::tok::space;
+use rune::{col, el, row, text, text_input, El, ScrollSpec, TextStyle};
 
 use lisca_native::{SourceDescriptorV1, WorkspaceSummaryV1};
 
-use crate::route::Route;
 use crate::ui::{self, Paint};
 
 /// Which native dialog is open, and the fence that owns its answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialogTarget {
     Workspace,
+    NewWorkspace,
     SourceFile,
     SourceFolder,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum AssayChoice {
+    #[default]
+    Transfection,
+    Binding,
+    DeathReporter,
+    Engagement,
+}
+
+impl AssayChoice {
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Transfection => "transfection",
+            Self::Binding => "lnp-binding",
+            Self::DeathReporter => "killing-death-reporter",
+            Self::Engagement => "killing-engagement",
+        }
+    }
+
+    fn choices(self) -> [Self; 2] {
+        match self {
+            Self::Transfection | Self::Binding => [Self::Transfection, Self::Binding],
+            Self::DeathReporter | Self::Engagement => [Self::DeathReporter, Self::Engagement],
+        }
+    }
+
+    fn from_id(id: &str) -> Option<Self> {
+        [
+            Self::Transfection,
+            Self::Binding,
+            Self::DeathReporter,
+            Self::Engagement,
+        ]
+        .into_iter()
+        .find(|assay| assay.id() == id)
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Transfection => "LNP transfection",
+            Self::Binding => "LNP binding",
+            Self::DeathReporter => "Killing (death reporter)",
+            Self::Engagement => "Killing (engagement)",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::Transfection => "Gene expression timeseries",
+            Self::Binding => "Nanoparticle binding over time",
+            Self::DeathReporter => "Cytotoxicity timeseries",
+            Self::Engagement => "Engager counts",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,8 +90,8 @@ pub struct WorkspaceState {
     /// A source chosen in this session when the assay has none (or to preview
     /// another acquisition without rewriting the assay).
     pub source_override: Option<SourceDescriptorV1>,
-    pub source_note: Option<String>,
     pub dialog: Option<DialogRequest>,
+    pub(crate) assay_choice: AssayChoice,
 }
 
 impl WorkspaceState {
@@ -51,6 +106,15 @@ impl WorkspaceState {
         self.loading = false;
         self.error = None;
         self.path = Some(PathBuf::from(&summary.path));
+        if self.summary.is_none() {
+            if let Some(choice) = summary
+                .assay
+                .as_ref()
+                .and_then(|assay| AssayChoice::from_id(&assay.assay_type))
+            {
+                self.assay_choice = choice;
+            }
+        }
         self.summary = Some(summary);
         true
     }
@@ -95,209 +159,299 @@ impl WorkspaceState {
     }
 
     pub fn choose_source(&mut self, source: SourceDescriptorV1) {
-        self.source_note = Some(format!("Using {} · {}", source.kind(), source.path()));
+        self.error = None;
         self.source_override = Some(source);
     }
 }
 
-pub fn view(
-    s: &WorkspaceState,
-    p: Paint,
-    source_draft: &rune::TextEdit,
-    subfolder_draft: &rune::TextEdit,
-    filename_draft: &rune::TextEdit,
-) -> El {
-    let mut content = col().w_full().gap(space::S3);
-    if let Some(error) = &s.error {
-        content = content.child(ui::error(p, "workspace-error", error.clone()));
-    }
-    let summary = match &s.summary {
-        Some(summary) => summary,
-        None => {
-            return content
-                .child(ui::card(p, "workspace-empty")
-                    .child(ui::heading(p, "Open a LiSCA workspace"))
-                    .child(ui::dim(
-                        p,
-                        "Choose the folder that contains assay.json, bbox/, and the other LiSCA workspace files, or start this window with LISCA_WORKSPACE.",
-                    ))
-                    .child(ui::body(
-                        p,
-                        s.path
-                            .as_ref()
-                            .map(|path| path.display().to_string())
-                            .unwrap_or_else(|| "No folder selected".to_string()),
-                    ))
-                    .child(ui::press_if(
-                        true,
-                        ui::button(p, "workspace-open", "Open workspace…", !s.loading, true),
-                        |s, tx| s.open_workspace_dialog(tx),
-                    )));
-        }
-    };
-
-    let mut facts = col().w_full().gap(4.0);
-    facts = facts
-        .child(ui::field_row(p, "Folder", summary.path.clone()))
-        .child(ui::field_row(p, "Stage", summary.stage.as_str()))
-        .child(ui::field_row(
+pub(crate) fn source_preview_fields(state: &crate::Desktop, p: Paint, enabled: bool) -> El {
+    col()
+        .w_full()
+        .gap(space::S2)
+        .child(source_field(
             p,
-            "Assay",
-            summary
-                .assay
-                .as_ref()
-                .map(|assay| format!("{} · {} sample(s)", assay.assay_type, assay.samples.len()))
-                .unwrap_or_else(|| "no assay.json".to_string()),
+            "workspace-source-path",
+            "Source path",
+            &state.workspace_source_path,
+            |s| &mut s.workspace_source_path,
         ))
-        .child(ui::field_row(
+        .child(source_field(
             p,
-            "Saved positions",
-            format!(
-                "{} bbox · {} crop",
-                summary.bbox_positions.len(),
-                summary.roi_positions.len()
-            ),
+            "workspace-source-subfolder",
+            "Position folder template",
+            &state.workspace_source_subfolder,
+            |s| &mut s.workspace_source_subfolder,
         ))
-        .child(ui::field_row(p, "ROIs", summary.roi_count.to_string()))
-        .child(ui::field_row(p, "Source", s.source_label()));
-    if let Some(error) = &summary.assay_error {
-        facts = facts.child(ui::error(p, "workspace-assay-error", error.clone()));
-    }
-    content = content.child(
-        ui::card(p, "workspace-facts")
-            .child(
-                row()
-                    .w_full()
-                    .gap(space::S2)
-                    .child(ui::heading(p, "Workspace")),
-            )
-            .child(facts),
-    );
-
-    // The native dialog is nonblocking: Rune owns the sheet/portal lifetime and
-    // the callback lands on a later frame. Tests resolve it with
-    // `Runtime::resolve_file_dialog`.
-    let mut source_controls = row().w_full().gap(space::S2);
-    source_controls = source_controls
-        .child(ui::press_if(
-            true,
-            ui::button(
-                p,
-                "workspace-source-file",
-                "Choose source file…",
-                true,
-                false,
-            ),
-            |s, tx| s.open_source_file_dialog(tx),
+        .child(source_field(
+            p,
+            "workspace-source-filename",
+            "Frame filename template",
+            &state.workspace_source_filename,
+            |s| &mut s.workspace_source_filename,
         ))
         .child(ui::press_if(
-            true,
+            enabled,
             ui::button(
                 p,
-                "workspace-source-folder",
-                "Choose source folder…",
-                true,
+                "workspace-source-apply",
+                "Use preview source",
+                enabled,
                 false,
-            ),
-            |s, tx| s.open_source_folder_dialog(tx),
-        ));
-    content = content.child(
-        ui::card(p, "workspace-source")
-            .child(ui::section_title(p, "Acquisition source"))
-            .child(ui::body(
-                p,
-                "Use this when the assay does not name a source, or preview another acquisition. Align and crop use the selected source; saving the assay still goes through Metadata's canonical document.",
-            ))
-            .child(source_controls)
-            .child(
-                row().w_full().gap(space::S2)
-                    .child(
-                        text_input(source_draft, type_::BODY)
-                            .key("workspace-source-path")
-                            .label("Source path")
-                            .single_line()
-                            .grow(1.0)
-                            .padding(space::S2)
-                            .radius(6.0)
-                            .fill(p.t.bg)
-                            .border(1.0, p.t.card_border)
-                            .on_edit(|s: &mut crate::Desktop| &mut s.workspace_source_path),
-                    )
-                    .child(ui::press_if(
-                        true,
-                        ui::button(p, "workspace-source-apply", "Use path", true, false),
-                        |s, _| s.apply_source_text(),
-                    )),
             )
-            .child(
-                row().w_full().gap(space::S2)
-                    .child(
-                        text_input(subfolder_draft, type_::BODY.mono())
-                            .key("workspace-source-subfolder")
-                            .label("Positions subfolder template")
-                            .single_line()
-                            .grow(1.0)
-                            .padding(space::S2)
-                            .radius(6.0)
-                            .fill(p.t.bg)
-                            .border(1.0, p.t.card_border)
-                            .on_edit(|s: &mut crate::Desktop| &mut s.workspace_source_subfolder),
-                    )
-                    .child(
-                        text_input(filename_draft, type_::BODY.mono())
-                            .key("workspace-source-filename")
-                            .label("Frame filename template")
-                            .single_line()
-                            .grow(1.0)
-                            .padding(space::S2)
-                            .radius(6.0)
-                            .fill(p.t.bg)
-                            .border(1.0, p.t.card_border)
-                            .on_edit(|s: &mut crate::Desktop| &mut s.workspace_source_filename),
-                    )),
-    );
-    if let Some(note) = &s.source_note {
-        content = content.child(ui::status(p, "workspace-source-note", note.clone()));
-    }
-
-    content = content.child(
-        row()
-            .w_full()
-            .gap(space::S2)
-            .child(ui::press_if(
-                true,
-                ui::button(p, "workspace-refresh", "Refresh", !s.loading, false),
-                |s, _| s.refresh_workspace(),
-            ))
-            .child(ui::press_if(
-                summary.assay.is_some(),
-                ui::button(p, "workspace-to-metadata", "Edit metadata", true, true),
-                |s, _| s.select_route(Route::Metadata),
-            ))
-            .child(ui::press_if(
-                true,
-                ui::button(p, "workspace-to-align", "Open Align", true, false),
-                |s, _| s.select_route(Route::Align),
-            )),
-    );
-
-    content
+            .w_full(),
+            |s, _| s.apply_source_text(),
+        ))
+        .child(ui::press_if(
+            enabled,
+            ui::button(p, "workspace-refresh", "Refresh workspace", enabled, false).w_full(),
+            |s, _| s.refresh_workspace(),
+        ))
 }
 
-pub fn page(
-    s: &WorkspaceState,
+fn source_field(
     p: Paint,
-    source_draft: &rune::TextEdit,
-    subfolder_draft: &rune::TextEdit,
-    filename_draft: &rune::TextEdit,
+    key: &'static str,
+    label: &'static str,
+    draft: &rune::TextEdit,
+    access: impl for<'a> Fn(&'a mut crate::Desktop) -> &'a mut rune::TextEdit + 'static,
 ) -> El {
     col()
+        .w_full()
+        .gap(space::S1)
+        .child(ui::dim(p, label))
+        .child(
+            text_input(draft, ui::BODY.mono())
+                .key(key)
+                .label(label)
+                .single_line()
+                .w_full()
+                .h(32.0)
+                .px(8.0)
+                .fill(p.t.card)
+                .color(p.t.text)
+                .border(1.0, p.t.card_border)
+                .on_edit(access),
+        )
+}
+
+fn assay_selector(s: &WorkspaceState, p: Paint) -> El {
+    let mut fields = row().w_full().gap(6.0);
+    for (key, label, assay) in [
+        (
+            "workspace-research-lnp",
+            "LNP delivery",
+            AssayChoice::Transfection,
+        ),
+        (
+            "workspace-research-killing",
+            "Cell killing",
+            AssayChoice::DeathReporter,
+        ),
+    ] {
+        fields = fields.child(ui::press_if(
+            true,
+            ui::chip(p, key, label, assay.choices().contains(&s.assay_choice)).label(label),
+            move |state, _| {
+                if !assay.choices().contains(&state.workspace.assay_choice) {
+                    state.workspace.assay_choice = assay;
+                }
+            },
+        ));
+    }
+    let mut assays = col().w_full().gap(10.0).child(
+        text("ASSAY WORKFLOW")
+            .font(ui::CAPTION)
+            .color(p.t.text_secondary),
+    );
+    for assay in s.assay_choice.choices() {
+        let selected = s.assay_choice == assay;
+        let mut tile = row()
+            .key(format!("workspace-assay-{}", assay.id()))
+            .w_full()
+            .min_h(80.0)
+            .padding(20.0)
+            .gap(12.0)
+            .center_y()
+            .fill(if selected {
+                p.t.selected_tile_surface
+            } else {
+                p.t.layer
+            })
+            .hover_fill(if selected {
+                p.t.selected_tile_surface
+            } else {
+                p.t.selected_surface
+            })
+            .press_fill(p.t.selected_tile_surface)
+            .border(1.0, p.t.card_border)
+            .role("toggle")
+            .focusable(true)
+            .press_on_return()
+            .checked(selected)
+            .label(assay.title())
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(4.0)
+                    .child(
+                        text(assay.title())
+                            .font(
+                                TextStyle::new(16.0, if selected { 600.0 } else { 500.0 }).lh(20.0),
+                            )
+                            .color(p.t.text)
+                            .wrap(),
+                    )
+                    .child(
+                        text(assay.description())
+                            .font(ui::BODY)
+                            .color(p.t.text_secondary)
+                            .wrap(),
+                    ),
+            )
+            .child(
+                text("FLUORESCENCE")
+                    .font(ui::CAPTION)
+                    .color(p.t.text_secondary),
+            );
+        if selected {
+            tile = tile.child(
+                el().w(14.0)
+                    .center()
+                    .pin(None, Some(0.0), Some(4.0), Some(0.0))
+                    .inert()
+                    .child(
+                        ui::selection_check(p)
+                            .key(format!("workspace-assay-{}-indicator", assay.id())),
+                    ),
+            );
+        }
+        assays = assays.child(
+            tile.on_press(move |state: &mut crate::Desktop| state.workspace.assay_choice = assay),
+        );
+    }
+    col()
+        .w_full()
+        .max_w(640.0)
+        .gap(32.0)
+        .child(
+            col()
+                .w_full()
+                .gap(12.0)
+                .child(
+                    text("RESEARCH FIELD")
+                        .font(ui::CAPTION)
+                        .color(p.t.text_secondary),
+                )
+                .child(fields),
+        )
+        .child(assays)
+        .child(
+            col()
+                .w_full()
+                .gap(12.0)
+                .child(el().w_full().h(1.0).fill(p.t.separator))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(12.0)
+                        .min_w(0.0)
+                        .center_y()
+                        .child(
+                            text("Need another single-cell readout or experimental workflow?")
+                                .font(ui::BODY)
+                                .color(p.t.text_secondary)
+                                .wrap()
+                                .grow(1.0)
+                                .min_w(0.0),
+                        )
+                        .child(ui::press_if(
+                            true,
+                            ui::button(
+                                p,
+                                "workspace-research-guide",
+                                "Research guide",
+                                true,
+                                false,
+                            )
+                            .border(0.0, p.t.card_border),
+                            |_, tx| {
+                                let _ = tx.open_url("https://keejkrej.github.io/lisca/");
+                            },
+                        ))
+                        .child(ui::press_if(
+                            true,
+                            ui::button(
+                                p,
+                                "workspace-feedback",
+                                "Help us improve LiSCA",
+                                true,
+                                false,
+                            )
+                            .border(0.0, p.t.card_border),
+                            |_, tx| {
+                                let _ = tx.open_url("https://github.com/keejkrej/lisca/issues/new");
+                            },
+                        )),
+                ),
+        )
+}
+
+fn actions(s: &WorkspaceState, p: Paint) -> El {
+    let ready = !s.loading && s.dialog.is_none();
+    ui::rail_section(p, "workspace-actions", "Action")
+        .gap(space::S2)
+        .child(ui::press_if(
+            ready,
+            ui::button(p, "workspace-open", "Open", ready, false)
+                .w_full()
+                .label("Open existing assay")
+                .shortcut_hint(ui::command_hint("O"))
+                .center(),
+            |state, tx| state.open_workspace_dialog(tx),
+        ))
+        .child(ui::press_if(
+            ready,
+            ui::button(p, "workspace-new", "New", ready, true)
+                .w_full()
+                .label("New")
+                .shortcut_hint(ui::command_hint("N"))
+                .center(),
+            |state, tx| state.open_new_assay_dialog(tx),
+        ))
+}
+
+pub fn stage(s: &WorkspaceState, p: Paint) -> ui::Stage {
+    let mut content = col()
+        .w_full()
+        .h_full()
+        .min_h(354.0)
+        .padding(16.0)
+        .center_y()
+        .justify_center()
+        .gap(16.0)
+        .child(assay_selector(s, p));
+    if s.loading {
+        content = content.child(ui::status(p, "workspace-loading", "Opening workspace…"));
+    }
+    if let Some(error) = &s.error {
+        content = content.child(ui::error(p, "workspace-error", error.clone()).max_w(640.0));
+    }
+    if let Some(error) = s
+        .summary
+        .as_ref()
+        .and_then(|summary| summary.assay_error.as_ref())
+    {
+        content = content.child(ui::error(p, "workspace-assay-error", error.clone()).max_w(640.0));
+    }
+    let page = col()
         .key("workspace-page")
         .w_full()
+        .h_full()
         .min_h(0.0)
-        .gap(space::S3)
         .scroll(ScrollSpec::default())
-        .child(view(s, p, source_draft, subfolder_draft, filename_draft))
+        .child(content);
+    ui::Stage::instrument(page, actions(s, p))
 }
 
 #[cfg(test)]

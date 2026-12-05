@@ -3,22 +3,22 @@ version: alpha
 name: LiSCA Instrument
 description: A precise, quiet instrument interface for scientific image workflows.
 colors:
-  primary: "#252525"
-  primary-foreground: "#FAFAFA"
+  primary: "#242424"
+  primary-foreground: "#FFFFFF"
+  selected: "#F2F2F2"
   background: "#FFFFFF"
   paper: "#FFFFFF"
-  foreground: "#171717"
-  ink: "#171717"
-  muted: "#F5F5F5"
+  foreground: "#161616"
+  ink: "#161616"
+  muted: "#F2F2F2"
   stage: "#FAFAFA"
-  muted-foreground: "#6B6B6B"
-  border: "#E5E5E5"
-  rule: "#E5E5E5"
+  muted-foreground: "#5C5C5C"
+  border: "#0000001A"
+  rule: "#0000001A"
   destructive: "#DC2626"
   gfp: "#10B981"
-  brand: "#3DDC97"
-  brand-light: "#00AB69"
-  brand-foreground: "#171717"
+  brand: "#3B5CF6"
+  brand-foreground: "#FFFFFF"
 typography:
   display:
     fontFamily: Outfit Variable
@@ -123,8 +123,8 @@ components:
     textColor: "{colors.muted-foreground}"
     typography: "{typography.body}"
   state-toggle-on:
-    backgroundColor: "{colors.primary}"
-    textColor: "{colors.primary-foreground}"
+    backgroundColor: "{colors.selected}"
+    textColor: "{colors.foreground}"
     typography: "{typography.control}"
     rounded: "{rounded.full}"
     height: 32px
@@ -163,20 +163,18 @@ components:
 
 ## Overview
 
-LiSCA should feel like a precise scientific instrument: quiet, legible, and direct. High-contrast neutral surfaces keep image data primary. LiSCA has one accent, mint, and uses it only on the highest-emphasis chrome. Restrained GFP green identifies biological signal, not general interaction. The stage shell and all instrument controls use Outfit Variable.
+LiSCA should feel like a precise scientific instrument. High-contrast neutral surfaces keep image data primary. Blue accents mark keyboard focus, links, and small progress indicators. GFP green identifies biological signal. The stage shell and all instrument controls use Outfit Variable.
 
 Every stage in LiSCA shares this language. Reuse the same shell, section, field, navigation, toggle, slider, and action primitives rather than introducing stage-local variants. The instrument `AppShell` is that language.
 
 ## Colors
 
-- **Muted (`#F5F5F5`):** low-emphasis surfaces such as secondary fills.
-- **Stage surround:** `#FAFAFA` in light mode and `#0A0A0A` in dark mode (`--instrument-stage`).
-- **Paper:** `#FFFFFF` in light mode and `#030303` in dark mode (`--instrument-paper`). The top bar, sheets, inputs, and canvas framing use paper and background.
-- **Foreground and ink (`#171717`):** default text, icons, and navigation carets.
-- **Primary (`#252525`) / primary foreground (`#FAFAFA`):** unscoped chrome. LiSCA remaps `--primary`, `--ring`, and `--sidebar-primary` to its brand.
-- **Brand accent:** mint, used sparingly on filled primary actions, focus rings, selected nav/tool, and pressed Show/Edit/Expert toggles. Outline actions, body text, section titles, and rails stay ink/stage. Do not tint rail backgrounds. The same hex is the runtime fill in both color schemes, and the foreground stays ink. `brand-light` in the frontmatter is the unused `brandOnWhite` record. The mint is distinct from GFP.
-- **Muted foreground (`#6B6B6B`):** metadata and secondary values; never primary labels. It remains AA-readable on the muted stage.
-- **Border and rule (`#E5E5E5`):** control outlines and quiet separators.
+- **Base, deep, and layer surfaces** use the shared [OpenCode palette](packages/design-tokens/src/opencode-palette.json). The stage surround is `#FAFAFA` in light mode and `#080808` in dark mode. Paper is `#FFFFFF` in light and `#161616` in dark. Raised dark surfaces use `#242424`.
+- **Foreground** is `#161616` in light and `#FAFAFA` in dark. Muted text is `#5C5C5C` in light and `#AEAEAE` in dark.
+- **Primary actions** use white text on `#242424` in light mode and `#5C5C5C` in dark mode.
+- **Selected surfaces** use `#F2F2F2` in light mode and `#2E2E2E` in dark mode. Selected assay cards use `#EEEEEE` and `#3A3A3A` with a neutral check. Keyboard focus uses `#3B5CF6` in light mode and `#A2BCFF` in dark mode.
+- **Borders and rules** use black at 10% opacity in light mode and white at 10% in dark mode.
+- **Success** uses the palette's semantic green for completed operations.
 - **Destructive (`#DC2626`):** irreversible or error states only. Do not tint it with the brand.
 - **GFP (`#10B981`):** biological GFP signal and its legend only. Never LiSCA chrome.
 
@@ -210,13 +208,13 @@ Every instrument surface is square: radius is 0px on sheets, dialogs, cards, inp
 
 Use LiSCA-owned controls through `@lisca/ui/primitives` or a focused path such as `@lisca/ui/button`. Maintain these controls directly, using native HTML semantics and `@effect/ui-kit` for interaction behavior. Product code must not deep-import implementation files or duplicate an existing control. Keep product workflows in `@lisca/instrument` and shared presentation in `@lisca/ui/patterns` or `@lisca/ui/shell`. Validate control changes visually and with keyboard, focus, and pointer interaction checks.
 
-State controls and actions must be distinguishable before interaction. **Show** and **Edit** are toggles: always render a persistent state indicator, set `aria-pressed`, and use the brand fill only when on. Save, Reset, Auto, Undo, and exclusion commands are momentary actions: never leave them looking selected.
+State controls and actions must be distinguishable before interaction. **Show** and **Edit** always render a persistent state indicator and set `aria-pressed`. Pressed toggles use a neutral surface and a high-contrast check. Save, Reset, Auto, Undo, and exclusion commands are momentary actions.
 
 Grid **Show / Reset** is a named two-column action pair: both labels are short, they share one grid-visibility task scope, and Show retains its persistent state indicator. This is the canonical toggle/reset exception to the full-width rule.
 
-Contrast **Lock / Auto** is the same named two-column pair, lock left and Auto right: both labels are short and they share one window scope, so Lock sits beside Auto rather than on its own row. Lock is the toggle (persistent indicator, `aria-pressed`, brand fill when on); Auto is the momentary action that refits the current window.
+Contrast **Lock / Auto** is the same named two-column pair, lock left and Auto right: both labels are short and they share one window scope, so Lock sits beside Auto rather than on its own row. Lock uses the persistent indicator and `aria-pressed`. Its pressed state uses the neutral selected surface with a high-contrast check. Auto is the momentary action that refits the current window.
 
-Expert mode is a workspace-level setting. Show its compact checkmark toggle (same Show/Edit family: persistent indicator, `aria-pressed`, brand fill when on) in the LiSCA top bar only on routes that provide an expert view. It sits immediately after Tasks in the left cluster; the right cluster contains only Connected and theme. Never place Expert at the bottom of a scrolling rail.
+Expert mode is a workspace-level setting. Show its compact checkmark toggle in the LiSCA top bar on routes that provide an expert view. It uses the same persistent indicator and neutral pressed surface as Show and Edit. It sits immediately after Tasks in the left cluster; the right cluster contains only Connected and theme. Never place Expert at the bottom of a scrolling rail.
 
 Read-only source and workspace paths are full-width picker triggers, not editable inputs. The complete surface opens the picker and always exposes the same trailing **Browse** action so identical behavior has an identical affordance.
 
@@ -245,7 +243,7 @@ Action is the final rail section. Output-path and included/excluded count labels
 - Do expose toggle state persistently and give every icon-only control an accessible name.
 - Do check `@lisca/ui/primitives` before adding a product-local primitive.
 - Do keep image navigation, overlays, and hit testing on the same viewport transform.
-- Do use the LiSCA accent only on primary CTAs, focus, selected nav/tool, and pressed toggles.
+- Do use the LiSCA accent for keyboard focus, links, and small progress indicators.
 - Don't use fallback or mixed font families inside the application interface.
 - Don't duplicate or deep-import an existing shared control; extend its owned implementation in `@lisca/ui`.
 - Don't pair controls with unrelated scope, mismatched emphasis, user-authored text, or labels that cannot scan comfortably in 96px.

@@ -17,10 +17,12 @@ import { validateAssayForAnalysis } from "@lisca/client/app/assay-validation";
 import {
   assayChannelDefaultsFromAnalysis,
   formatSignalChannels,
+  isValidStoredPositions,
   sampleRowFromDisk,
   sampleRowToDisk,
+  storedPositionRanges,
 } from "@lisca/client/app/sample-positions";
-import type { PositionCatalog } from "@lisca/client/app/position-index";
+import { migrateStoredPositions, type PositionCatalog } from "@lisca/client/app/position-index";
 
 import type {
   AssayDocument,
@@ -216,6 +218,7 @@ export const parentPathOf = (path: string): string | null => {
   const index = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
   if (index < 0) return null;
   if (index === 0) return separator(trimmed);
+  if (index === 2 && /^[A-Za-z]:/.test(trimmed)) return trimmed.slice(0, 3);
   return trimmed.slice(0, index);
 };
 
@@ -261,6 +264,38 @@ export const positionCatalogFromInspection = (
             inspection.kind === "folder" ? String(value) : String(index + 1),
           ),
   };
+};
+
+export const samplePositionIndices = (
+  positions: string,
+  version: number | null,
+  catalog: PositionCatalog | null,
+): { positions: string; error: string | null } => {
+  if (version !== null && version !== POSITION_INDEX_VERSION)
+    return { positions: "", error: `Unsupported position index version ${version}.` };
+  if (positions.trim() === "") return { positions: "", error: null };
+  if (
+    !isValidStoredPositions(positions) ||
+    positions.match(/\d+/g)?.some((number) => !Number.isSafeInteger(Number(number)))
+  )
+    return {
+      positions: "",
+      error: `Invalid stored positions "${positions}". Re-select positions.`,
+    };
+  if (catalog === null)
+    return version === POSITION_INDEX_VERSION
+      ? { positions, error: null }
+      : { positions: "", error: `Inspect the source to resolve stored positions "${positions}".` };
+  // The number of positions in an inclusive range cannot exceed the catalog.
+  if (storedPositionRanges(positions).some(({ start, end }) => end - start >= catalog.ids.length))
+    return {
+      positions: "",
+      error: `Stored positions "${positions}" exceed this source. Re-select positions.`,
+    };
+  const resolved = migrateStoredPositions(positions, version, catalog);
+  return resolved.ok
+    ? { positions: resolved.positions, error: null }
+    : { positions: "", error: resolved.error };
 };
 
 export const channelText = (value: number | ReadonlyArray<number> | null): string => {
