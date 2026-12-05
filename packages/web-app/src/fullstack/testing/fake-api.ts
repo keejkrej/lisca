@@ -185,6 +185,13 @@ export const fakeFullstackApi = (options?: {
   const layer = Layer.succeed(
     FullstackApi,
     FullstackApi.of({
+      readInferenceStatus: () =>
+        Effect.succeed({
+          provider: "ollama",
+          modelId: "test-model",
+          dimensions: 256,
+          configured: true,
+        }),
       readWorkspace: (path) =>
         path === workspacePath
           ? Effect.succeed({ ...sampleWorkspaceOverview, workspacePath: path })

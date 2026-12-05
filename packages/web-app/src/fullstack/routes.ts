@@ -1,7 +1,9 @@
 import { Route } from "@effect/ui";
+import { ENABLED_APP_ASSAY_IDS } from "@lisca/client/app/assay-document";
 import { Schema } from "effect";
 
 const search = { workspace: Schema.optional(Schema.String) };
+export const SelectableAssay = Schema.Literals(ENABLED_APP_ASSAY_IDS);
 
 /**
  * The canonical product routes. This is the single route/base definition the
@@ -28,7 +30,9 @@ export const CLIENT_SCRIPT_PATH = "/client.js";
 export const FullstackRoute = Route.union(
   {
     Workspace: Route.make(PRODUCT_ROUTES.assay, { search }),
-    Metadata: Route.make(PRODUCT_ROUTES.metadata, { search }),
+    Metadata: Route.make(PRODUCT_ROUTES.metadata, {
+      search: { ...search, assay: Schema.optional(SelectableAssay) },
+    }),
     Align: Route.make(PRODUCT_ROUTES.align, { search }),
     Annotate: Route.make(PRODUCT_ROUTES.annotate, { search }),
     Analysis: Route.make(PRODUCT_ROUTES.analysis, { search }),

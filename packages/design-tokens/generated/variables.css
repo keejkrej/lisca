@@ -23,6 +23,9 @@
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
+  --color-primary-hover: var(--primary-hover);
+  --color-selected: var(--selected);
+  --color-selected-tile: var(--selected-tile);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
@@ -56,7 +59,9 @@
   --color-gfp: var(--instrument-gfp);
   --color-lisca-brand: var(--lisca-brand);
   --color-lisca-brand-foreground: var(--lisca-brand-foreground);
+  --color-lisca-brand-hover: var(--lisca-brand-hover);
   --color-lisca-brand-muted: var(--lisca-brand-muted);
+  --color-lisca-accent-text: var(--lisca-accent-text);
   --color-ink: var(--instrument-ink);
   --color-mute: var(--instrument-mute);
   --color-paper: var(--instrument-paper);
@@ -72,111 +77,112 @@
 :root {
   --radius: 0px;
   --background: #ffffff;
-  --foreground: #171717;
-  --card: #ffffff;
-  --card-foreground: #171717;
-  --popover: #ffffff;
-  --popover-foreground: #171717;
-  --lisca-brand: #252525;
-  --lisca-brand-foreground: #fafafa;
+  --foreground: #161616;
+  --card: #fafafa;
+  --card-foreground: var(--foreground);
+  --popover: #fafafa;
+  --popover-foreground: var(--foreground);
+  --lisca-stage: #fafafa;
+  --lisca-brand: #3b5cf6;
+  --lisca-brand-foreground: #ffffff;
+  --lisca-brand-hover: #0b34f4;
+  --lisca-accent-text: #3b5cf6;
   --lisca-brand-muted: color-mix(in oklab, var(--lisca-brand) 12%, var(--background));
-  --primary: var(--lisca-brand);
-  --primary-foreground: var(--lisca-brand-foreground);
-  --secondary: #f5f5f5;
-  --secondary-foreground: #252525;
-  --muted: #f5f5f5;
-  --muted-foreground: #6b6b6b;
-  --accent: #f5f5f5;
-  --accent-foreground: #252525;
+  --primary: #242424;
+  --primary-foreground: #ffffff;
+  --primary-hover: #3a3a3a;
+  --selected: #f2f2f2;
+  --selected-tile: #eeeeee;
+  --secondary: #f2f2f2;
+  --secondary-foreground: var(--foreground);
+  --muted: #f2f2f2;
+  --muted-foreground: #5c5c5c;
+  --accent: #f2f2f2;
+  --accent-foreground: var(--foreground);
   --destructive: #dc2626;
   --destructive-foreground: #fafafa;
   --info: oklch(0.97 0.014 254.604);
   --info-foreground: oklch(0.379 0.146 265.522);
-  --success: #f5f5f5;
-  --success-foreground: #171717;
+  --success: #e7f9ea;
+  --success-foreground: #19733a;
   --warning: oklch(0.987 0.026 102.212);
   --warning-foreground: oklch(0.421 0.095 57.708);
-  --border: #e5e5e5;
-  --input: #e5e5e5;
-  --ring: var(--lisca-brand);
+  --border: #0000001a;
+  --input: var(--border);
+  --ring: #3b5cf6;
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: #171717;
-  --sidebar-primary: var(--lisca-brand);
-  --sidebar-primary-foreground: var(--lisca-brand-foreground);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: #e5e5e5;
-  --sidebar-ring: var(--lisca-brand);
+  --sidebar: var(--lisca-stage);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--selected);
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --lisca-brand: oklch(0.922 0 0);
-  --lisca-brand-foreground: oklch(0.205 0 0);
-  --primary: var(--lisca-brand);
-  --primary-foreground: var(--lisca-brand-foreground);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
+  --background: #161616;
+  --foreground: #fafafa;
+  --card: #242424;
+  --card-foreground: var(--foreground);
+  --popover: #242424;
+  --popover-foreground: var(--foreground);
+  --lisca-stage: #080808;
+  --lisca-accent-text: #a2bcff;
+  --primary: #5c5c5c;
+  --primary-foreground: #ffffff;
+  --primary-hover: #6f6f6f;
+  --selected: #2e2e2e;
+  --selected-tile: #3a3a3a;
+  --secondary: #242424;
+  --secondary-foreground: var(--foreground);
+  --muted: #242424;
+  --muted-foreground: #aeaeae;
+  --accent: #242424;
+  --accent-foreground: var(--foreground);
   --destructive: oklch(0.704 0.191 22.216);
   --destructive-foreground: oklch(0.985 0 0);
   --info: oklch(0.25 0.0714 268.38);
   --info-foreground: oklch(0.707 0.165 254.624);
-  --success: oklch(0.269 0 0);
-  --success-foreground: oklch(0.985 0 0);
+  --success: #14361d;
+  --success-foreground: #6bd586;
   --warning: oklch(0.25 0.0437 50.86);
   --warning-foreground: oklch(0.795 0.184 86.047);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: var(--lisca-brand);
+  --border: #ffffff1a;
+  --input: var(--border);
+  --ring: #a2bcff;
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: var(--lisca-brand);
-  --sidebar-primary-foreground: var(--lisca-brand-foreground);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: var(--lisca-brand);
+  --sidebar: var(--lisca-stage);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--selected);
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
 }
 
-/*
- * App accent. The same fill in light and dark: primary actions, focus
- * rings, selected nav, and pressed Show/Edit/Expert toggles. The label stays
- * ink. GFP and destructive stay separate.
- */
+/* App accent for small indicators and interactive emphasis. */
 [data-lisca-app="lisca"] {
-  --lisca-brand: #3ddc97;
-  --lisca-brand-foreground: #171717;
+  --lisca-brand: #3b5cf6;
+  --lisca-brand-foreground: #ffffff;
+  --lisca-brand-hover: #0b34f4;
 }
 
 .lisca-instrument-shell {
   --instrument-gfp: #10b981;
   --instrument-ink: var(--foreground);
   --instrument-mute: var(--muted-foreground);
-  --instrument-rule: color-mix(in oklab, var(--foreground) 12%, transparent);
-  --instrument-paper: #ffffff;
-  --instrument-stage: #fafafa;
-}
-
-.dark .lisca-instrument-shell {
-  --instrument-paper: #030303;
-  --instrument-stage: #0a0a0a;
+  --instrument-rule: var(--border);
+  --instrument-paper: var(--background);
+  --instrument-stage: var(--lisca-stage);
 }

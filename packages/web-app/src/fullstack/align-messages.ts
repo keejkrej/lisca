@@ -1,17 +1,16 @@
 import { UiSchema } from "@effect/ui";
 import { Schema } from "effect";
+import { FullstackRoute } from "./routes";
 
-import {
-  CropProgressSchema,
-  AlignDriftSchema,
-  AlignGridStateSchema,
-  AlignPatternCoordSchema,
-  CropPositionSchema,
-  DetectGridResultSchema,
-  SaveBboxResultSchema,
-} from "./types";
+import { CropProgressSchema, DetectGridResultSchema, SaveBboxResultSchema } from "./types";
+
+export const AlignCropTarget = Schema.Struct({ pos: Schema.Int, roiExists: Schema.Boolean });
 
 export const AlignMessage = UiSchema.TaggedEnum({
+  PageRequested: { route: FullstackRoute },
+  LeaveFinished: {},
+  PendingCancelled: {},
+  SkipSaveRequested: {},
   FrameLoaded: { frame: Schema.Unknown },
   FrameFailed: { reason: Schema.String },
   ContrastChanged: {
@@ -37,13 +36,16 @@ export const AlignMessage = UiSchema.TaggedEnum({
   SavedBbox: { result: SaveBboxResultSchema },
   SaveFailed: { reason: Schema.String },
   CropInspectRequested: {},
-  CropInspected: { position: CropPositionSchema },
+  CropInspected: { positions: Schema.Array(AlignCropTarget) },
+  CropUnaligned: { positions: Schema.Array(Schema.Int) },
+  CropGoToUnaligned: {},
   CropInspectFailed: { reason: Schema.String },
-  CropStartRequested: {},
+  CropStartRequested: { decision: Schema.Literals(["start", "skip", "overwrite"]) },
   CropStarted: { requestId: Schema.String },
   CropStartFailed: { reason: Schema.String },
   CropProgressed: { progress: CropProgressSchema },
   CropProgressFailed: { reason: Schema.String },
+  CropCancelRequested: {},
   CropCancelled: {},
   RequestVariationExclude: {},
   VariationPreviewReady: { preview: Schema.Unknown, threshold: Schema.Number },

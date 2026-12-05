@@ -682,6 +682,9 @@ export interface TaskSummary {
   workspacePath: string
 }
 
+/** Native MCP tool descriptors as JSON for browser WebMCP discovery. */
+export declare function webMcpToolDescriptors(): string
+
 /**
  * The workspace's analysis output manifest (files only, no CSV contents).
  *

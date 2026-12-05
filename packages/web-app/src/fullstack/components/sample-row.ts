@@ -3,6 +3,8 @@ import { Html } from "@effect/ui/html";
 import {
   formatPositionChip,
   parseLabelPositionList,
+  storedIndexSet,
+  toggleIndexInStored,
   type PositionCatalog,
 } from "@lisca/client/app/position-index";
 import {
@@ -40,6 +42,7 @@ const SampleRowMessage = UiSchema.TaggedEnum({
   ChangedDraft: { value: Schema.String },
   CommittedDraft: {},
   RemovedRange: { start: Schema.Number, end: Schema.Number },
+  CheckedPosition: { index: Schema.Number, checked: Schema.Boolean },
   RemovedLastRange: {},
   ChangedSegmentation: { value: Schema.String },
   ChangedSignal: { value: Schema.String },
@@ -48,11 +51,13 @@ const SampleRowMessage = UiSchema.TaggedEnum({
 
 export interface SampleRowProps {
   readonly id: string;
+  readonly index: number;
   readonly name: string;
   readonly positions: string;
   readonly segmentation: string;
   readonly signal: string;
   readonly catalog: PositionCatalog | null;
+  readonly positionsDisabled: boolean;
   readonly sourceError: string | null;
 }
 
@@ -64,11 +69,13 @@ const SampleRowComponent = Html.component({
   name: "MetadataSampleRow",
   props: Schema.Struct({
     id: Schema.String,
+    index: Schema.Number,
     name: Schema.String,
     positions: Schema.String,
     segmentation: Schema.String,
     signal: Schema.String,
     catalog: CatalogSchema,
+    positionsDisabled: Schema.Boolean,
     sourceError: Schema.NullOr(Schema.String),
   }),
   model: Schema.Struct({
@@ -118,6 +125,13 @@ const SampleRowComponent = Html.component({
         }),
       );
     },
+    CheckedPosition: ($, { index, checked }) =>
+      $.emit(
+        SampleRowEvents.ChangedPositions({
+          id: $.props.id,
+          positions: toggleIndexInStored($.props.positions, index, checked),
+        }),
+      ),
     RemovedLastRange: ($) => {
       if ($.model.draft !== "") return $.model;
       const ranges = storedPositionRanges($.props.positions);
@@ -137,6 +151,7 @@ const SampleRowComponent = Html.component({
   },
   view: (h, model) => {
     const catalog = h.props.catalog as PositionCatalog | null;
+    const selected = catalog === null ? null : storedIndexSet(h.props.positions);
     const ranges = storedPositionRanges(h.props.positions);
     const chips = ranges.map((range) =>
       Button(h, {
@@ -177,6 +192,7 @@ const SampleRowComponent = Html.component({
             id: `${h.props.id}-positions`,
             name: `sample-positions-${h.props.id}`,
             ariaLabel: "Positions",
+            disabled: h.props.positionsDisabled,
             value: model.draft,
             placeholder: catalog === null ? "1-5, 21-25" : "Source labels",
             onInput: (value) => SampleRowMessage.ChangedDraft({ value }),
@@ -192,6 +208,28 @@ const SampleRowComponent = Html.component({
                   : undefined,
             ),
         ),
+        catalog === null
+          ? undefined
+          : h.div
+              .attr("aria-label", `Detected positions for sample ${h.props.index + 1}`)
+              .class("flex flex-col gap-1 border border-input p-2")
+              .children(
+                catalog.labels.map((label, index) =>
+                  h.label
+                    .key(`${index}-${label}`)
+                    .class("flex items-center gap-2 font-mono text-[12px] text-foreground")
+                    .children(
+                      h.input
+                        .attr("type", "checkbox")
+                        .disabled(h.props.positionsDisabled)
+                        .checked(selected?.has(index) ?? false)
+                        .on("change", ({ checked }) =>
+                          SampleRowMessage.CheckedPosition({ index, checked }),
+                        ),
+                      catalog.kind === "folder" ? `Pos${label}` : label,
+                    ),
+                ),
+              ),
         h.div.class("grid grid-cols-2 gap-3").children(
           Field(h, { class: "gap-1" }).children(
             FieldLabel(h, { for: `${h.props.id}-segmentation` }).children("Segmentation channel"),

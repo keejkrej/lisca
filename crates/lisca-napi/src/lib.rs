@@ -11,9 +11,9 @@
 //! usable from pure Rust (the Rune shell) without napi-rs.
 //!
 //! Blocking disk and compute operations return `AsyncTask`, which runs on
-//! libuv's thread pool. Nothing here blocks the JS thread except the tiny
-//! `interfaceVersion` and `outputPaths` helpers.
+//! libuv's thread pool. In-memory helpers run directly on the JS thread.
 
+use lisca_control::{tool_descriptors, ToolDescriptor};
 use lisca_native::{
     AnnotationLabelV2, AnnotationMaskV2, AssayDocumentV2, AssaySummaryV1, ContrastRangeV1,
     CropPositionInputV2, CropPositionV2, DetectGridInputV1, DetectGridOptionsV1,
@@ -33,6 +33,16 @@ pub mod runtime_api;
 #[napi]
 pub fn interface_version() -> u32 {
     INTERFACE_VERSION
+}
+
+/// Native MCP tool descriptors as JSON for browser WebMCP discovery.
+#[napi]
+pub fn web_mcp_tool_descriptors() -> String {
+    let descriptors = tool_descriptors()
+        .iter()
+        .map(ToolDescriptor::wire)
+        .collect();
+    serde_json::Value::Array(descriptors).to_string()
 }
 
 // ---------------------------------------------------------------------------

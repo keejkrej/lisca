@@ -1,26 +1,59 @@
 import { UiSchema } from "@effect/ui";
 import { Schema } from "effect";
+import { FullstackRoute } from "./routes";
+
+export const AnnotationModeSchema = Schema.Literals(["classification", "segmentation"]);
+export const AnnotationToolSchema = Schema.Literals([
+  "brush",
+  "brush-erase",
+  "lasso",
+  "lasso-erase",
+  "smart",
+  "smart-erase",
+  "magnifier",
+]);
+export const AnnotationSelectionSchema = Schema.Struct({
+  pos: Schema.Number,
+  roi: Schema.Number,
+  channel: Schema.Number,
+  time: Schema.Number,
+  z: Schema.Number,
+});
+export const AnnotationSnapshotSchema = Schema.Struct({
+  classificationLabelId: Schema.NullOr(Schema.String),
+  mask: Schema.Unknown,
+});
+export const PendingAnnotationNavigation = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("frame"), frame: AnnotationSelectionSchema }),
+  Schema.Struct({ kind: Schema.Literal("page"), route: FullstackRoute }),
+]);
 
 export const AnnotateMessage = UiSchema.TaggedEnum({
-  SelectionChanged: {
-    pos: Schema.Number,
-    roi: Schema.Number,
-    channel: Schema.Number,
-    time: Schema.Number,
-    z: Schema.Number,
-  },
+  SelectionChanged: AnnotationSelectionSchema.fields,
+  PageRequested: { route: FullstackRoute },
+  NavigationCancelled: {},
+  LeaveWithoutSaving: {},
+  LeaveFinished: {},
   FrameLoaded: { frame: Schema.Unknown },
   AnnotationLoaded: { annotation: Schema.Unknown, mask: Schema.Unknown },
   LoadFailed: { reason: Schema.String },
   MaskCommitted: { mask: Schema.Unknown },
+  AnnotationCommitted: AnnotationSnapshotSchema.fields,
   Undo: {},
-  SetTool: { tool: Schema.String },
+  Redo: {},
+  Discard: {},
+  SetMode: { mode: AnnotationModeSchema },
+  SetTool: { tool: AnnotationToolSchema },
   SetBrush: { size: Schema.Number },
   SetOpacity: { opacity: Schema.Number },
+  SetContrast: {
+    contrast: Schema.NullOr(Schema.Struct({ min: Schema.Number, max: Schema.Number })),
+    lock: Schema.Boolean,
+  },
+  SetContrastLocked: { locked: Schema.Boolean },
   SetActiveLabel: { labelId: Schema.NullOr(Schema.String) },
-  LabelNameChanged: { value: Schema.String },
-  AddLabelRequested: {},
-  DeleteLabelRequested: { labelId: Schema.String },
+  LabelDialogChanged: { open: Schema.Boolean },
+  SaveLabelsRequested: { labels: Schema.Array(Schema.Unknown) },
   LabelsSaved: { labels: Schema.Array(Schema.Unknown) },
   LabelsFailed: { reason: Schema.String },
   SaveRequested: {},

@@ -198,4 +198,6 @@ cd python && uv run pytest
 
 `pnpm check` runs lint, TypeScript, the native-interface invariant, Rust check and Clippy, and the workspace tests. `pnpm fmt` formats the JavaScript and TypeScript tree.
 
+`pnpm test:ui-parity` measures the Assay shell and Open/New buttons in the current web build and Rune executable at 1440 × 900, 1× scale, in both themes. It checks the real accessibility trees and allows at most 1 CSS pixel of box drift. Build the desktop with `cargo build --release -p lisca-rune --locked` or set `LISCA_UI_RUNE` to an executable from the same checkout. If Chromium or Chrome is outside PATH, set `LISCA_UI_BROWSER` to its executable or to Microsoft Edge. The check starts a temporary browser profile and a loopback fixture host.
+
 Domain language is in `CONTEXT.md`. Decisions are in `docs/adr/`. Analysis layout is in `docs/analysis/analysis.md`. LiSCA troubleshooting is in `docs/ui/troubleshooting.md`.

@@ -21,6 +21,7 @@
     "fmt:check": "vp fmt --check",
     "test": "pnpm run -r test",
     "test:fullstack": "pnpm run --filter @lisca/server test:fullstack",
+    "test:ui-parity": "bun apps/server/test-fullstack/ui-parity.ts",
     "test:rust": "cargo test --workspace",
     "test:scripts": "vp test run scripts/check-native-interface.test.ts scripts/check-release-version.test.ts scripts/lisca-product.test.ts scripts/package-lisca.test.ts scripts/check-rune-pins.test.ts scripts/updater-manifest.test.ts scripts/lisca-dev.test.ts scripts/dev-mock.test.ts scripts/lint-boundaries.test.ts scripts/node-run.test.ts scripts/get-lisca.test.ts --exclude '.deploy/**'",
     "typecheck": "pnpm run -r typecheck",

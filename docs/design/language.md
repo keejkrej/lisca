@@ -4,9 +4,9 @@ LiSCA should feel like a precise scientific instrument: quiet, legible, and dire
 
 ## Where values live
 
-Edit `packages/design-tokens/src/tokens.ts`, then run `pnpm --filter @lisca/design-tokens generate`. Do not paste a new hex into `packages/ui/theme.css` or a component.
+Edit `packages/design-tokens/src/opencode-palette.json` for GUI colors shared by Rune and the web app. Web token mappings live in `packages/design-tokens/src/tokens.ts`. Run `pnpm --filter @lisca/design-tokens generate` after an edit.
 
-LiSCA has one runtime brand fill in both color schemes: mint `#3DDC97`, with ink foreground. `brandOnWhite` in the token source records the deepened contrast candidate and is not applied. GFP (`#10B981`) is biological signal. Destructive (`#DC2626`) is errors and irreversible actions. Success stays neutral.
+Primary actions use white text on OpenCode's neutral contrast surface, `#242424` in light mode and `#5C5C5C` in dark mode. Selected controls use `#F2F2F2` and `#2E2E2E`. Selected assay cards use `#EEEEEE` and `#3A3A3A` with a neutral check. OpenCode blue marks keyboard focus, links, and small progress indicators. Light focus uses `#3B5CF6` and dark focus uses `#A2BCFF`. GFP (`#10B981`) identifies biological signal. Success colors identify completed operations. Destructive colors mark errors and irreversible actions. The Studio icon and favicon have their own artwork.
 
 Radius is 0. Outfit Variable is the only application family. Rails are `w-rail` (256px) with a `w-rail-content` column and `ml-rail-inset`. The top bar is `h-topbar` (56px).
 
@@ -22,7 +22,7 @@ Radius is 0. Outfit Variable is the only application family. Rails are `w-rail` 
 
 Render `<Button>`. Do not copy `buttonVariants` onto an app element.
 
-Show and Edit are toggles: use `StateToggleIndicator`, `aria-pressed`, and the brand fill only while pressed. Save, Reset, and other momentary actions stay unselected.
+Show and Edit use `StateToggleIndicator` and `aria-pressed`. Pressed toggles use a neutral surface with a high-contrast check. Save, Reset, and other momentary actions stay unselected.
 
 Action order in a rail is Save, Back, Next, then Continue. Only Continue uses the primary fill.
 
@@ -32,4 +32,4 @@ A screen may compose primitives when no pattern exists yet. Promote the composit
 
 ## Review
 
-Check light and dark, a narrow viewport, and the empty, loading, and error states the change can reach. `packages/ui/test/theme-brand.test.ts` locks the brand fill.
+Check light and dark, a narrow viewport, and the empty, loading, and error states the change can reach. `packages/ui/test/theme-brand.test.ts` checks the accent and toggle color roles.

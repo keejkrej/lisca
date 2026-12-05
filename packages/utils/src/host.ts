@@ -15,7 +15,8 @@ export type HostNativePickerRequest = {
 
 export type HostFilePickerOperations = {
   listDirectory(path: string | null): Promise<HostListDirectoryResult>;
-  userHomeDirectory(): Promise<string>;
+  /** Null when the host only exposes an approved set of roots. */
+  userHomeDirectory(): Promise<string | null>;
   createDirectory(parentPath: string, name: string): Promise<string>;
   /** Asks the filesystem host whether it is Windows, and for its drive letters. */
   windowsDrives(): Promise<HostWindowsDrivesResponse>;

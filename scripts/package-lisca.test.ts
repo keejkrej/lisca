@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { copyFileSync, mkdtempSync, readFileSync, rmdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
 import { readProduct } from "./lisca-product.ts";
-import { nsisScript, parseArgs } from "./package-lisca.ts";
+import { nsisScript, parseArgs, stampWindowsExecutable } from "./package-lisca.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const script = resolve(root, "scripts/package-lisca.ts");
@@ -41,7 +42,10 @@ describe("package-lisca arguments", () => {
 
 describe("package-lisca dry run", () => {
   it("prints valid artifact paths without credentials or a build", () => {
-    const plan = dryRun([], { ...process.env, TAURI_SIGNING_PRIVATE_KEY: "" });
+    const plan = dryRun(["--target", "macos"], {
+      ...process.env,
+      TAURI_SIGNING_PRIVATE_KEY: "",
+    });
     expect(plan.product).toBe("LiSCA");
     expect(plan.target).toBe("macos");
     expect(plan.releaseArtifacts).toBe(false);
@@ -63,17 +67,17 @@ describe("package-lisca dry run", () => {
       "apps/desktop/release/nsis/LiSCA_0.6.1_x64-setup.exe",
     );
 
-    const macos = dryRun([]);
+    const macos = dryRun(["--target", "macos"]);
     expect((macos.artifacts as Record<string, string>).installer).toBe(
       "apps/desktop/release/dmg/LiSCA_0.6.1_aarch64.dmg",
     );
   });
 
   it("lists the signed updater payload only for a release build", () => {
-    const debug = dryRun([]);
+    const debug = dryRun(["--target", "macos"]);
     expect((debug.artifacts as Record<string, string | null>).updater).toBeNull();
 
-    const release = dryRun([], {
+    const release = dryRun(["--target", "macos"], {
       ...process.env,
       LISCA_UPDATER_ARTIFACTS: "1",
       TAURI_SIGNING_PRIVATE_KEY: "",
@@ -87,16 +91,56 @@ describe("package-lisca dry run", () => {
 });
 
 describe("Windows NSIS script", () => {
+  it("installs and removes the desktop font and icon licenses", () => {
+    const nsi = nsisScript(readProduct(root), resolve(root, "lisca-rune.exe"));
+    for (const name of ["Outfit-OFL.txt", "Phosphor-LICENSE.txt"]) {
+      const source = resolve(root, "apps/desktop/rune/assets", name).replaceAll("/", "\\");
+      expect(nsi).toContain(`File "${source}"`);
+      expect(nsi).toContain(`Delete "$INSTDIR\\${name}"`);
+    }
+  });
+
   it("creates the per-user installer the updater launches", () => {
     const product = readProduct(root);
-    const nsi = nsisScript(product, resolve(root, "apps/desktop/release/nsis/lisca-rune.exe"));
-    expect(nsi).toContain('OutFile "apps\\desktop\\release\\nsis\\LiSCA_');
-    expect(nsi).toContain("-setup.exe");
+    const stage = resolve(root, "apps/desktop/release/nsis");
+    const nsi = nsisScript(product, resolve(stage, "lisca-rune.exe"));
+    const installer = resolve(stage, `LiSCA_${product.version}_x64-setup.exe`).replaceAll(
+      "/",
+      "\\",
+    );
+    expect(nsi).toContain(`OutFile "${installer}"`);
     expect(nsi).toContain("RequestExecutionLevel user");
     expect(nsi).toContain("WriteUninstaller");
     expect(nsi).toContain('CreateShortCut "$SMPROGRAMS');
+    expect(nsi).toContain('"DisplayIcon" "$INSTDIR\\${APP_EXE}"');
     expect(nsi).not.toContain("RequestExecutionLevel admin");
   });
+
+  it.skipIf(process.platform !== "win32")(
+    "embeds the product icon in the Windows executable",
+    async () => {
+      const stage = mkdtempSync(join(tmpdir(), "lisca-windows-icon-"));
+      const exe = join(stage, "lisca-rune.exe");
+      try {
+        copyFileSync(process.execPath, exe);
+        await stampWindowsExecutable(readProduct(root), exe);
+
+        const icon = readFileSync(resolve(root, "assets/brand/icon.ico"));
+        const binary = readFileSync(exe);
+        const frames = icon.readUInt16LE(4);
+        expect(frames).toBeGreaterThan(0);
+        for (let frame = 0; frame < frames; frame += 1) {
+          const entry = 6 + frame * 16;
+          const length = icon.readUInt32LE(entry + 8);
+          const offset = icon.readUInt32LE(entry + 12);
+          expect(binary.includes(icon.subarray(offset, offset + length))).toBe(true);
+        }
+      } finally {
+        rmSync(exe, { force: true });
+        rmdirSync(stage);
+      }
+    },
+  );
 });
 
 describe("Docker native addon packaging", () => {

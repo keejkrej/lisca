@@ -1,13 +1,29 @@
 import { Component, Subscription } from "@effect/ui";
 import { Html } from "@effect/ui/html";
+import {
+  collectResultPlots,
+  groupResultPlots,
+  RESULT_PLOT_SECTIONS,
+  resultGridColumns,
+  resultSectionLabel,
+  visibleResultPlotSections,
+  type ResultPlot,
+  type ResultPlotSection,
+} from "@lisca/analysis";
 import { Button } from "@lisca/ui/button";
+import { PanelSection, RailControlStack, RailSectionStack } from "@lisca/ui/patterns";
+import { AppShell, dockToolLabel, keyboardShortcutsSubscription } from "@lisca/ui/shell";
 import { analysisBarFraction, clampAnalysisPercent } from "@lisca/utils";
 import { Effect, Option, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 
 import { AnalysisMessage } from "../analysis-messages";
-import { StartAnalysis, TaskCommand } from "../analysis-commands";
-import { API_PREFIX } from "../routes";
+import {
+  ExportResultsPdf,
+  StartAnalysis,
+  TaskCommand,
+  analysisFileUrl,
+} from "../analysis-commands";
 import {
   ReadAnalysisLatest,
   ReadAnalysisManifest,
@@ -17,10 +33,7 @@ import {
 } from "../analysis-queries";
 import { FullstackApi } from "../api";
 import { ProductShell } from "../components/product-shell";
-import { ReadAssayDocument, ReadWorkspaceOverview } from "../queries";
 import {
-  AnalysisUnavailable,
-  TaskUnavailable,
   type AnalysisFile,
   type AnalysisManifest,
   type AnalysisProgress,
@@ -35,28 +48,93 @@ const AnalysisModelSchema = Schema.Struct({
   requestId: Schema.NullOr(Schema.String),
   notice: Schema.String,
   selectedTaskId: Schema.NullOr(Schema.String),
+  resultSection: Schema.NullOr(Schema.Literals(RESULT_PLOT_SECTIONS)),
+  exportingPdf: Schema.Boolean,
 });
 
 const isTerminal = (status: string) =>
   ["completed", "error", "cancelled", "dismissed"].includes(status);
 
-const fileUrl = (workspacePath: string, path: string) =>
-  `${API_PREFIX}/files?workspace=${encodeURIComponent(workspacePath)}&path=${encodeURIComponent(path)}`;
+const availableFiles = (
+  manifest: AsyncResult.AsyncResult<unknown, unknown>,
+  results: AsyncResult.AsyncResult<unknown, unknown>,
+  progress: AnalysisProgress | null,
+): readonly AnalysisFile[] => {
+  if (progress?.status === "completed" && progress.resultFiles.length > 0) {
+    return progress.resultFiles;
+  }
+  const files = (Option.getOrNull(AsyncResult.value(manifest)) as AnalysisManifest | null)?.files;
+  return files && files.length > 0
+    ? files
+    : ((Option.getOrNull(AsyncResult.value(results)) as AnalysisProgress | null)?.resultFiles ??
+        []);
+};
+
+const ResultFileLink = <M>(h: Html.H<M>, workspacePath: string, path: string) =>
+  h.a
+    .attr("href", analysisFileUrl(workspacePath, path))
+    .attr("target", "_blank")
+    .attr("rel", "noopener");
+
+function AnalysisPlotGallery<M>(
+  h: Html.H<M>,
+  workspacePath: string,
+  section: ResultPlotSection,
+  plots: ResultPlot[],
+) {
+  const groups = groupResultPlots(plots);
+  return h.div
+    .class("flex min-h-0 w-full flex-1 flex-col")
+    .attr("data-testid", "analysis-gallery")
+    .children(
+      h.h2
+        .class("mb-6 text-2xl font-semibold leading-8 tracking-[-0.02em] text-foreground")
+        .children(resultSectionLabel(section)),
+      h.div.class("flex flex-col gap-10 pb-8").children(
+        groups.map((group, groupIndex) =>
+          h.section
+            .key(group.plots[0]?.path ?? group.title)
+            .class("flex flex-col gap-3")
+            .children(
+              h.h3.class("text-sm font-semibold leading-5 text-foreground").children(group.title),
+              h.div
+                .class("grid gap-4")
+                .style({
+                  gridTemplateColumns: `repeat(${resultGridColumns(group.plots.length, group.layout)}, minmax(0, 1fr))`,
+                })
+                .children(
+                  group.plots.map((plot, index) =>
+                    h.figure
+                      .key(plot.path)
+                      .class("flex min-w-0 flex-col gap-1.5")
+                      .children(
+                        h.figcaption
+                          .class("truncate text-xs font-medium leading-4 text-muted-foreground")
+                          .children(group.labels[index] ?? ""),
+                        ResultFileLink(h, workspacePath, plot.path).children(
+                          h.img
+                            .attr("alt", plot.title)
+                            .attr("decoding", "async")
+                            .attr("loading", groupIndex === 0 ? "eager" : "lazy")
+                            .attr("src", analysisFileUrl(workspacePath, plot.path))
+                            .class("h-auto w-full bg-white object-contain"),
+                        ),
+                      ),
+                  ),
+                ),
+            ),
+        ),
+      ),
+    );
+}
 
 export const AnalysisPageNoDeps = Html.component({
   name: "AnalysisPage",
   props: Schema.Struct({ workspacePath: Schema.String }),
   model: AnalysisModelSchema,
   message: AnalysisMessage,
+  restore: (model) => ({ ...model, exportingPdf: false }),
   queries: {
-    workspace: {
-      query: ReadWorkspaceOverview,
-      args: ({ props }) => ({ workspacePath: props.workspacePath }),
-    },
-    assay: {
-      query: ReadAssayDocument,
-      args: ({ props }) => ({ workspacePath: props.workspacePath }),
-    },
     latest: {
       query: ReadAnalysisLatest,
       args: ({ props }) => ({ workspacePath: props.workspacePath }),
@@ -87,6 +165,8 @@ export const AnalysisPageNoDeps = Html.component({
     requestId: null,
     notice: "",
     selectedTaskId: null,
+    resultSection: null,
+    exportingPdf: false,
   }),
   update: {
     StartRequested: ($) => {
@@ -115,7 +195,10 @@ export const AnalysisPageNoDeps = Html.component({
       const typed = progress as AnalysisProgress;
       return $.evolve({
         progress: typed,
-        notice: typed.error ?? typed.message ?? `Analysis ${typed.status}.`,
+        notice:
+          $.model.requestId === typed.requestId
+            ? (typed.error ?? typed.message ?? `Analysis ${typed.status}.`)
+            : $.model.notice,
       });
     },
     ProgressFailed: ($, { reason }) => $.evolve({ notice: reason }),
@@ -129,6 +212,22 @@ export const AnalysisPageNoDeps = Html.component({
     },
     TaskCommandFailed: ($, { reason }) => $.evolve({ notice: reason }),
     SelectedTask: ($, { taskId }) => $.evolve({ selectedTaskId: taskId }),
+    ResultSectionSelected: ($, { section }) => $.evolve({ resultSection: section }),
+    ExportPdfRequested: ($) => {
+      const plots = collectResultPlots([
+        ...availableFiles(
+          $.queries.manifest,
+          $.queries.results,
+          $.model.progress as AnalysisProgress | null,
+        ),
+      ]);
+      return $.model.exportingPdf || plots.length === 0
+        ? $.model
+        : $.evolve({ exportingPdf: true, notice: "Preparing results.pdf…" }).run(
+            ExportResultsPdf.make({ workspacePath: $.props.workspacePath, plots }),
+          );
+    },
+    ExportPdfFinished: ($, { notice }) => $.evolve({ exportingPdf: false, notice }),
     Notice: ($, { text }) => $.evolve({ notice: text }),
   },
   subscriptions: ($) => [
@@ -161,22 +260,28 @@ export const AnalysisPageNoDeps = Html.component({
         }),
       ),
     ),
+    keyboardShortcutsSubscription(
+      visibleResultPlotSections(
+        collectResultPlots([
+          ...availableFiles(
+            $.queries.manifest,
+            $.queries.results,
+            $.model.progress as AnalysisProgress | null,
+          ),
+        ]),
+      ).map((section, index) => ({
+        id: `analysis-view-${section}`,
+        key: String(index + 1),
+        message: AnalysisMessage.ResultSectionSelected({ section }),
+      })),
+      { enabled: !$.model.exportingPdf },
+    ),
   ],
   view: (h, model) => {
     const latest = AsyncResult.match(h.queries.latest, {
       onInitial: () => null as AnalysisProgress | null,
       onFailure: () => null as AnalysisProgress | null,
       onSuccess: ({ value }) => value as AnalysisProgress | null,
-    });
-    const results = AsyncResult.match(h.queries.results, {
-      onInitial: () => null as AnalysisProgress | null,
-      onFailure: () => null as AnalysisProgress | null,
-      onSuccess: ({ value }) => value as AnalysisProgress | null,
-    });
-    const manifest = AsyncResult.match(h.queries.manifest, {
-      onInitial: () => null as AnalysisManifest | null,
-      onFailure: () => null as AnalysisManifest | null,
-      onSuccess: ({ value }) => value as AnalysisManifest,
     });
     const queryTasks = AsyncResult.match(h.queries.tasks, {
       onInitial: () => [] as ReadonlyArray<TaskSummary>,
@@ -188,243 +293,298 @@ export const AnalysisPageNoDeps = Html.component({
       (model.tasks as ReadonlyArray<TaskSummary>).length > 0
         ? (model.tasks as ReadonlyArray<TaskSummary>)
         : queryTasks;
-    const files = manifest?.files ?? results?.resultFiles ?? [];
+    const files = availableFiles(h.queries.manifest, h.queries.results, progress);
     const running = progress !== null && !isTerminal(progress.status);
-    const workspace = AsyncResult.match(h.queries.workspace, {
-      onInitial: () => null,
-      onFailure: () => null,
-      onSuccess: ({ value }) => value,
-    });
+    const plots = collectResultPlots([...files]);
+    const sections = visibleResultPlotSections(plots);
+    const selectedSection =
+      model.resultSection !== null && sections.includes(model.resultSection)
+        ? model.resultSection
+        : sections[0];
+    const runControls = RailControlStack(h).children(
+      Button(h, {
+        ariaLabel: "Start analysis",
+        class: "w-full justify-center",
+        disabled: running,
+        size: "sm",
+        onPress: AnalysisMessage.StartRequested(),
+      }).children(running ? "Running…" : "Start analysis"),
+      progress === null
+        ? h.p.class("text-sm text-muted-foreground").children("No analysis has run yet.")
+        : h.div
+            .class("flex flex-col gap-1")
+            .children(
+              h.p
+                .class("text-sm")
+                .children(
+                  `${progress.status} · ${progress.stage} · ${Math.round(clampAnalysisPercent(progress.progress))}%`,
+                ),
+              progress.message
+                ? h.p.class("text-xs text-muted-foreground").children(progress.message)
+                : undefined,
+              progress.error
+                ? h.p.class("text-xs text-destructive").children(progress.error)
+                : undefined,
+              h.progress
+                .attr("max", "1")
+                .attr("value", String(analysisBarFraction(progress.progress))),
+            ),
+    );
 
     return ProductShell(h, {
       active: "analysis",
       workspacePath: h.props.workspacePath,
-      children: h.main
-        .class("flex w-full max-w-[980px] flex-col gap-4 px-4 py-6 md:px-8")
-        .attr("data-testid", "analysis-page")
-        .children(
-          h.header
-            .class("flex flex-col gap-1")
-            .children(
-              h.p
-                .class("text-xs uppercase tracking-wide text-muted-foreground")
-                .children("LiSCA fullstack product"),
-              h.h1.class("text-2xl font-semibold").children("Analysis & Tasks"),
-              h.p
-                .class("text-sm text-muted-foreground")
-                .children(
-                  workspace === null
-                    ? h.props.workspacePath
-                    : `${workspace.stage} · ${workspace.assayType ?? "assay"}`,
+      showExpert: true,
+      right: RailSectionStack(h).children(
+        sections.length > 0
+          ? PanelSection(h, {
+              key: "analysis-view",
+              appearance: "rail",
+              title: "View",
+              children: RailControlStack(h).children(
+                sections.map((section, index) =>
+                  Button(h, {
+                    class:
+                      "h-auto min-h-7 w-full justify-center whitespace-normal py-1 text-center leading-4",
+                    size: "sm",
+                    type: "button",
+                    variant: section === selectedSection ? "selected" : "outline",
+                    onPress: AnalysisMessage.ResultSectionSelected({ section }),
+                  })
+                    .key(section)
+                    .attr("aria-pressed", section === selectedSection ? "true" : "false")
+                    .attr("data-plot-section", section)
+                    .children(dockToolLabel(resultSectionLabel(section), index)),
                 ),
-            ),
-          h.section
-            .class("flex flex-col gap-3 rounded-lg border border-border bg-paper p-4")
-            .children(
-              h.div.class("flex items-center justify-between gap-3").children(
-                h.h2.class("text-lg font-semibold").children("Analysis run"),
-                Button(h, {
-                  ariaLabel: "Start analysis",
-                  disabled: running,
-                  onPress: AnalysisMessage.StartRequested(),
-                }).children(running ? "Running…" : "Start analysis"),
               ),
-              progress === null
-                ? h.p.class("text-sm text-muted-foreground").children("No analysis has run yet.")
-                : h.div
-                    .class("flex flex-col gap-1")
-                    .children(
-                      h.p
-                        .class("text-sm")
-                        .children(
-                          `${progress.status} · ${progress.stage} · ${Math.round(clampAnalysisPercent(progress.progress))}%`,
-                        ),
-                      progress.message
-                        ? h.p.class("text-xs text-muted-foreground").children(progress.message)
-                        : undefined,
-                      progress.error
-                        ? h.p.class("text-xs text-destructive").children(progress.error)
-                        : undefined,
-                      h.progress
-                        .attr("max", "1")
-                        .attr("value", String(analysisBarFraction(progress.progress))),
-                    ),
-              h.p
-                .class("text-xs text-muted-foreground")
-                .attr("data-testid", "analysis-notice")
-                .children(model.notice),
-            ),
-          h.section
-            .class("flex flex-col gap-2 rounded-lg border border-border bg-paper p-4")
-            .attr("data-testid", "analysis-results")
-            .children(
-              h.h2.class("text-lg font-semibold").children("Results"),
-              files.length === 0
-                ? h.p.class("text-sm text-muted-foreground").children("No result files yet.")
-                : h.ul
-                    .class("flex flex-col gap-1")
-                    .children(
-                      files.map((file: AnalysisFile) =>
-                        h.li
-                          .key(file.path)
-                          .children(
-                            h.a
-                              .attr("href", fileUrl(h.props.workspacePath, file.path))
-                              .attr("data-result-kind", file.kind)
-                              .children(file.fileName),
-                          ),
-                      ),
-                    ),
-            ),
-          AsyncResult.match(h.queries.taskDetail, {
-            onInitial: () =>
-              model.selectedTaskId === null
-                ? undefined
-                : h.p.class("text-sm text-muted-foreground").children("Loading task…"),
-            onFailure: (failure) =>
-              h.p.class("text-sm text-destructive").children(
-                Option.match(AsyncResult.error(failure), {
-                  onNone: () => "Task detail failed.",
-                  onSome: (error) => error.reason,
-                }),
-              ),
-            onSuccess: ({ value }) => {
-              const detail = value as TaskDetail;
-              return h.section
-                .class("flex flex-col gap-2 rounded-lg border border-border bg-paper p-4")
-                .attr("data-testid", "analysis-task-detail")
-                .children(
-                  h.h2
-                    .class("text-lg font-semibold")
-                    .children(`Task ${detail.task.kind} · ${detail.task.status}`),
-                  h.p.class("text-xs text-muted-foreground").children(
-                    Object.entries(detail.task.progress)
-                      .map(([key, count]) => `${key} ${count}`)
-                      .join(" · "),
+            })
+          : undefined,
+        PanelSection(h, {
+          key: "analysis-action",
+          appearance: "rail",
+          title: "Action",
+          children: RailControlStack(h).children(
+            selectedSection !== undefined
+              ? Button(h, {
+                  class: "w-full justify-center",
+                  disabled: model.exportingPdf,
+                  size: "sm",
+                  type: "button",
+                  onPress: AnalysisMessage.ExportPdfRequested(),
+                }).children(model.exportingPdf ? "Saving PDF…" : "Save PDF")
+              : runControls,
+            model.notice === ""
+              ? undefined
+              : h.p
+                  .class("text-xs text-muted-foreground")
+                  .attr("data-testid", "analysis-notice")
+                  .children(model.notice),
+          ),
+        }),
+      ),
+      main: AppShell.MainScroll(h, {
+        key: "analysis-main-scroll",
+        contentClass: "relative max-w-[1200px] px-6 py-8",
+        children: h.div
+          .class("relative flex min-h-full w-full flex-1 flex-col gap-6")
+          .attr("data-testid", "analysis-page")
+          .children(
+            selectedSection === undefined
+              ? h.div
+                  .class(
+                    "flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 py-10 text-center",
+                  )
+                  .children(
+                    h.p.class("font-medium text-foreground").children("No plots yet"),
+                    h.p
+                      .class("max-w-sm text-sm leading-relaxed text-muted-foreground")
+                      .children("Finished plots appear here as images."),
+                  )
+              : AnalysisPlotGallery(
+                  h,
+                  h.props.workspacePath,
+                  selectedSection,
+                  plots.filter((plot) => plot.section === selectedSection),
+                ),
+            selectedSection === undefined
+              ? undefined
+              : h.details
+                  .attr("open", running ? "" : undefined)
+                  .class("flex flex-col gap-2 rounded-lg border border-border bg-paper p-4 text-sm")
+                  .children(
+                    h.summary.class("cursor-pointer font-semibold").children("Analysis run"),
+                    runControls,
                   ),
-                  h.ul.class("flex flex-col gap-2").children(
-                    detail.steps.map((step) =>
-                      h.li
-                        .key(step.stepId)
-                        .class("rounded border border-border p-2")
-                        .children(
-                          h.div
-                            .class("flex items-center justify-between gap-2")
+            files.length === 0
+              ? undefined
+              : h.details
+                  .class("rounded-lg border border-border bg-paper p-4 text-sm")
+                  .attr("data-testid", "analysis-results")
+                  .children(
+                    h.summary.class("cursor-pointer font-semibold").children("Result files"),
+                    h.ul
+                      .class("flex flex-col gap-1")
+                      .children(
+                        files.map((file: AnalysisFile) =>
+                          h.li
+                            .key(file.path)
                             .children(
-                              h.span
-                                .class("text-sm font-medium")
-                                .children(`${step.stepKind} · ${step.status}`),
-                              h.span
-                                .class("text-xs text-muted-foreground")
-                                .children(
-                                  step.workProgress
-                                    ? `${step.workProgress.completed}/${step.workProgress.total} ${step.workProgress.unit}`
-                                    : "",
-                                ),
+                              ResultFileLink(h, h.props.workspacePath, file.path)
+                                .attr("data-result-kind", file.kind)
+                                .class("underline underline-offset-2")
+                                .children(file.fileName),
                             ),
-                          step.attempts.some((attempt) => attempt.error)
-                            ? h.p.class("text-xs text-destructive").children(
-                                step.attempts
-                                  .map((attempt) => attempt.error?.message)
-                                  .filter(Boolean)
-                                  .join(" · "),
-                              )
-                            : undefined,
-                          h.div.class("flex gap-2").children(
-                            step.status === "running" || step.status === "queued"
-                              ? Button(h, {
-                                  variant: "outline",
-                                  size: "sm",
-                                  onPress: AnalysisMessage.TaskCommandRequested({
-                                    command: "cancelStep",
-                                    id: step.stepId,
-                                  }),
-                                }).children("Cancel step")
-                              : step.status === "failed"
+                        ),
+                      ),
+                  ),
+            AsyncResult.match(h.queries.taskDetail, {
+              onInitial: () =>
+                model.selectedTaskId === null
+                  ? undefined
+                  : h.p.class("text-sm text-muted-foreground").children("Loading task…"),
+              onFailure: (failure) =>
+                h.p.class("text-sm text-destructive").children(
+                  Option.match(AsyncResult.error(failure), {
+                    onNone: () => "Task detail failed.",
+                    onSome: (error) => error.reason,
+                  }),
+                ),
+              onSuccess: ({ value }) => {
+                const detail = value as TaskDetail;
+                return h.section
+                  .class("flex flex-col gap-2 rounded-lg border border-border bg-paper p-4")
+                  .attr("data-testid", "analysis-task-detail")
+                  .children(
+                    h.h2
+                      .class("text-lg font-semibold")
+                      .children(`Task ${detail.task.kind} · ${detail.task.status}`),
+                    h.p.class("text-xs text-muted-foreground").children(
+                      Object.entries(detail.task.progress)
+                        .map(([key, count]) => `${key} ${count}`)
+                        .join(" · "),
+                    ),
+                    h.ul.class("flex flex-col gap-2").children(
+                      detail.steps.map((step) =>
+                        h.li
+                          .key(step.stepId)
+                          .class("rounded border border-border p-2")
+                          .children(
+                            h.div
+                              .class("flex items-center justify-between gap-2")
+                              .children(
+                                h.span
+                                  .class("text-sm font-medium")
+                                  .children(`${step.stepKind} · ${step.status}`),
+                                h.span
+                                  .class("text-xs text-muted-foreground")
+                                  .children(
+                                    step.workProgress
+                                      ? `${step.workProgress.completed}/${step.workProgress.total} ${step.workProgress.unit}`
+                                      : "",
+                                  ),
+                              ),
+                            step.attempts.some((attempt) => attempt.error)
+                              ? h.p.class("text-xs text-destructive").children(
+                                  step.attempts
+                                    .map((attempt) => attempt.error?.message)
+                                    .filter(Boolean)
+                                    .join(" · "),
+                                )
+                              : undefined,
+                            h.div.class("flex gap-2").children(
+                              step.status === "running" || step.status === "queued"
                                 ? Button(h, {
                                     variant: "outline",
                                     size: "sm",
                                     onPress: AnalysisMessage.TaskCommandRequested({
-                                      command: "retryStep",
+                                      command: "cancelStep",
                                       id: step.stepId,
                                     }),
-                                  }).children("Retry step")
-                                : undefined,
+                                  }).children("Cancel step")
+                                : step.status === "failed"
+                                  ? Button(h, {
+                                      variant: "outline",
+                                      size: "sm",
+                                      onPress: AnalysisMessage.TaskCommandRequested({
+                                        command: "retryStep",
+                                        id: step.stepId,
+                                      }),
+                                    }).children("Retry step")
+                                  : undefined,
+                            ),
                           ),
-                        ),
+                      ),
+                    ),
+                  );
+              },
+            }),
+            tasks.length === 0
+              ? undefined
+              : h.section
+                  .class("flex flex-col gap-2 rounded-lg border border-border bg-paper p-4")
+                  .attr("data-testid", "analysis-tasks")
+                  .children(
+                    h.h2.class("text-lg font-semibold").children("Tasks"),
+                    h.ul.class("flex flex-col gap-2").children(
+                      tasks.map((task) => {
+                        const work = task.workProgress;
+                        return h.li
+                          .key(task.taskId)
+                          .class("flex flex-col gap-1 rounded border border-border p-2")
+                          .children(
+                            h.div
+                              .class("flex items-center justify-between gap-2")
+                              .children(
+                                h.span
+                                  .class("text-sm font-medium")
+                                  .children(`${task.kind} · ${task.status}`),
+                                h.span
+                                  .class("text-xs text-muted-foreground")
+                                  .children(`${task.progress.completed}/${task.progress.total}`),
+                              ),
+                            work
+                              ? h.p
+                                  .class("text-xs text-muted-foreground")
+                                  .children(
+                                    `${work.completed}/${work.total} ${work.unit}${work.phase ? ` · ${work.phase}` : ""}`,
+                                  )
+                              : undefined,
+                            h.div.class("flex gap-2").children(
+                              task.status === "running" || task.status === "queued"
+                                ? Button(h, {
+                                    variant: "outline",
+                                    size: "sm",
+                                    onPress: AnalysisMessage.TaskCommandRequested({
+                                      command: "cancel",
+                                      id: task.taskId,
+                                    }),
+                                  }).children("Cancel")
+                                : Button(h, {
+                                    variant: "outline",
+                                    size: "sm",
+                                    onPress: AnalysisMessage.TaskCommandRequested({
+                                      command: "dismiss",
+                                      id: task.taskId,
+                                    }),
+                                  }).children("Dismiss"),
+                              Button(h, {
+                                variant: "ghost",
+                                size: "sm",
+                                onPress: AnalysisMessage.SelectedTask({ taskId: task.taskId }),
+                              }).children("Select"),
+                            ),
+                          );
+                      }),
                     ),
                   ),
-                );
-            },
-          }),
-          h.section
-            .class("flex flex-col gap-2 rounded-lg border border-border bg-paper p-4")
-            .attr("data-testid", "analysis-tasks")
-            .children(
-              h.h2.class("text-lg font-semibold").children("Tasks"),
-              tasks.length === 0
-                ? h.p.class("text-sm text-muted-foreground").children("No tasks.")
-                : h.ul.class("flex flex-col gap-2").children(
-                    tasks.map((task) => {
-                      const work = task.workProgress;
-                      return h.li
-                        .key(task.taskId)
-                        .class("flex flex-col gap-1 rounded border border-border p-2")
-                        .children(
-                          h.div
-                            .class("flex items-center justify-between gap-2")
-                            .children(
-                              h.span
-                                .class("text-sm font-medium")
-                                .children(`${task.kind} · ${task.status}`),
-                              h.span
-                                .class("text-xs text-muted-foreground")
-                                .children(`${task.progress.completed}/${task.progress.total}`),
-                            ),
-                          work
-                            ? h.p
-                                .class("text-xs text-muted-foreground")
-                                .children(
-                                  `${work.completed}/${work.total} ${work.unit}${work.phase ? ` · ${work.phase}` : ""}`,
-                                )
-                            : undefined,
-                          h.div.class("flex gap-2").children(
-                            task.status === "running" || task.status === "queued"
-                              ? Button(h, {
-                                  variant: "outline",
-                                  size: "sm",
-                                  onPress: AnalysisMessage.TaskCommandRequested({
-                                    command: "cancel",
-                                    id: task.taskId,
-                                  }),
-                                }).children("Cancel")
-                              : Button(h, {
-                                  variant: "outline",
-                                  size: "sm",
-                                  onPress: AnalysisMessage.TaskCommandRequested({
-                                    command: "dismiss",
-                                    id: task.taskId,
-                                  }),
-                                }).children("Dismiss"),
-                            Button(h, {
-                              variant: "ghost",
-                              size: "sm",
-                              onPress: AnalysisMessage.SelectedTask({ taskId: task.taskId }),
-                            }).children("Select"),
-                          ),
-                        );
-                    }),
-                  ),
-            ),
-        ),
+          ),
+      }),
     });
   },
 });
 
 export const AnalysisPage = AnalysisPageNoDeps.pipe(
   Component.provide([
-    ReadWorkspaceOverview.layer,
-    ReadAssayDocument.layer,
     ReadAnalysisLatest.layer,
     ReadAnalysisResults.layer,
     ReadAnalysisManifest.layer,
@@ -432,5 +592,6 @@ export const AnalysisPage = AnalysisPageNoDeps.pipe(
     ReadTaskDetail.layer,
     StartAnalysis.layer,
     TaskCommand.layer,
+    ExportResultsPdf.layer,
   ]),
 );

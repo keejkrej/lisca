@@ -39,7 +39,7 @@ export function CropProgressModal<M>(h: Html.H<M>, options: CropProgressModalOpt
         ),
       h.div
         .class("mt-4 h-2 overflow-hidden rounded-none bg-muted")
-        .children(h.div.class("h-full bg-primary").style({ width: `${active.pct}%` })),
+        .children(h.div.class("h-full bg-lisca-brand").style({ width: `${active.pct}%` })),
       h.div
         .class("mt-2 text-muted-foreground text-xs tabular-nums")
         .children(`${active.done} / ${active.total}`),

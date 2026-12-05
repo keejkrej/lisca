@@ -1,22 +1,298 @@
 //! Metadata: read, edit, validate, and save the workspace's complete
 //! `assay.json`.
 //!
-//! The editor is a raw canonical-text field, not a reduced form. `read_assay`
-//! returns the exact text the core validated; `save_assay` parses the same
-//! canonical schema and atomically publishes the caller's text. Assay variants
-//! and fields this UI does not render therefore survive a round trip.
+//! The form edits individual fields of the canonical document. Validation and
+//! publication still go through the native core, and fields outside the form
+//! survive both structured edits and the advanced JSON editor.
+
+use std::collections::BTreeMap;
+use std::path::Path;
 
 use rune::tok::{space, type_};
-use rune::{col, row, text_input, El, ScrollSpec, TextEdit};
+use rune::{col, row, text, text_input, Align, Color, El, ScrollSpec, TextEdit, TextStyle};
+use serde_json::{json, Value};
 
-use lisca_native::{AssayDocumentV2, SaveAssayResultV2};
+use lisca_native::{AssayDocumentV2, SaveAssayResultV2, SourceDescriptorV1};
 
 use crate::ui::{self, Paint};
+use crate::workspace::AssayChoice;
+
+const SUBFOLDER_TEMPLATE: &str = "Pos{p}";
+const FILENAME_TEMPLATE: &str = "img_channel{c}_position{p}_time{t}_z{z}.png";
+const PAGE_TITLE: TextStyle = TextStyle::new(24.0, 600.0).lh(32.0).tracking(-0.48);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Field {
+    Name,
+    Source,
+    Subfolder,
+    Filename,
+    Interval,
+    Segmentation,
+    Signal,
+    SpotThreshold,
+    DetectionBox,
+    SampleName(usize),
+    Positions(usize),
+}
+
+impl Field {
+    fn key(self) -> String {
+        match self {
+            Self::Name => "metadata-name".into(),
+            Self::Source => "metadata-source".into(),
+            Self::Subfolder => "metadata-source-subfolder".into(),
+            Self::Filename => "metadata-source-filename".into(),
+            Self::Interval => "metadata-interval".into(),
+            Self::Segmentation => "metadata-segmentation-channel".into(),
+            Self::Signal => "metadata-signal-channels".into(),
+            Self::SpotThreshold => "metadata-spot-threshold".into(),
+            Self::DetectionBox => "metadata-detection-box".into(),
+            Self::SampleName(index) => format!("metadata-sample-{index}-name"),
+            Self::Positions(index) => format!("metadata-sample-{index}-positions"),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Name | Self::SampleName(_) => "Name",
+            Self::Source => "Source",
+            Self::Subfolder => "Position folder template",
+            Self::Filename => "Frame filename template",
+            Self::Interval => "Interval",
+            Self::Segmentation => "Segmentation channel",
+            Self::Signal => "Signal channels",
+            Self::SpotThreshold => "Spot threshold",
+            Self::DetectionBox => "Detection box",
+            Self::Positions(_) => "Positions",
+        }
+    }
+}
+
+struct MetadataForm {
+    document: Value,
+    fields: BTreeMap<Field, TextEdit>,
+    errors: BTreeMap<Field, &'static str>,
+}
+
+fn field_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        Value::Array(values) => values
+            .iter()
+            .filter_map(Value::as_u64)
+            .map(|number| number.to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => String::new(),
+    }
+}
+
+impl MetadataForm {
+    fn parse(text: &str) -> Option<Self> {
+        let document: Value = serde_json::from_str(text).ok()?;
+        // Keep malformed documents available in JSON mode. The structured
+        // editor only modifies fields with a recognizable container shape.
+        document["type"].as_str()?;
+        document["data"].as_object()?;
+        document["workspace"].as_object()?;
+        document["interval"].as_object()?;
+        let samples = document["samples"].as_array()?;
+        if !samples.iter().all(Value::is_object)
+            || (!document["analysis"].is_object() && !document["analysis"].is_null())
+            || (!document["analysis"]["channels"].is_object()
+                && !document["analysis"]["channels"].is_null())
+        {
+            return None;
+        }
+        let mut fields = BTreeMap::new();
+        for (field, value) in [
+            (Field::Name, &document["name"]),
+            (Field::Source, &document["data"]["path"]),
+            (Field::Subfolder, &document["data"]["template"]["subfolder"]),
+            (Field::Filename, &document["data"]["template"]["filename"]),
+            (Field::Interval, &document["interval"]["value"]),
+            (
+                Field::Segmentation,
+                &document["analysis"]["channels"]["segmentation"],
+            ),
+            (Field::Signal, &document["analysis"]["channels"]["signal"]),
+            (Field::SpotThreshold, &document["analysis"]["minGradient"]),
+            (Field::DetectionBox, &document["analysis"]["boxSize"]),
+        ] {
+            fields.insert(field, TextEdit::new(field_text(value)));
+        }
+        for (index, sample) in samples.iter().enumerate() {
+            fields.insert(
+                Field::SampleName(index),
+                TextEdit::new(field_text(&sample["name"])),
+            );
+            fields.insert(
+                Field::Positions(index),
+                TextEdit::new(field_text(&sample["positions"])),
+            );
+        }
+        Some(Self {
+            document,
+            fields,
+            errors: BTreeMap::new(),
+        })
+    }
+
+    fn field_mut(&mut self, field: Field) -> &mut TextEdit {
+        self.fields.get_mut(&field).expect("mounted metadata input")
+    }
+
+    fn update(&mut self, field: Field) {
+        match self.apply(field) {
+            Ok(()) => {
+                self.errors.remove(&field);
+            }
+            Err(message) => {
+                self.errors.insert(field, message);
+            }
+        }
+    }
+
+    fn apply(&mut self, field: Field) -> Result<(), &'static str> {
+        let text = self.fields[&field].text.trim();
+        let doc = &mut self.document;
+        match field {
+            Field::Name => doc["name"] = json!(text),
+            Field::Source => doc["data"]["path"] = json!(text),
+            Field::Subfolder | Field::Filename => {
+                if !doc["data"]["template"].is_object() && !doc["data"]["template"].is_null() {
+                    return Err("Choose an image folder to repair this template.");
+                }
+                let key = if field == Field::Subfolder {
+                    "subfolder"
+                } else {
+                    "filename"
+                };
+                doc["data"]["template"][key] = json!(text);
+            }
+            Field::Interval => {
+                doc["interval"]["value"] = if text.is_empty() {
+                    Value::Null
+                } else {
+                    json!(parse_number(text, false).ok_or("Enter a positive interval.")?)
+                };
+            }
+            Field::Segmentation | Field::Signal => {
+                let segment = self.fields[&Field::Segmentation].text.trim();
+                let signal = self.fields[&Field::Signal].text.trim();
+                if segment.is_empty() && signal.is_empty() {
+                    if let Some(analysis) = doc.get_mut("analysis").and_then(Value::as_object_mut) {
+                        analysis.remove("channels");
+                    }
+                    return Ok(());
+                }
+                let segment = segment
+                    .parse::<u32>()
+                    .map_err(|_| "Enter a segmentation channel index.")?;
+                let signal = signal
+                    .split(',')
+                    .map(|part| part.trim().parse::<u32>())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| "Enter comma-separated signal channel indices.")?;
+                doc["analysis"]["channels"]["segmentation"] = json!(segment);
+                doc["analysis"]["channels"]["signal"] = json!(signal);
+            }
+            Field::SpotThreshold => {
+                let value = if text.is_empty() {
+                    50.0
+                } else {
+                    parse_number(text, true).ok_or("Enter a nonnegative spot threshold.")?
+                };
+                doc["analysis"]["minGradient"] = json!(value);
+            }
+            Field::DetectionBox => {
+                let value = if text.is_empty() {
+                    7
+                } else {
+                    text.parse::<u32>()
+                        .ok()
+                        .filter(|n| *n >= 3 && n % 2 == 1)
+                        .ok_or("Enter an odd detection box size of at least 3 px.")?
+                };
+                doc["analysis"]["boxSize"] = json!(value);
+            }
+            Field::SampleName(index) => {
+                let previous = doc["samples"][index]["name"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                if text.is_empty() {
+                    return Err("Enter a sample name.");
+                }
+                if doc["samples"]
+                    .as_array()
+                    .expect("metadata samples")
+                    .iter()
+                    .enumerate()
+                    .any(|(i, sample)| i != index && sample["name"].as_str() == Some(text))
+                {
+                    return Err("Sample names must be unique.");
+                }
+                if let Some(channels) = doc
+                    .pointer_mut("/analysis/sampleChannels")
+                    .and_then(Value::as_array_mut)
+                {
+                    for channels in channels {
+                        if channels["sample"].as_str() == Some(previous.as_str()) {
+                            channels["sample"] = json!(text);
+                        }
+                    }
+                }
+                doc["samples"][index]["name"] = json!(text);
+            }
+            Field::Positions(index) => doc["samples"][index]["positions"] = json!(text),
+        }
+        Ok(())
+    }
+
+    fn set_source(&mut self, source: &SourceDescriptorV1) {
+        self.document["data"]["type"] = json!(source.kind());
+        self.document["data"]["path"] = json!(source.path());
+        self.field_mut(Field::Source)
+            .replace_text(source.path().to_string());
+        if let SourceDescriptorV1::Folder {
+            subfolder_template,
+            filename_template,
+            ..
+        } = source
+        {
+            if !self.document["data"]["template"].is_object() {
+                self.document["data"]["template"] = json!({});
+            }
+            self.document["data"]["template"]["subfolder"] = json!(subfolder_template);
+            self.document["data"]["template"]["filename"] = json!(filename_template);
+            self.field_mut(Field::Subfolder)
+                .replace_text(subfolder_template.clone());
+            self.field_mut(Field::Filename)
+                .replace_text(filename_template.clone());
+            self.errors.remove(&Field::Subfolder);
+            self.errors.remove(&Field::Filename);
+        }
+    }
+}
+
+fn parse_number(text: &str, allow_zero: bool) -> Option<f64> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite() && (*value > 0.0 || (allow_zero && *value == 0.0)))
+}
 
 #[derive(Default)]
 pub struct MetadataState {
     pub document: Option<AssayDocumentV2>,
     pub draft: TextEdit,
+    form: Option<MetadataForm>,
+    show_json: bool,
+    source_picker_open: bool,
+    interval_picker_open: bool,
+    pub(crate) pending_assay: Option<AssayChoice>,
     pub dirty: bool,
     pub loading: bool,
     pub saving: bool,
@@ -49,6 +325,36 @@ impl MetadataState {
         self.revision = 0;
         self.submitted_revision = 0;
         self.submitted_text = document.json.clone();
+        self.form = MetadataForm::parse(&document.json);
+        self.show_json = self.form.is_none();
+        self.source_picker_open = false;
+        self.interval_picker_open = false;
+        if let Some(assay) = self
+            .pending_assay
+            .take()
+            .filter(|_| document.json.is_empty())
+        {
+            let workspace = Path::new(&document.path)
+                .parent()
+                .unwrap_or_else(|| Path::new(""));
+            let initial = json!({
+                "type": assay.id(),
+                "name": "",
+                "data": {
+                    "type": "folder",
+                    "path": "",
+                    "template": { "subfolder": SUBFOLDER_TEMPLATE, "filename": FILENAME_TEMPLATE }
+                },
+                "workspace": { "path": workspace },
+                "interval": { "value": null, "unit": "second" },
+                "samples": [],
+            });
+            let text = serde_json::to_string_pretty(&initial).expect("serialize initial assay");
+            self.form = MetadataForm::parse(&text);
+            self.show_json = false;
+            self.draft = TextEdit::new(text);
+            self.mark_dirty();
+        }
         self.document = Some(document);
         true
     }
@@ -97,7 +403,11 @@ impl MetadataState {
     }
 
     pub fn can_save(&self, workspace: bool) -> bool {
-        workspace && !self.saving && !self.loading && !self.draft.text.trim().is_empty()
+        workspace
+            && !self.saving
+            && !self.loading
+            && !self.draft.text.trim().is_empty()
+            && (self.show_json || self.form.as_ref().is_none_or(|form| form.errors.is_empty()))
     }
 
     pub fn mark_dirty(&mut self) {
@@ -105,99 +415,420 @@ impl MetadataState {
         self.saved = None;
         self.revision = self.revision.wrapping_add(1);
     }
+
+    fn commit_form(&mut self) {
+        if let Some(form) = &self.form {
+            self.draft.replace_text(
+                serde_json::to_string_pretty(&form.document).expect("serialize assay form"),
+            );
+            self.mark_dirty();
+        }
+    }
+
+    fn update_field(&mut self, field: Field) {
+        if let Some(form) = &mut self.form {
+            if matches!(field, Field::Segmentation | Field::Signal) {
+                // Both inputs form one option, so a change can fix either error.
+                form.update(Field::Signal);
+                form.errors.remove(&Field::Segmentation);
+            } else {
+                form.update(field);
+            }
+            self.commit_form();
+        }
+    }
+
+    fn change_interval_unit(&mut self, unit: &'static str) {
+        if let Some(form) = &mut self.form {
+            form.document["interval"]["unit"] = json!(unit);
+            self.interval_picker_open = false;
+            self.commit_form();
+        }
+    }
+
+    fn toggle_skip_segment(&mut self) {
+        if let Some(form) = &mut self.form {
+            let skip = form.document["analysis"]["skipSegment"]
+                .as_bool()
+                .unwrap_or(false);
+            form.document["analysis"]["skipSegment"] = json!(!skip);
+            self.commit_form();
+        }
+    }
+
+    fn change_sample_count(&mut self, remove: Option<usize>) {
+        let Some(form) = &mut self.form else { return };
+        if !form.errors.is_empty() {
+            return;
+        }
+        let samples = form.document["samples"]
+            .as_array_mut()
+            .expect("metadata samples");
+        if let Some(index) = remove {
+            if index >= samples.len() {
+                return;
+            }
+            let removed = samples.remove(index);
+            if let Some(channels) = form
+                .document
+                .pointer_mut("/analysis/sampleChannels")
+                .and_then(Value::as_array_mut)
+            {
+                channels.retain(|entry| entry["sample"] != removed["name"]);
+            }
+        } else {
+            samples.push(json!({ "name": "", "positions": "" }));
+        }
+        self.commit_form();
+        self.form = MetadataForm::parse(&self.draft.text);
+    }
+
+    fn toggle_json(&mut self) {
+        if self.show_json {
+            self.form = MetadataForm::parse(&self.draft.text);
+            self.show_json = self.form.is_none();
+        } else if self.form.as_ref().is_none_or(|form| form.errors.is_empty()) {
+            self.show_json = true;
+        }
+    }
+
+    pub(crate) fn apply_source(&mut self, source: &SourceDescriptorV1) -> bool {
+        if self.show_json {
+            return false;
+        }
+        let Some(form) = &mut self.form else {
+            return false;
+        };
+        form.set_source(source);
+        self.source_picker_open = false;
+        self.commit_form();
+        true
+    }
 }
 
-pub fn view(s: &MetadataState, p: Paint, workspace: bool) -> El {
-    let mut content = col().w_full().gap(space::S3);
-
-    if !workspace {
-        return ui::card(p, "metadata-empty")
-            .child(ui::heading(p, "Metadata"))
-            .child(ui::dim(
-                p,
-                "Open a workspace in the Assay stage first. Metadata reads and saves that workspace's assay.json through the native core.",
-            ));
-    }
-
-    let summary = s.document.as_ref().and_then(|d| d.summary.as_ref());
-    if let Some(summary) = summary {
-        let mut facts = col().w_full().gap(4.0);
-        facts = facts
-            .child(ui::field_row(p, "Assay", summary.assay_type.clone()))
-            .child(ui::field_row(
-                p,
-                "Name",
-                summary
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| "(unnamed)".to_string()),
-            ))
-            .child(ui::field_row(
-                p,
-                "Source",
-                summary
-                    .source
-                    .as_ref()
-                    .map(|source| format!("{} · {}", source.kind(), source.path()))
-                    .unwrap_or_else(|| "not recorded".to_string()),
-            ))
-            .child(ui::field_row(
-                p,
-                "Samples",
-                format!("{} row(s)", summary.samples.len()),
-            ));
-        if let Some(interval) = summary.interval_seconds {
-            facts = facts.child(ui::field_row(p, "Interval", format!("{interval} s")));
-        }
-        content = content.child(ui::card(p, "metadata-facts").child(facts));
-    }
-
-    let editor = text_input(&s.draft, type_::BODY.mono())
-        .key("metadata-json")
-        .label("assay.json editor")
+fn input_control(form: &MetadataForm, field: Field, p: Paint) -> El {
+    text_input(&form.fields[&field], ui::BODY)
+        .key(field.key())
+        .label(field.label())
+        .single_line()
         .w_full()
-        .h(360.0)
-        .padding(space::S2)
-        .radius(8.0)
-        .fill(p.t.bg)
+        .min_w(0.0)
+        .h(32.0)
+        .px(12.0)
+        .py(6.0)
+        .fill(p.t.card)
+        .color(p.t.text)
         .border(1.0, p.t.card_border)
-        .on_edit(|s: &mut crate::Desktop| &mut s.metadata.draft)
-        .on_input_change(|s: &mut crate::Desktop, _| s.metadata.mark_dirty());
+        .on_edit(move |s: &mut crate::Desktop| {
+            s.metadata
+                .form
+                .as_mut()
+                .expect("mounted metadata form")
+                .field_mut(field)
+        })
+        .on_input_change(move |s: &mut crate::Desktop, _| s.metadata.update_field(field))
+}
 
-    let controls = row()
+fn input(form: &MetadataForm, field: Field, p: Paint) -> El {
+    let mut field_view = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(space::S2)
+        .child(ui::body(p, field.label()))
+        .child(input_control(form, field, p));
+    if let Some(error) = form.errors.get(&field) {
+        field_view = field_view.child(ui::error(p, "metadata-field-error", *error));
+    }
+    field_view
+}
+
+fn field_group(p: Paint, key: &'static str, fill: Color, input: El, action: El) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .h(32.0)
+        .center_y()
+        .fill(fill)
+        .border(1.0, p.t.card_border)
+        .child(input.grow(1.0).min_w(0.0))
+        .child(action)
+}
+
+fn field_action(p: Paint, key: &'static str, label: impl Into<String>) -> El {
+    ui::button(p, key, label, true, false)
+        .w(80.0)
+        .h(30.0)
+        .border(0.0, Color::TRANSPARENT)
+        .fill(Color::TRANSPARENT)
+        .focusable(true)
+}
+
+fn structured(s: &MetadataState, form: &MetadataForm, p: Paint) -> El {
+    let mut source = col()
         .w_full()
         .gap(space::S2)
-        .child(ui::body(
+        .child(ui::body(p, "Source"))
+        .child(field_group(
             p,
-            if s.dirty {
-                "Edited — not saved"
-            } else {
-                "On disk"
-            },
-        ))
-        .grow(1.0)
-        .child(ui::press_if(
-            workspace,
-            ui::button(p, "metadata-reload", "Reload", !s.loading, false),
-            |s, _| {
-                s.load_metadata();
-            },
-        ))
-        .child(ui::press_if(
-            s.can_save(workspace),
-            ui::button(p, "metadata-save", "Save assay", !s.saving, true),
-            |s, _| {
-                s.save_metadata();
-            },
+            "metadata-source-group",
+            p.t.control_track,
+            input_control(form, Field::Source, p)
+                .h(30.0)
+                .border(0.0, Color::TRANSPARENT)
+                .fill(Color::TRANSPARENT),
+            field_action(p, "metadata-source-browse", "Browse")
+                .label("Browse for source")
+                .expanded(s.source_picker_open)
+                .on_press(|s: &mut crate::Desktop| {
+                    s.metadata.source_picker_open = !s.metadata.source_picker_open;
+                }),
         ));
+    if s.source_picker_open {
+        source = source.child(
+            row()
+                .w_full()
+                .gap(space::S2)
+                .child(ui::press_if(
+                    true,
+                    ui::button(
+                        p,
+                        "metadata-source-file-picker",
+                        "Choose ND2 or CZI…",
+                        true,
+                        false,
+                    ),
+                    |s, tx| s.open_source_file_dialog(tx),
+                ))
+                .child(ui::press_if(
+                    true,
+                    ui::button(
+                        p,
+                        "metadata-source-folder-picker",
+                        "Choose image folder…",
+                        true,
+                        false,
+                    ),
+                    |s, tx| {
+                        if let Some(form) = &s.metadata.form {
+                            let subfolder = form.fields[&Field::Subfolder].text.trim();
+                            let filename = form.fields[&Field::Filename].text.trim();
+                            if !subfolder.is_empty() {
+                                s.workspace_source_subfolder
+                                    .replace_text(subfolder.to_string());
+                            }
+                            if !filename.is_empty() {
+                                s.workspace_source_filename
+                                    .replace_text(filename.to_string());
+                            }
+                        }
+                        s.open_source_folder_dialog(tx);
+                    },
+                )),
+        );
+        if form.document["data"]["type"].as_str() == Some("folder") {
+            source = source.child(input(form, Field::Subfolder, p)).child(input(
+                form,
+                Field::Filename,
+                p,
+            ));
+        }
+    }
+    let output_path = s
+        .document
+        .as_ref()
+        .and_then(|document| Path::new(&document.path).parent())
+        .map_or_else(String::new, |path| path.display().to_string());
+    let display_path = if let Some(unc) = output_path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else {
+        output_path
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&output_path)
+            .to_string()
+    };
+    let units = [("second", "Second"), ("minute", "Minute"), ("hour", "Hour")];
+    let selected_unit = units
+        .iter()
+        .find(|(unit, _)| form.document["interval"]["unit"].as_str() == Some(*unit))
+        .map_or("Second", |(_, label)| *label);
+    let mut interval = col()
+        .w_full()
+        .gap(space::S2)
+        .child(ui::body(p, "Interval"))
+        .child(field_group(
+            p,
+            "metadata-interval-group",
+            p.t.card,
+            input_control(form, Field::Interval, p)
+                .h(30.0)
+                .border(0.0, Color::TRANSPARENT)
+                .fill(Color::TRANSPARENT),
+            field_action(p, "metadata-interval-unit", format!("{selected_unit} ⌄"))
+                .label(format!("Interval unit: {selected_unit}"))
+                .expanded(s.interval_picker_open)
+                .on_press(|s: &mut crate::Desktop| {
+                    s.metadata.interval_picker_open = !s.metadata.interval_picker_open;
+                }),
+        ));
+    if let Some(error) = form.errors.get(&Field::Interval) {
+        interval = interval.child(ui::error(p, "metadata-interval-error", *error));
+    }
+    if s.interval_picker_open {
+        let mut options = row().w_full().gap(6.0);
+        for (unit, label) in units {
+            options = options.child(ui::press_if(
+                true,
+                ui::chip(
+                    p,
+                    format!("metadata-interval-{unit}"),
+                    label,
+                    form.document["interval"]["unit"].as_str() == Some(unit),
+                ),
+                move |s, _| s.metadata.change_interval_unit(unit),
+            ));
+        }
+        interval = interval.child(options);
+    }
+    let mut contents = col()
+        .w_full()
+        .gap(28.0)
+        .child(input(form, Field::Name, p))
+        .child(source)
+        .child(
+            col().w_full().gap(space::S2)
+                .child(ui::body(p, "Output folder"))
+                .child(field_group(
+                    p,
+                    "metadata-output-group",
+                    p.t.control_track,
+                    text(display_path)
+                        .key("metadata-output-path")
+                        .font(ui::BODY)
+                        .h(30.0)
+                        .align_y(Align::Center)
+                        .px(12.0)
+                        .color(p.t.text)
+                        .truncate_middle(),
+                    field_action(p, "metadata-output-copy", "Copy path")
+                        .label("Copy output folder path")
+                        .on_press_tx(move |_: &mut crate::Desktop, tx| tx.copy(output_path.clone())),
+                ))
+                .child(ui::dim(p, "LiSCA writes alignment, ROI crops, and analysis here. Choose an output folder when creating a workspace.")),
+        )
+        .child(interval);
 
-    content = content
-        .child(ui::section_title(p, "Complete assay.json"))
-        .child(editor)
-        .child(controls);
+    contents = if form.document["type"].as_str() == Some("lnp-binding") {
+        contents
+            .child(input(form, Field::SpotThreshold, p))
+            .child(input(form, Field::DetectionBox, p))
+    } else {
+        let skip = form.document["analysis"]["skipSegment"]
+            .as_bool()
+            .unwrap_or(false);
+        contents.child(
+            col().w_full().gap(space::S2)
+                .child(ui::body(p, "Misc"))
+                .child(ui::press_if(
+                    true,
+                    row().key("metadata-skip-segment").w_full().gap(10.0).center_y()
+                        .role("checkbox")
+                        .focusable(true)
+                        .checked(skip)
+                        .label("Skip segmentation")
+                        .child(ui::checkbox_indicator(p, "metadata-skip-segment-box", skip))
+                        .child(ui::body(p, "Skip segmentation")),
+                    |s, _| s.metadata.toggle_skip_segment(),
+                ))
+                .child(ui::dim(p, "When on, analysis uses the full crop and a 10th-percentile background instead of a cell mask. Contrast on Align and Annotate is display-only and does not change these numbers.")),
+        )
+    };
+
+    let mut samples = col()
+        .w_full()
+        .gap(24.0)
+        .child(ui::heading(p, "Samples").font(PAGE_TITLE))
+        .child(ui::dim(
+            p,
+            "Group positions into Samples and select the channels used for analysis.",
+        ))
+        .child(input(form, Field::Segmentation, p))
+        .child(input(form, Field::Signal, p));
+    if form.document["positionIndexVersion"].as_u64() == Some(1) {
+        samples = samples.child(ui::dim(p, "Positions use zero-based source scan order."));
+    }
+    for index in 0..form.document["samples"]
+        .as_array()
+        .expect("metadata samples")
+        .len()
+    {
+        samples = samples.child(
+            col()
+                .w_full()
+                .gap(space::S2)
+                .padding(space::S3)
+                .border(1.0, p.t.card_border)
+                .child(ui::section_title(p, format!("Sample {}", index + 1)))
+                .child(input(form, Field::SampleName(index), p))
+                .child(input(form, Field::Positions(index), p))
+                .child(ui::press_if(
+                    form.errors.is_empty(),
+                    ui::button(
+                        p,
+                        format!("metadata-sample-{index}-remove"),
+                        "Remove",
+                        true,
+                        false,
+                    ),
+                    move |s, _| s.metadata.change_sample_count(Some(index)),
+                )),
+        );
+    }
+    contents.child(samples.child(ui::press_if(
+        form.errors.is_empty(),
+        ui::button(p, "metadata-add-sample", "Add sample", true, false),
+        |s, _| s.metadata.change_sample_count(None),
+    )))
+}
+
+fn view(s: &MetadataState, p: Paint, workspace: bool) -> El {
+    let mut content = col().w_full().max_w(640.0).min_w(0.0).gap(28.0)
+        .child(
+            col().w_full().gap(space::S2)
+                .child(ui::heading(p, "Info").font(PAGE_TITLE))
+                .child(text("Name the assay and choose its image source. The output folder is the workspace where LiSCA saves alignment, ROI crops, and analysis.")
+                    .font(ui::BODY).color(p.t.text_secondary).wrap()),
+        );
+    if !workspace {
+        return content.child(ui::dim(p, "Open a workspace in the Assay stage first."));
+    }
+    if s.loading {
+        return content.child(ui::dim(p, "Loading metadata…"));
+    }
+    if s.show_json || s.form.is_none() {
+        let editor = text_input(&s.draft, type_::BODY.mono())
+            .key("metadata-json")
+            .label("assay.json editor")
+            .w_full()
+            .padding(space::S2)
+            .fill(p.t.card)
+            .color(p.t.text)
+            .border(1.0, p.t.card_border)
+            .on_edit(|s: &mut crate::Desktop| &mut s.metadata.draft)
+            .on_input_change(|s: &mut crate::Desktop, _| s.metadata.mark_dirty())
+            .on_submit(|s: &mut crate::Desktop, _| {
+                s.metadata.draft.insert("\n");
+                s.metadata.mark_dirty();
+            });
+        content = content
+            .child(ui::section_title(p, "Advanced JSON"))
+            .child(rune::auto_grow(editor, 6, 16));
+    } else if let Some(form) = &s.form {
+        content = content.child(structured(s, form, p));
+    }
 
     if let Some(document) = &s.document {
-        if !document.valid && !document.errors.is_empty() {
+        if !s.dirty && !document.valid && !document.errors.is_empty() {
             content = content.child(ui::error(
                 p,
                 "metadata-errors",
@@ -216,18 +847,61 @@ pub fn view(s: &MetadataState, p: Paint, workspace: bool) -> El {
         content = content.child(ui::error(p, "metadata-error", error.clone()));
     }
 
-    content
+    content.child(editor_controls(s, p))
 }
 
-/// The JSON editor and the editor's scrollable page share one keyed body.
+fn actions(s: &MetadataState, p: Paint, workspace: bool) -> El {
+    ui::rail_section(p, "metadata-actions-section", "Action").child(ui::press_if(
+        s.can_save(workspace),
+        ui::button(p, "metadata-save", "Save", !s.saving, true)
+            .w_full()
+            .shortcut_hint(ui::command_hint("S"))
+            .center(),
+        |s, _| s.save_metadata(),
+    ))
+}
+
+fn editor_controls(s: &MetadataState, p: Paint) -> El {
+    row()
+        .w_full()
+        .gap(space::S2)
+        .child(ui::press_if(
+            !s.loading && !s.saving,
+            ui::button(p, "metadata-reload", "Reload", true, false).center(),
+            |s, _| s.load_metadata(),
+        ))
+        .child(ui::press_if(
+            s.form.as_ref().is_none_or(|form| form.errors.is_empty()),
+            ui::button(
+                p,
+                "metadata-toggle-json",
+                if s.show_json { "Form" } else { "Advanced JSON" },
+                true,
+                false,
+            )
+            .center(),
+            |s, _| s.metadata.toggle_json(),
+        ))
+}
+
 pub fn page(s: &MetadataState, p: Paint, workspace: bool) -> El {
     col()
         .key("metadata-page")
         .w_full()
+        .h_full()
         .min_h(0.0)
-        .gap(space::S3)
+        .center_y()
+        .px(24.0)
+        .py(40.0)
         .scroll(ScrollSpec::default())
         .child(view(s, p, workspace))
+}
+
+pub fn stage(s: &MetadataState, p: Paint, workspace: bool) -> ui::Stage {
+    ui::Stage {
+        main: page(s, p, workspace),
+        right: Some(actions(s, p, workspace)),
+    }
 }
 
 #[cfg(test)]
@@ -291,6 +965,84 @@ mod tests {
         let mut state = MetadataState::default();
         state.draft = TextEdit::new("{}");
         assert!(state.can_save(true));
+    }
+
+    fn structured_document() -> Value {
+        json!({
+            "type": "transfection",
+            "name": "Baseline",
+            "data": {"type": "nd2", "path": "source.nd2", "extra": 7},
+            "workspace": {"path": "/tmp"},
+            "interval": {"value": 10, "unit": "minute"},
+            "samples": [
+                {"name": "One", "positions": "0", "optional": "keep"},
+                {"name": "Two", "positions": "1"}
+            ],
+            "analysis": {"sampleChannels": [
+                {"sample": "One", "segmentation": 0, "signal": [1]},
+                {"sample": "Two", "segmentation": 1, "signal": [0]}
+            ]},
+            "extension": {"field": true}
+        })
+    }
+
+    fn edit(state: &mut MetadataState, field: Field, text: &str) {
+        state
+            .form
+            .as_mut()
+            .expect("form")
+            .field_mut(field)
+            .replace_text(text.to_string());
+        state.update_field(field);
+    }
+
+    #[test]
+    fn structured_edits_preserve_unrendered_fields_and_move_only_the_renamed_override() {
+        let mut state = MetadataState::default();
+        assert!(state.accept_document(0, document(&structured_document().to_string())));
+        assert!(!state.show_json);
+        edit(&mut state, Field::SampleName(0), "Two");
+        assert!(!state.can_save(true), "duplicate sample name");
+        edit(&mut state, Field::SampleName(0), "Renamed");
+        edit(&mut state, Field::Name, "Updated");
+        assert!(state.can_save(true));
+        let json: Value = serde_json::from_str(&state.draft.text).unwrap();
+        assert_eq!(json["name"], "Updated");
+        assert_eq!(json["samples"][0]["optional"], "keep");
+        assert_eq!(json["analysis"]["sampleChannels"][0]["sample"], "Renamed");
+        assert_eq!(json["analysis"]["sampleChannels"][1]["sample"], "Two");
+        assert_eq!(json["extension"], json!({ "field": true }));
+    }
+
+    #[test]
+    fn interval_validation_blocks_saving_without_losing_other_edits() {
+        let mut state = MetadataState::default();
+        assert!(state.accept_document(0, document(&structured_document().to_string())));
+        edit(&mut state, Field::Interval, "-1");
+        assert!(!state.can_save(true));
+        edit(&mut state, Field::Name, "Updated");
+        edit(&mut state, Field::Interval, "2.5");
+        state.change_interval_unit("second");
+        assert!(state.can_save(true));
+        let json: Value = serde_json::from_str(&state.draft.text).unwrap();
+        assert_eq!(json["interval"], json!({"value": 2.5, "unit": "second"}));
+        assert_eq!(json["name"], "Updated");
+    }
+
+    #[test]
+    fn new_assay_initializes_only_a_missing_document() {
+        let mut state = MetadataState::default();
+        state.pending_assay = Some(AssayChoice::Binding);
+        assert!(state.accept_document(0, document("")));
+        assert!(!state.show_json);
+        assert!(state.dirty);
+        assert!(state.draft.text.contains("\"lnp-binding\""));
+
+        let existing = structured_document().to_string();
+        state.pending_assay = Some(AssayChoice::Binding);
+        assert!(state.accept_document(0, document(&existing)));
+        assert_eq!(state.draft.text, existing);
+        assert!(!state.dirty);
     }
 
     #[test]

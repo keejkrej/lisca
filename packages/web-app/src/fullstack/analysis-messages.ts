@@ -1,4 +1,5 @@
 import { UiSchema } from "@effect/ui";
+import { RESULT_PLOT_SECTIONS } from "@lisca/analysis";
 import { Schema } from "effect";
 
 export const AnalysisMessage = UiSchema.TaggedEnum({
@@ -13,6 +14,9 @@ export const AnalysisMessage = UiSchema.TaggedEnum({
   TaskCommandDone: { detail: Schema.Unknown },
   TaskCommandFailed: { reason: Schema.String },
   SelectedTask: { taskId: Schema.String },
+  ResultSectionSelected: { section: Schema.Literals(RESULT_PLOT_SECTIONS) },
+  ExportPdfRequested: {},
+  ExportPdfFinished: { notice: Schema.String },
   Notice: { text: Schema.String },
 });
 export type AnalysisMessage = typeof AnalysisMessage.Type;

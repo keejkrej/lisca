@@ -65,28 +65,20 @@
   gap: 0.5rem;
 }
 
-/* Show/Edit are state controls: the indicator is persistent and the on state is high contrast. */
+/* State controls use a neutral surface and a high-contrast check. */
 .lisca-instrument-shell .lisca-instrument-toggle-indicator {
   display: inline-flex;
 }
 
 .lisca-instrument-shell [data-instrument-state-toggle][aria-pressed="true"] {
-  background-color: var(--lisca-brand, var(--instrument-ink));
-  border-color: var(--lisca-brand, var(--instrument-ink));
-  color: var(--lisca-brand-foreground, var(--instrument-paper));
+  background-color: var(--selected);
+  color: var(--foreground);
 }
 
-.lisca-instrument-shell [data-instrument-state-toggle][aria-pressed="true"]:hover {
-  background-color: color-mix(
-    in oklab,
-    var(--lisca-brand, var(--instrument-ink)) 88%,
-    var(--lisca-brand-foreground, var(--instrument-paper))
-  );
-  border-color: color-mix(
-    in oklab,
-    var(--lisca-brand, var(--instrument-ink)) 88%,
-    var(--lisca-brand-foreground, var(--instrument-paper))
-  );
+.lisca-instrument-toggle-indicator[data-state="on"] {
+  background-color: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
 }
 
 .lisca-instrument-shell [data-lisca-slot="modal-scrim"] {

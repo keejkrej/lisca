@@ -1,6 +1,6 @@
 export { FullstackApp } from "./app";
 export { FullstackApi } from "./api";
-export { CreateHostDirectory, ListHostDirectory, SaveAssay } from "./commands";
+export { SaveAssay } from "./commands";
 export { decodeFrame, decodeFrameEffect, encodeFrame } from "./frame-bytes";
 export { base64ToBytes, bytesToBase64 } from "./base64";
 export { layerFullstackHttp } from "./http-api";

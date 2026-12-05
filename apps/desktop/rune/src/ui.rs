@@ -3,61 +3,95 @@
 //! These are presentation helpers only: every handler calls a `Desktop` method
 //! or a pure state transition. There is no second controller here.
 
-use rune::tok::{self, radius, space, type_};
-use rune::{col, el, oklch, row, text, Color, Cx, El, Tx};
+use rune::tok::space;
+use rune::{
+    col, el, oklch, row, text, Align, Color, Curve, Easing, El, ScrollSpec, TextStyle, Transition,
+    Tx,
+};
 
 use crate::{Desktop, Route};
 
-/// The resolved paint tokens for one frame.
-#[derive(Clone, Copy)]
-pub struct Paint {
-    pub t: tok::Theme,
-    pub accent: Color,
-    pub dark: bool,
+mod icons;
+mod palette;
+
+pub use palette::Paint;
+
+pub const RAIL_WIDTH: f32 = 256.0;
+pub const RAIL_CONTENT: f32 = 200.0;
+pub const TOP_BAR_HEIGHT: f32 = 56.0;
+pub const SHELL_GUTTER: f32 = 16.0;
+
+pub const CONTROL: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
+pub const BODY: TextStyle = TextStyle::new(13.0, 400.0).lh(18.0);
+pub const SECTION: TextStyle = TextStyle::new(14.0, 600.0).lh(20.0);
+pub const CAPTION: TextStyle = TextStyle::new(11.0, 500.0).lh(16.0).tracking(1.32);
+
+/// The main sheet and optional instrument/action rail for one stage.
+pub struct Stage {
+    pub main: El,
+    pub right: Option<El>,
 }
 
-impl Paint {
-    pub fn for_cx(cx: &Cx<Desktop>) -> Self {
-        let dark = cx.system_dark();
+impl Stage {
+    pub fn document(main: El) -> Self {
+        Self { main, right: None }
+    }
+
+    pub fn instrument(main: El, right: El) -> Self {
         Self {
-            t: tok::theme(dark),
-            accent: tok::accent(0, dark),
-            dark,
+            main,
+            right: Some(right),
         }
     }
 }
 
-/// A quiet or accented button. The caller attaches the handler so a disabled
+/// A quiet or primary action. The caller attaches the handler so a disabled
 /// control can be built without one.
 pub fn button(
     p: Paint,
     key: impl Into<String>,
     label: impl Into<String>,
     enabled: bool,
-    accent: bool,
+    primary: bool,
 ) -> El {
     let key = key.into();
-    let color = if !enabled {
-        p.t.text_secondary.alpha(0.55)
-    } else if accent {
-        p.accent
+    let active = enabled && primary;
+    let color = if active {
+        p.primary_action_foreground
+    } else if !enabled {
+        p.t.text_secondary
     } else {
         p.t.text
     };
-    let fill = if accent && enabled {
-        p.accent.alpha(if p.dark { 0.16 } else { 0.1 })
-    } else {
-        p.t.control_track
-    };
+    let fill = if active { p.primary_action } else { p.t.card };
     text(label)
         .key(key.clone())
-        .font(type_::LABEL)
+        .h(28.0)
+        .font(CONTROL)
+        .align(Align::Center)
+        .align_y(Align::Center)
         .color(color)
-        .px(space::S2)
-        .py(space::S1)
-        .radius(radius::SM)
+        .px(10.0)
+        .truncate()
         .fill(fill)
-        .border(1.0, p.t.card_border)
+        .hover_fill(if active {
+            p.primary_action_hover
+        } else {
+            p.t.control_track
+        })
+        .press_fill(if active {
+            p.primary_action
+        } else {
+            p.t.selected_surface
+        })
+        .border(
+            1.0,
+            if active {
+                p.primary_action
+            } else {
+                p.t.card_border
+            },
+        )
         .role("button")
         .label(key)
         .disabled(!enabled)
@@ -65,33 +99,77 @@ pub fn button(
 
 /// A compact segmented choice button.
 pub fn chip(p: Paint, key: impl Into<String>, label: impl Into<String>, selected: bool) -> El {
-    let key = key.into();
-    text(label)
-        .key(key.clone())
-        .font(type_::LABEL)
-        .color(if selected {
-            p.t.text
-        } else {
-            p.t.text_secondary
+    button(p, key, label, true, false)
+        .font(TextStyle {
+            weight: if selected { 600.0 } else { CONTROL.weight },
+            ..CONTROL
         })
-        .px(space::S2)
-        .py(space::S1)
-        .radius(radius::SM)
         .fill(if selected {
-            p.accent.alpha(0.22)
+            p.t.selected_surface
+        } else {
+            p.t.card
+        })
+        .hover_fill(if selected {
+            p.t.selected_surface
         } else {
             p.t.control_track
         })
-        .border(
-            1.0,
-            if selected {
-                p.accent.alpha(0.5)
-            } else {
-                p.t.card_border
-            },
-        )
-        .role("button")
-        .label(key)
+        .role("toggle")
+        .focusable(true)
+        .press_on_return()
+        .checked(selected)
+}
+
+/// The instrument's square check indicator. The enclosing control owns input
+/// and accessibility state; the indicator only draws its border and tick.
+pub fn checkbox_indicator(p: Paint, key: impl Into<String>, checked: bool) -> El {
+    let key = key.into();
+    let mut mark = el()
+        .key(key.clone())
+        .size(14.0, 14.0)
+        .center()
+        .border(1.0, if checked { p.primary_action } else { p.t.text })
+        .inert();
+    if checked {
+        mark = mark.fill(p.primary_action).child(
+            rune::icon(&icons::CHECK, 10.0)
+                .key(format!("{key}-check"))
+                .color(p.primary_action_foreground),
+        );
+    }
+    mark
+}
+
+pub(crate) fn selection_check(p: Paint) -> El {
+    rune::icon(&icons::CHECK, 14.0).color(p.t.text).inert()
+}
+
+pub fn checkbox(p: Paint, key: &'static str, label: &'static str, checked: bool) -> El {
+    row()
+        .key(key)
+        .h(28.0)
+        .px(10.0)
+        .gap(8.0)
+        .items_center()
+        .justify_center()
+        .fill(if checked {
+            p.t.selected_surface
+        } else {
+            p.t.bg
+        })
+        .border(1.0, p.t.card_border)
+        .hover_fill(if checked {
+            p.t.selected_surface
+        } else {
+            p.t.control_track
+        })
+        .press_fill(p.t.selected_surface)
+        .role("checkbox")
+        .label(label)
+        .focusable(true)
+        .checked(checked)
+        .child(checkbox_indicator(p, format!("{key}-indicator"), checked))
+        .child(text(label).font(CONTROL).color(p.t.text))
 }
 
 pub fn card(p: Paint, key: &'static str) -> El {
@@ -99,35 +177,32 @@ pub fn card(p: Paint, key: &'static str) -> El {
         .key(key)
         .w_full()
         .gap(space::S2)
-        .padding(space::S3)
-        .radius(radius::LG)
-        .fill(p.t.card)
-        .border(1.0, p.t.card_border)
+        .padding(SHELL_GUTTER)
+        .fill(p.t.layer)
 }
 
 pub fn section_title(p: Paint, label: impl Into<String>) -> El {
-    text(label).font(type_::SECTION).color(p.t.text_secondary)
+    text(label).font(SECTION).color(p.t.text)
 }
 
 pub fn heading(p: Paint, label: impl Into<String>) -> El {
-    text(label).font(type_::TITLE).color(p.t.text)
+    text(label)
+        .font(TextStyle::new(18.0, 600.0).lh(24.0))
+        .color(p.t.text)
 }
 
 pub fn body(p: Paint, label: impl Into<String>) -> El {
-    text(label).font(type_::BODY).color(p.t.text).wrap()
+    text(label).font(BODY).color(p.t.text).wrap()
 }
 
 pub fn dim(p: Paint, label: impl Into<String>) -> El {
-    text(label)
-        .font(type_::LABEL)
-        .color(p.t.text_secondary)
-        .wrap()
+    text(label).font(CONTROL).color(p.t.text_secondary).wrap()
 }
 
 pub fn error(_p: Paint, key: &'static str, message: impl Into<String>) -> El {
     text(message)
         .key(key)
-        .font(type_::BODY)
+        .font(BODY)
         .color(oklch(0.62, 0.19, 24.0))
         .wrap()
 }
@@ -135,7 +210,7 @@ pub fn error(_p: Paint, key: &'static str, message: impl Into<String>) -> El {
 pub fn status(p: Paint, key: &'static str, message: impl Into<String>) -> El {
     text(message)
         .key(key)
-        .font(type_::BODY)
+        .font(BODY)
         .color(p.t.text_secondary)
         .wrap()
 }
@@ -144,19 +219,8 @@ pub fn field_row(p: Paint, label: impl Into<String>, value: impl Into<String>) -
     row()
         .w_full()
         .gap(space::S2)
-        .child(
-            text(label)
-                .font(type_::LABEL)
-                .color(p.t.text_secondary)
-                .w(130.0),
-        )
-        .child(
-            text(value)
-                .font(type_::BODY)
-                .color(p.t.text)
-                .grow(1.0)
-                .wrap(),
-        )
+        .child(text(label).font(CONTROL).color(p.t.text_secondary).w(130.0))
+        .child(text(value).font(BODY).color(p.t.text).grow(1.0).wrap())
 }
 
 pub fn progress_bar(p: Paint, key: &'static str, fraction: f32) -> El {
@@ -165,51 +229,164 @@ pub fn progress_bar(p: Paint, key: &'static str, fraction: f32) -> El {
         .key(key)
         .w_full()
         .h(7.0)
-        .radius(4.0)
         .fill(p.t.control_track)
-        .child(el().w_frac(fraction).h_full().radius(4.0).fill(p.accent))
+        .child(el().w_frac(fraction).h_full().fill(p.accent))
 }
 
-/// The persistent left navigation rail, with per-stage readiness derived from
-/// the workspace summary rather than duplicated route state.
-pub fn navigation(p: Paint, current: Route, stage: Option<&str>, workspace: bool) -> El {
-    let mut items = col().w(205.0).gap(2.0).padding(space::S2);
-    for route in Route::ALL {
+pub(crate) fn command_hint(key: impl std::fmt::Display) -> String {
+    let modifier = if cfg!(target_os = "macos") {
+        "⌘"
+    } else {
+        "Ctrl+"
+    };
+    format!("{modifier}{key}")
+}
+
+/// The released stage navigator keeps the current step on the rail's center line.
+pub fn navigation(p: Paint, current: Route, modifier_held: bool) -> El {
+    const VIEW_HEIGHT: f32 = 356.0;
+    const ROW_HEIGHT: f32 = 36.0;
+    const GAP: f32 = 4.0;
+    const CENTERED_ROW: f32 = (VIEW_HEIGHT - ROW_HEIGHT) / 2.0;
+    let step = Route::WORKFLOW.iter().position(|route| *route == current);
+    let mut items = col()
+        .w_full()
+        .gap(GAP)
+        .instant_changes()
+        .transition(Transition::none());
+    for (index, (route, number)) in Route::WORKFLOW
+        .into_iter()
+        .zip(["I", "II", "III", "IV", "V"])
+        .enumerate()
+    {
         let selected = route == current;
-        let hint = route.readiness(workspace, stage);
-        let item = row()
+        let hint = command_hint(index + 1);
+        let mut item = row()
             .key(route.key())
             .w_full()
-            .gap(space::S2)
-            .px(space::S2)
-            .py(space::S1)
-            .radius(radius::SM)
-            .fill(if selected {
-                p.accent.alpha(0.16)
-            } else {
+            .h(ROW_HEIGHT)
+            .items_center()
+            .gap(0.0)
+            .px(32.0)
+            .hover_fill(if selected {
                 Color::TRANSPARENT
+            } else {
+                p.t.control_track
             })
-            .on_press(move |s: &mut Desktop| s.select_route(route))
+            .on_press(move |s: &mut Desktop| s.select_workflow_step(route))
             .role("button")
+            .focusable(true)
+            .press_on_return()
             .label(route.title())
+            .shortcut_hint(hint.clone())
+            .child(text(number).font(CONTROL).color(p.t.text).w(40.0))
             .child(
                 text(route.title())
-                    .font(type_::LABEL)
-                    .color(if selected {
-                        p.t.text
-                    } else {
-                        p.t.text_secondary
-                    })
-                    .grow(1.0),
-            )
-            .child(text(hint).font(type_::LABEL).color(if selected {
-                p.t.text_secondary
-            } else {
-                p.t.text_secondary.alpha(0.6)
-            }));
+                    .font(TextStyle::new(14.0, if selected { 600.0 } else { 500.0 }).lh(18.0))
+                    .color(p.t.text),
+            );
+        if selected {
+            item = item.current(rune::Current::Step);
+        }
+        if modifier_held {
+            item = item.child(el().grow(1.0)).child(
+                text(hint)
+                    .key(format!("{}-shortcut", route.key()))
+                    .font(TextStyle::new(10.0, 500.0))
+                    .color(p.t.text)
+                    .inert(),
+            );
+        }
         items = items.child(item);
     }
-    items
+    col()
+        .key("workflow-rail")
+        .w(RAIL_WIDTH)
+        .h_full()
+        .min_h(0.0)
+        .items_center()
+        .justify_center()
+        .role("navigation")
+        .label("Primary")
+        .child(
+            el().w(RAIL_CONTENT)
+                .h(VIEW_HEIGHT)
+                .child(
+                    el().key("workflow-selection-window")
+                        .w_full()
+                        .h(ROW_HEIGHT)
+                        .absolute(0.0, CENTERED_ROW)
+                        .fill(if step.is_some() {
+                            p.t.selected_surface
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .inert(),
+                )
+                .child(
+                    el().key("workflow-track")
+                        .w_full()
+                        .absolute(0.0, CENTERED_ROW)
+                        .animated_changes()
+                        .transition(Transition::none())
+                        .offset(0.0, -(ROW_HEIGHT + GAP) * step.unwrap_or(0) as f32)
+                        // The web track uses Tailwind's 300 ms ease-in-out.
+                        .offset_motion(Curve::tween(0.3, Easing::cubic(0.4, 0.0, 0.2, 1.0)))
+                        .child(items),
+                ),
+        )
+}
+
+pub fn rail_section(p: Paint, key: &'static str, title: &'static str) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .gap(6.0)
+        .child(section_title(p, title))
+}
+
+pub fn right_rail_content() -> El {
+    col().w_full().gap(SHELL_GUTTER)
+}
+
+pub fn instrument_rail(content: El, top: f32) -> El {
+    col()
+        .key("instrument-rail")
+        .w(RAIL_WIDTH)
+        .h_full()
+        .min_h(0.0)
+        .items_center()
+        .scroll(ScrollSpec::default())
+        .child(
+            col().w(RAIL_CONTENT).pt(top).pb(10.0).child(
+                col()
+                    .key("rail-content")
+                    .w_full()
+                    .child(content)
+                    .on_layout_tx(|s: &mut Desktop, [_, _, _, height], tx| {
+                        s.set_instrument_rail_height(height, tx)
+                    }),
+            ),
+        )
+}
+
+pub fn top_icon(p: Paint, key: &'static str, glyph: &'static str, label: &'static str) -> El {
+    let icon = if let Some(icon) = icons::select(glyph) {
+        rune::icon(icon, 14.0).color(p.t.text)
+    } else {
+        text(glyph)
+            .font(TextStyle::new(16.0, 500.0))
+            .color(p.t.text)
+    };
+    el().key(key)
+        .size(28.0, 28.0)
+        .center()
+        .fill(p.t.card)
+        .border(1.0, p.t.card_border)
+        .hover_fill(p.t.control_track)
+        .role("button")
+        .label(label)
+        .child(icon.inert())
 }
 
 /// Wraps a handler only when the control is enabled.

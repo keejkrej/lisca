@@ -5,7 +5,12 @@ import { join } from "node:path";
 import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 
-import { decodeFrame, FullstackApi, layerFullstackHttp } from "../src/fullstack/shared";
+import {
+  decodeFrame,
+  FullstackApi,
+  layerFullstackHttp,
+  NativeUnavailable,
+} from "../src/fullstack/shared";
 import { makeHandler } from "../src/fullstack/server";
 import {
   fakeFullstackApi,
@@ -48,19 +53,17 @@ describe("native fullstack SSR page", () => {
     await server.dispose();
   });
 
-  it("renders the values the workspace reader returned and a hydration document", async () => {
+  it("renders the Assay chooser and actions for a loaded workspace", async () => {
     const response = await server.fetch(new Request(pageUrl("/assay", sampleWorkspacePath)));
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("text/html");
     const html = await response.text();
 
-    expect(html).toContain('data-testid="workspace-report"');
-    expect(html).toContain(sampleWorkspaceOverview.workspacePath);
-    expect(html).toContain(sampleWorkspaceOverview.stage);
-    expect(html).toContain(String(sampleWorkspaceOverview.roiCount));
-    expect(html).toContain(sampleWorkspaceOverview.alignedPositions.join(", "));
-    expect(html).toContain(sampleWorkspaceOverview.assayName ?? "");
-    expect(html).toContain("A (positions 0:4,20:24)");
+    expect(html).toContain("Research field");
+    expect(html).toContain('aria-label="Open existing assay"');
+    expect(html).toContain(">New</button>");
+    expect(html).not.toContain("Workspace details");
+    expect(html).not.toContain('data-testid="workspace-report"');
 
     // Real hydration surface: the same #app container, serialized state and module client.
     expect(html).toContain('<div id="app">');
@@ -114,12 +117,15 @@ describe("native fullstack SSR page", () => {
     expect(html).not.toContain("/app/");
   });
 
-  it("asks for a workspace when the URL has none", async () => {
+  it("serves the assay chooser and workspace actions without a workspace URL", async () => {
     const response = await server.fetch(new Request(pageUrl("/assay")));
     expect(response.status).toBe(200);
     const html = await response.text();
-    expect(html).toContain("Open a workspace");
-    expect(html).toContain("?workspace=");
+    expect(html).toContain("Research field");
+    expect(html).toContain("LNP transfection");
+    expect(html).toContain('aria-label="Open existing assay"');
+    expect(html).toContain(">New</button>");
+    expect(html).not.toContain("Add ?workspace=");
   });
 
   it("answers an unknown path with 404", async () => {
@@ -138,6 +144,42 @@ describe("native fullstack SSR page", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("text/javascript");
     expect(await response.text()).toContain("hydrate");
+  });
+
+  it("reports embedding provider health without offering configuration over HTTP", async () => {
+    const url = "http://localhost/api/inference/health";
+    const response = await server.fetch(new Request(url));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      provider: "ollama",
+      modelId: "test-model",
+      dimensions: 256,
+      configured: true,
+    });
+    const mutation = await server.fetch(new Request(url, { method: "POST" }));
+    expect(mutation.status).toBe(404);
+  });
+
+  it("does not pass private addon diagnostics through the inference status response", async () => {
+    const failingStatus = Layer.effect(
+      FullstackApi,
+      Effect.map(FullstackApi, (api) => ({
+        ...api,
+        readInferenceStatus: () =>
+          Effect.fail(new NativeUnavailable({ reason: "Could not load /private/addon.node" })),
+      })),
+    ).pipe(Layer.provide(fakeFullstackApi().layer));
+    const failed = await Effect.runPromise(makeHandler(failingStatus));
+    try {
+      const response = await failed.handler(new Request("http://localhost/api/inference/health"));
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({
+        _tag: "NativeUnavailable",
+        message: "The inference status could not be read.",
+      });
+    } finally {
+      await failed.dispose();
+    }
   });
 });
 

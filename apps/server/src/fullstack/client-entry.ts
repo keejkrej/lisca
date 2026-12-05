@@ -3,7 +3,8 @@ import { BrowserRouter, HtmlHydrate } from "@effect/ui/html";
 import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 
-import { FullstackApp, FullstackRoute, layerFullstackHttp } from "./shared";
+import { FullstackApi, FullstackApp, FullstackRoute, layerFullstackHttp } from "./shared";
+import { installWebMcp } from "./webmcp";
 
 /**
  * The browser entry served as `/client.js`.
@@ -18,6 +19,17 @@ const hydrate = Effect.gen(function* () {
   if (container === null || stateElement === null) {
     return yield* Effect.die(new Error("The fullstack document is missing #app or #state."));
   }
+  const api = yield* FullstackApi;
+  yield* Effect.acquireRelease(
+    Effect.sync(() => {
+      const controller = new AbortController();
+      void installWebMcp(api, { signal: controller.signal }).catch((cause: unknown) => {
+        if (!controller.signal.aborted) console.warn("LiSCA WebMCP registration failed", cause);
+      });
+      return controller;
+    }),
+    (controller) => Effect.sync(() => controller.abort()),
+  );
   const state: unknown = JSON.parse(stateElement.textContent ?? "{}");
   const root = yield* HtmlHydrate.hydrateEffect(
     FullstackApp,

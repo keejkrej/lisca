@@ -31,11 +31,15 @@
   },
   "dependencies": {
     "@effect/ui": "catalog:",
+    "@lisca/analysis": "workspace:*",
     "@lisca/client": "workspace:*",
+    "@lisca/contracts": "workspace:*",
     "@lisca/instrument": "workspace:*",
     "@lisca/ui": "workspace:*",
     "@lisca/utils": "workspace:*",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "jspdf": "4.2.1",
+    "tailwindcss": "4.3.3"
   },
   "devDependencies": {
     "@types/node": "catalog:",

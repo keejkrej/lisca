@@ -2,6 +2,7 @@ import { Command } from "@effect/ui";
 import { Effect, Schema } from "effect";
 
 import { AlignMessage } from "./align-messages";
+import { ReadAlignState, ReadSavedBboxPositions } from "./align-queries";
 import { FullstackApi } from "./api";
 import {
   CropPositionSchema,
@@ -84,6 +85,12 @@ export class SaveAlignBbox extends Command.Service<SaveAlignBbox>()("fullstack/S
             },
           })
           .pipe(
+            Effect.tap(() =>
+              Effect.all([
+                ReadAlignState.invalidate({ workspacePath: args.workspacePath, pos: args.pos }),
+                ReadSavedBboxPositions.invalidate({ workspacePath: args.workspacePath }),
+              ]),
+            ),
             Effect.map((result) => AlignMessage.SavedBbox({ result })),
             Effect.catch((error) =>
               Effect.succeed(AlignMessage.SaveFailed({ reason: error.reason })),
@@ -96,7 +103,10 @@ export class SaveAlignBbox extends Command.Service<SaveAlignBbox>()("fullstack/S
 export class InspectAlignCrop extends Command.Service<InspectAlignCrop>()(
   "fullstack/InspectAlignCrop",
   {
-    args: { workspacePath: Schema.String, source: Schema.Any, pos: Schema.Number },
+    args: {
+      workspacePath: Schema.String,
+      positions: Schema.NonEmptyArray(Schema.Int),
+    },
     success: AlignMessage,
     mode: "queue",
   },
@@ -106,11 +116,18 @@ export class InspectAlignCrop extends Command.Service<InspectAlignCrop>()(
       const api = yield* FullstackApi;
       return (args: {
         readonly workspacePath: string;
-        readonly source: Parameters<typeof api.inspectCropPosition>[0]["source"];
-        readonly pos: number;
+        readonly positions: readonly [number, ...number[]];
       }) =>
-        api.inspectCropPosition(args).pipe(
-          Effect.map((position) => AlignMessage.CropInspected({ position })),
+        Effect.gen(function* () {
+          const saved = new Set(yield* api.listSavedBboxPositions(args.workspacePath));
+          const missing = args.positions.filter((pos) => !saved.has(pos));
+          if (missing.length > 0) return AlignMessage.CropUnaligned({ positions: missing });
+          const workspace = yield* api.readWorkspace(args.workspacePath);
+          const existing = new Set(workspace.roiPositions);
+          return AlignMessage.CropInspected({
+            positions: args.positions.map((pos) => ({ pos, roiExists: existing.has(pos) })),
+          });
+        }).pipe(
           Effect.catch((error) =>
             Effect.succeed(AlignMessage.CropInspectFailed({ reason: error.reason })),
           ),

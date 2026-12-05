@@ -1,22 +1,41 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { compile } from "@tailwindcss/node";
+import { Scanner } from "@tailwindcss/oxide";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-let cached: Promise<string> | undefined;
+interface ClientBundle {
+  readonly script: string;
+  readonly stylesheet: string;
+  readonly icon: Uint8Array;
+}
+
+let cached: Promise<ClientBundle> | undefined;
 
 /**
- * Bundles the browser hydration entry with Bun. The result is served as
- * `/client.js`; there is no second hand-written DOM tree.
+ * Bundles the shared browser entry and the product theme. Tailwind generates
+ * the released utilities from their current view sources before Bun bundles
+ * the CSS and its font assets.
  */
-export const buildClientBundle = (): Promise<string> => {
+export const buildClientBundle = (): Promise<ClientBundle> => {
   cached ??= (async () => {
-    const directory = await mkdtemp(join(tmpdir(), "lisca-fullstack-client-"));
-    try {
-      const entry = fileURLToPath(new URL("./client-entry.ts", import.meta.url));
-      const result = await Bun.build({
+    const entry = fileURLToPath(new URL("./client-entry.ts", import.meta.url));
+    const theme = fileURLToPath(import.meta.resolve("@lisca/web-app/app.css"));
+    const base = dirname(theme);
+    const compiler = await compile(await Bun.file(theme).text(), {
+      base,
+      from: theme,
+      onDependency() {},
+      shouldRewriteUrls: true,
+    });
+    const scanner = new Scanner({ sources: compiler.sources });
+    // Bun 1.3.14 strips the quotes around the legacy woff2-variations hint.
+    // Use the standard WOFF2 hint so browsers accept the variable font source.
+    const css = compiler
+      .build(scanner.scan())
+      .replaceAll(/format\((['"])woff2-variations\1\)/g, "format(woff2)");
+    const [scriptBuild, themeBuild, icon] = await Promise.all([
+      Bun.build({
         entrypoints: [entry],
-        outdir: directory,
         naming: "client.js",
         target: "browser",
         format: "esm",
@@ -25,19 +44,39 @@ export const buildClientBundle = (): Promise<string> => {
         define: {
           "process.env.NODE_ENV": JSON.stringify("production"),
         },
-      });
-      if (!result.success) {
-        const details = result.logs.map((log) => log.message).join("\n");
-        throw new Error(`The fullstack client bundle failed to build.\n${details}`);
-      }
-      const output = result.outputs.find((artifact) => artifact.path.endsWith(".js"));
-      if (output === undefined) {
-        throw new Error("The fullstack client bundle produced no JavaScript artifact.");
-      }
-      return await readFile(output.path, "utf8");
-    } finally {
-      await rm(directory, { recursive: true, force: true });
+      }),
+      Bun.build({
+        entrypoints: [theme],
+        naming: "client.css",
+        loader: { ".woff2": "file" },
+        plugins: [
+          {
+            name: "lisca-product-theme",
+            setup(build) {
+              build.onLoad({ filter: /[\\/]web-app[\\/]app\.css$/ }, () => ({
+                contents: css,
+                loader: "css",
+                resolveDir: base,
+              }));
+            },
+          },
+        ],
+      }),
+      Bun.file(new URL("../../../../assets/brand/favicon.ico", import.meta.url)).bytes(),
+    ]);
+    if (!scriptBuild.success || !themeBuild.success) {
+      const details = [...scriptBuild.logs, ...themeBuild.logs]
+        .map((log) => log.message)
+        .join("\n");
+      throw new Error(`The fullstack client bundle failed to build.\n${details}`);
     }
+    const script = scriptBuild.outputs.find((artifact) => artifact.path.endsWith(".js"));
+    const stylesheet = themeBuild.outputs.find((artifact) => artifact.loader === "css");
+    if (script === undefined || stylesheet === undefined) {
+      throw new Error("The fullstack client bundle must produce JavaScript and CSS artifacts.");
+    }
+    const [scriptText, stylesheetText] = await Promise.all([script.text(), stylesheet.text()]);
+    return { script: scriptText, stylesheet: stylesheetText, icon };
   })().catch((cause: unknown) => {
     cached = undefined;
     throw cause;

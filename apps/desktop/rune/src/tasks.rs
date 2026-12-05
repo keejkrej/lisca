@@ -87,48 +87,88 @@ impl TaskCenterState {
 
 fn status_color(p: Paint, status: TaskStatusV1) -> rune::Color {
     match status {
-        TaskStatusV1::Completed => p.accent,
+        TaskStatusV1::Completed => p.t.success,
         TaskStatusV1::Failed | TaskStatusV1::Cancelled => rune::oklch(0.62, 0.19, 24.0),
         _ => p.t.text_secondary,
     }
 }
 
-pub fn view(s: &TaskCenterState, p: Paint) -> El {
+#[derive(Clone, Copy)]
+pub(crate) enum TaskScope {
+    All,
+    Crop,
+    Analysis,
+}
+
+impl TaskScope {
+    pub(crate) fn includes(self, kind: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Crop => kind == "crop-roi",
+            Self::Analysis => kind.starts_with("analysis/"),
+        }
+    }
+
+    fn empty(self) -> (&'static str, &'static str) {
+        match self {
+            Self::All => ("No tasks yet", "Background computations will appear here."),
+            Self::Crop => ("No crop tasks yet", "ROI cropping tasks will appear here."),
+            Self::Analysis => (
+                "No analysis tasks yet",
+                "Long-running analysis computations will appear here.",
+            ),
+        }
+    }
+}
+
+fn view(s: &TaskCenterState, p: Paint, scope: TaskScope) -> El {
     let mut content = col().w_full().gap(space::S3);
-    content = content.child(
-        ui::card(p, "tasks-header")
-            .child(ui::heading(p, "Task Center"))
-            .child(ui::dim(
-                p,
-                "One long-lived scheduler serves the whole window, crop, and analysis. No pane owns a second host.",
-            ))
-            .child(row().w_full().gap(space::S2)
-                .child(ui::press_if(
-                    true,
-                    ui::button(p, "tasks-refresh", "Refresh", true, false),
-                    |s, _| s.refresh_tasks(),
-                ))
-                .child(ui::press_if(
-                    true,
-                    ui::button(
-                        p,
-                        "tasks-auto",
-                        if s.auto_refresh { "Auto refresh: on" } else { "Auto refresh: off" },
-                        true,
-                        s.auto_refresh,
-                    ),
-                    |s, _| s.toggle_task_auto_refresh(),
-                ))),
-    );
     if let Some(error) = &s.error {
         content = content.child(ui::error(p, "tasks-error", error.clone()));
     }
 
-    let mut list = col().w_full().gap(2.0);
-    if s.tasks.is_empty() {
-        list = list.child(ui::dim(p, "No tasks in this process yet."));
+    if !s.tasks.iter().any(|task| scope.includes(&task.kind)) {
+        let (heading, description) = scope.empty();
+        return content.child(
+            col()
+                .key("tasks-list")
+                .w_full()
+                .min_h(180.0)
+                .center()
+                .gap(12.0)
+                .child(ui::body(p, heading))
+                .child(ui::dim(p, description)),
+        );
     }
-    for task in &s.tasks {
+
+    content = content.child(
+        row()
+            .key("tasks-header")
+            .w_full()
+            .gap(space::S2)
+            .child(ui::press_if(
+                true,
+                ui::button(p, "tasks-refresh", "Refresh", true, false),
+                |s, _| s.refresh_tasks(),
+            ))
+            .child(ui::press_if(
+                true,
+                ui::chip(
+                    p,
+                    "tasks-auto",
+                    if s.auto_refresh {
+                        "Auto refresh: on"
+                    } else {
+                        "Auto refresh: off"
+                    },
+                    s.auto_refresh,
+                ),
+                |s, _| s.toggle_task_auto_refresh(),
+            )),
+    );
+
+    let mut list = col().w_full().gap(2.0);
+    for task in s.tasks.iter().filter(|task| scope.includes(&task.kind)) {
         let selected = s.selected_id.as_deref() == Some(task.task_id.as_str());
         let id = task.task_id.clone();
         list = list.child(
@@ -139,16 +179,24 @@ pub fn view(s: &TaskCenterState, p: Paint) -> El {
                 .padding(space::S2)
                 .radius(6.0)
                 .fill(if selected {
-                    p.accent.alpha(0.14)
+                    p.t.selected_surface
                 } else {
-                    p.t.control_track
+                    p.t.layer
                 })
+                .hover_fill(p.t.selected_surface)
+                .press_fill(p.t.selected_surface)
                 .on_press(move |s: &mut crate::Desktop| s.select_task(id.clone()))
-                .role("button")
+                .role("toggle")
+                .focusable(true)
+                .press_on_return()
+                .checked(selected)
                 .label(task.task_id.clone())
                 .child(
                     text(task.kind.clone())
-                        .font(type_::BODY)
+                        .font(rune::TextStyle {
+                            weight: if selected { 600.0 } else { type_::BODY.weight },
+                            ..type_::BODY
+                        })
                         .color(p.t.text)
                         .w(230.0)
                         .truncate(),
@@ -179,7 +227,11 @@ pub fn view(s: &TaskCenterState, p: Paint) -> El {
     }
     content = content.child(ui::card(p, "tasks-list").child(list));
 
-    if let Some(detail) = &s.selected {
+    if let Some(detail) = s
+        .selected
+        .as_ref()
+        .filter(|detail| scope.includes(&detail.task.kind))
+    {
         content = content.child(detail_view(detail, p));
     }
     content
@@ -284,13 +336,18 @@ fn step_view(step: &StepDetailV1, p: Paint) -> El {
 }
 
 pub fn page(s: &TaskCenterState, p: Paint) -> El {
+    scoped_page(s, p, TaskScope::All)
+}
+
+pub(crate) fn scoped_page(s: &TaskCenterState, p: Paint, scope: TaskScope) -> El {
     col()
         .key("tasks-page")
         .w_full()
+        .h_full()
         .min_h(0.0)
         .gap(space::S3)
         .scroll(ScrollSpec::default())
-        .child(view(s, p))
+        .child(view(s, p, scope))
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-import { Component, Subscription } from "@effect/ui";
+import { Command, Component, Router, Subscription, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import {
   adjustAlignDriftTranslation,
@@ -14,17 +14,30 @@ import {
   detectGridReport,
   effectiveAlignGrid,
   enumerateVisibleAlignGridPatterns,
+  formatAxisValueLabel,
+  formatSelectedAxisValueLabel,
   initialVariationExcludeThreshold,
   findAlignGridPatternAtPoint,
   isAlignDriftTranslationEditable,
+  normalizeAlignDrift,
   normalizeAlignGridState,
   rebaseAlignDriftReference,
   setAlignDriftDelta,
   upsertAlignDriftKeyframe,
   type FrameResult,
 } from "@lisca/utils";
+import { ASSAY_TYPE } from "@lisca/client/app/assay-document";
+import { catalogFromScan, resolveStoredFileIds } from "@lisca/client/app/position-index";
+import { isValidStoredPositions, storedPositionRanges } from "@lisca/client/app/sample-positions";
+import type { VariationExcludePreviewResponse } from "@lisca/contracts";
+import {
+  CanvasToastStack,
+  cropConfirmCopy,
+  type SliderNavigationControlProps,
+} from "@lisca/instrument";
 import { Button } from "@lisca/ui/button";
-import { PanelSection, RailControlStack, RailSectionStack } from "@lisca/ui/patterns";
+import { ModalScrim, PanelSection, RailControlStack, RailSectionStack } from "@lisca/ui/patterns";
+import { StageCanvas, ViewportCard } from "@lisca/ui/shell";
 import { Effect, Option, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 
@@ -35,7 +48,7 @@ import {
   SaveAlignBbox,
   StartAlignCrop,
 } from "../align-commands";
-import { AlignMessage } from "../align-messages";
+import { AlignCropTarget, AlignMessage } from "../align-messages";
 import { ReadAlignState, ReadCropLatest, ReadSavedBboxPositions } from "../align-queries";
 import { FullstackApi } from "../api";
 import {
@@ -47,12 +60,15 @@ import {
   ContrastControl,
   VariationExcludeDialog,
   FrameNavigation,
-  toNavigationOptions,
 } from "../instrument";
-import { ReadAssayDocument, ReadSourceInspection, ReadWorkspaceOverview } from "../queries";
-import { ProductShell } from "../components/product-shell";
+import { ReadAssayDocument, ReadSourceInspection } from "../queries";
+import { ProductExpertMode, ProductShell } from "../components/product-shell";
+import { FullstackRoute } from "../routes";
+import { guardUnsavedEdits } from "../unsaved-edits";
 import {
-  CropPositionSchema,
+  AlignDriftSchema,
+  AlignGridStateSchema,
+  AlignPatternCoordSchema,
   CropProgressSchema,
   type AssayDocument,
   type CropProgress,
@@ -73,12 +89,32 @@ const AlignModelSchema = Schema.Struct({
   z: Schema.Number,
 });
 
+const AlignmentSnapshotSchema = Schema.Struct({
+  grid: AlignGridStateSchema,
+  drift: Schema.NullOr(AlignDriftSchema),
+  excludedPatterns: Schema.Array(AlignPatternCoordSchema),
+});
+
+const PendingAlignmentAction = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("page"), route: FullstackRoute }),
+  Schema.Struct({ kind: Schema.Literal("position"), pos: Schema.Number }),
+  Schema.Struct({ kind: Schema.Literal("crop") }),
+]);
+
+const AlignNavigationEvents = UiSchema.TaggedEnum({
+  PositionChanged: { pos: Schema.Number },
+  ChannelChanged: { channel: Schema.Number },
+  TimeChanged: { time: Schema.Number },
+  ZChanged: { z: Schema.Number },
+});
+
 const StageModelSchema = Schema.Struct({
   frame: Schema.NullOr(Schema.Unknown),
-  grid: Schema.Unknown,
-  drift: Schema.NullOr(Schema.Unknown),
-  excludedPatterns: Schema.Array(Schema.Unknown),
-  detectCsv: Schema.NullOr(Schema.String),
+  ...AlignmentSnapshotSchema.fields,
+  baseline: AlignmentSnapshotSchema,
+  submitted: Schema.NullOr(AlignmentSnapshotSchema),
+  pending: Schema.NullOr(PendingAlignmentAction),
+  leaveApproved: Schema.Boolean,
   variationPreview: Schema.NullOr(Schema.Unknown),
   variationThreshold: Schema.Number,
   variationLoading: Schema.Boolean,
@@ -86,6 +122,7 @@ const StageModelSchema = Schema.Struct({
   detectLowConfidence: Schema.Boolean,
   detecting: Schema.Boolean,
   saving: Schema.Boolean,
+  saveError: Schema.NullOr(Schema.String),
   saved: Schema.Boolean,
   status: Schema.String,
   toolMode: Schema.String,
@@ -94,12 +131,90 @@ const StageModelSchema = Schema.Struct({
   manualExclusionEnabled: Schema.Boolean,
   contrastLocked: Schema.Boolean,
   contrast: Schema.NullOr(Schema.Struct({ min: Schema.Number, max: Schema.Number })),
-  cropConfirm: Schema.NullOr(CropPositionSchema),
+  cropInspecting: Schema.Boolean,
+  cropInspectionKey: Schema.NullOr(Schema.String),
+  cropUnaligned: Schema.NullOr(Schema.Array(Schema.Int)),
+  cropConfirm: Schema.NullOr(Schema.Array(AlignCropTarget)),
   cropProgress: Schema.NullOr(CropProgressSchema),
   cropRequestId: Schema.NullOr(Schema.String),
   cropError: Schema.NullOr(Schema.String),
   cropSeq: Schema.Number,
 });
+
+type StageModel = typeof StageModelSchema.Type;
+type AlignmentSnapshot = typeof AlignmentSnapshotSchema.Type;
+type PendingAlignment = typeof PendingAlignmentAction.Type;
+type AlignNavigationEvent = typeof AlignNavigationEvents.Type;
+
+const alignmentSnapshot = ({ grid, drift, excludedPatterns }: AlignmentSnapshot) => ({
+  grid,
+  drift,
+  excludedPatterns,
+});
+
+const alignmentKey = ({ grid, drift, excludedPatterns }: AlignmentSnapshot) =>
+  JSON.stringify({
+    grid: normalizeAlignGridState(grid),
+    patterns: excludedPatterns
+      .map(({ i, j }) => [i, j])
+      .sort((a, b) => a[0]! - b[0]! || a[1]! - b[1]!),
+    drift: drift === null ? null : normalizeAlignDrift(drift),
+  });
+
+const alignmentDirty = (model: StageModel) => alignmentKey(model) !== alignmentKey(model.baseline);
+
+const cropInspectionKey = (input: { readonly source: unknown; readonly scan: unknown }) => {
+  const { kind, path, subfolderTemplate, filenameTemplate } = input.source as SourceDescriptor;
+  return JSON.stringify([
+    kind,
+    path,
+    subfolderTemplate,
+    filenameTemplate,
+    (input.scan as SourceInspection).positions,
+  ]);
+};
+
+const continueAlignment = <R>(
+  step: Component.Step<StageModel, AlignMessage, AlignNavigationEvent, R>,
+  action: PendingAlignment,
+  input: {
+    readonly workspacePath: string;
+    readonly source: unknown;
+    readonly scan: unknown;
+    readonly cropScopeError: string | null;
+  },
+) => {
+  switch (action.kind) {
+    case "page":
+      return step
+        .evolve({ leaveApproved: true })
+        .run(
+          Router.push(FullstackRoute, action.route).pipe(
+            Command.map(() => AlignMessage.LeaveFinished()),
+          ),
+        );
+    case "position":
+      return step.emit(AlignNavigationEvents.PositionChanged({ pos: action.pos }));
+    case "crop": {
+      if (input.cropScopeError !== null) return step.evolve({ cropError: input.cropScopeError });
+      const [first, ...rest] = (input.scan as SourceInspection).positions;
+      if (first === undefined) return step;
+      return step
+        .evolve({
+          cropInspecting: true,
+          cropInspectionKey: cropInspectionKey(input),
+          cropError: null,
+          status: "Checking saved alignments…",
+        })
+        .run(
+          InspectAlignCrop.make({
+            workspacePath: input.workspacePath,
+            positions: [first, ...rest],
+          }),
+        );
+    }
+  }
+};
 
 const sourceFromDocument = (
   document: AssayDocument,
@@ -138,7 +253,32 @@ const frameDisplay = (
 const sameCoord = (left: AlignPatternCoord, right: AlignPatternCoord) =>
   left.i === right.i && left.j === right.j;
 
-const sourceLabel = (source: SourceDescriptor) => `${source.kind}: ${source.path}`;
+const cropTerminal = (status: CropProgress["status"]) =>
+  status === "completed" || status === "error" || status === "cancelled";
+
+const axisNavigation = (
+  values: readonly number[],
+  selected: number,
+  change: (value: number) => AlignMessage,
+): SliderNavigationControlProps<AlignMessage> => {
+  const index = Math.max(0, values.indexOf(selected));
+  const max = Math.max(0, values.length - 1);
+  const tagAt = (offset: number) =>
+    values[Math.min(max, Math.max(0, Math.round(offset)))] ?? selected;
+  return {
+    value: index,
+    min: 0,
+    max,
+    step: 1,
+    axisValues: values,
+    disabled: max === 0,
+    previousDisabled: index === 0,
+    nextDisabled: index === max,
+    onCommit: (offset) => change(tagAt(offset)),
+    onPrevious: change(tagAt(index - 1)),
+    onNext: change(tagAt(index + 1)),
+  };
+};
 
 export const AlignStageNoDeps = Html.component({
   name: "AlignStage",
@@ -150,21 +290,32 @@ export const AlignStageNoDeps = Html.component({
     channel: Schema.Number,
     time: Schema.Number,
     z: Schema.Number,
+    defaultTime: Schema.Number,
     savedState: Schema.NullOr(Schema.Unknown),
     savedInitially: Schema.Boolean,
+    cropScopeError: Schema.NullOr(Schema.String),
     cropLatest: Schema.NullOr(CropProgressSchema),
   }),
   model: StageModelSchema,
   message: AlignMessage,
+  events: AlignNavigationEvents,
+  reads: { expertMode: { owner: ProductExpertMode, optional: true } },
+  restore: (model) => ({ ...model, frame: null }),
 }).make({
   init: ($) => {
     const saved = $.props.savedState as SavedAlignState | null;
-    return {
-      frame: null,
+    const baseline = {
       grid: saved?.grid ?? createDefaultAlignGrid(),
       drift: saved?.drift ?? null,
-      excludedPatterns: saved ? [...saved.excludedPatterns] : [],
-      detectCsv: null,
+      excludedPatterns: saved?.excludedPatterns ?? [],
+    };
+    return {
+      frame: null,
+      ...baseline,
+      baseline,
+      submitted: null,
+      pending: null,
+      leaveApproved: false,
       variationPreview: null,
       variationThreshold: 0,
       variationLoading: false,
@@ -172,14 +323,18 @@ export const AlignStageNoDeps = Html.component({
       detectLowConfidence: false,
       detecting: false,
       saving: false,
+      saveError: null,
       saved: $.props.savedInitially,
       status: saved ? "Loaded saved alignment." : "No saved alignment for this Position yet.",
-      toolMode: "select",
-      spacingZoomLocked: false,
-      patternZoomLocked: false,
+      toolMode: "pan",
+      spacingZoomLocked: true,
+      patternZoomLocked: true,
       manualExclusionEnabled: false,
       contrastLocked: false,
       contrast: null,
+      cropInspecting: false,
+      cropInspectionKey: null,
+      cropUnaligned: null,
       cropConfirm: null,
       cropProgress: ($.props.cropLatest as CropProgress | null) ?? null,
       cropRequestId: null,
@@ -188,6 +343,28 @@ export const AlignStageNoDeps = Html.component({
     };
   },
   update: {
+    PageRequested: ($, { route }) => {
+      if (route._tag === "Align" && route.search.workspace === $.props.workspacePath)
+        return $.model;
+      const action = { kind: "page", route } as const;
+      return alignmentDirty($.model) || $.model.saving || $.model.detecting
+        ? $.evolve({ pending: action })
+        : continueAlignment($.evolve({}), action, $.props);
+    },
+    LeaveFinished: ($) => $.evolve({ leaveApproved: false }),
+    PendingCancelled: ($) => $.evolve({ pending: null }),
+    SkipSaveRequested: ($) => {
+      if ($.model.pending === null || $.model.saving || $.model.detecting) return $.model;
+      const step = $.evolve({
+        ...$.model.baseline,
+        pending: null,
+        variationPreview: null,
+        manualExclusionEnabled: false,
+        detectReport: "",
+        detectLowConfidence: false,
+      });
+      return continueAlignment(step, $.model.pending, $.props);
+    },
     FrameLoaded: ($, { frame }) => $.evolve({ frame, status: "Frame loaded." }),
     FrameFailed: ($, { reason }) => $.evolve({ status: reason }),
     ContrastChanged: ($, { contrast }) =>
@@ -230,7 +407,6 @@ export const AlignStageNoDeps = Html.component({
       return $.evolve({
         detecting: false,
         grid,
-        detectCsv: detected.csv,
         detectReport: report.text,
         detectLowConfidence: report.lowConfidence,
         status: report.text,
@@ -278,49 +454,115 @@ export const AlignStageNoDeps = Html.component({
     PatternZoomLocked: ($, { locked }) => $.evolve({ patternZoomLocked: locked }),
     ManualExclusionChanged: ($, { enabled }) => $.evolve({ manualExclusionEnabled: enabled }),
     SaveRequested: ($) => {
+      if ($.model.saving || $.model.detecting) return $.model;
       const frame = $.model.frame as LoadedFrame | null;
-      const grid = $.model.grid as AlignGridState;
-      if (frame === null || !grid.enabled) {
+      const submitted = alignmentSnapshot($.model);
+      if (frame === null || !submitted.grid.enabled) {
         return $.evolve({ status: "Detect or place an enabled grid before saving." });
       }
-      const effective = effectiveAlignGrid(grid, $.model.drift as AlignDrift | null, $.props.time);
+      const effective = effectiveAlignGrid(submitted.grid, submitted.drift, $.props.time);
       const display = frameDisplay(frame, null);
       const csv =
-        display === null
-          ? ""
-          : buildBboxCsv(display, effective, $.model.excludedPatterns as AlignPatternCoord[]);
-      return $.evolve({ saving: true, status: "Saving bbox and alignment…" }).run(
+        display === null ? "" : buildBboxCsv(display, effective, submitted.excludedPatterns);
+      return $.evolve({
+        saving: true,
+        submitted,
+        saveError: null,
+        status: "Saving bbox and alignment…",
+      }).run(
         SaveAlignBbox.make({
           workspacePath: $.props.workspacePath,
           pos: $.props.pos,
           csv,
-          grid: $.model.grid,
-          excludedPatterns: $.model.excludedPatterns,
-          drift: $.model.drift,
+          ...submitted,
           overwrite: true,
         }),
       );
     },
-    SavedBbox: ($, { result }) =>
-      $.evolve({
+    SavedBbox: ($, { result }) => {
+      const submitted = $.model.submitted;
+      if (submitted === null) return $.model;
+      const changedSinceSubmit = alignmentKey($.model) !== alignmentKey(submitted);
+      const step = $.evolve({
         saving: false,
         saved: true,
-        status: `Saved bbox and alignment to ${result.bboxPath}.`,
+        baseline: submitted,
+        submitted: null,
+        pending: changedSinceSubmit ? $.model.pending : null,
+        status: changedSinceSubmit
+          ? "Saved the submitted alignment. Current edits remain unsaved."
+          : `Saved bbox and alignment to ${result.bboxPath}.`,
+      });
+      return $.model.pending === null || changedSinceSubmit
+        ? step
+        : continueAlignment(step, $.model.pending, $.props);
+    },
+    SaveFailed: ($, { reason }) =>
+      $.evolve({ saving: false, submitted: null, saveError: reason, status: reason }),
+    CropInspectRequested: ($) => {
+      const action = { kind: "crop" } as const;
+      return alignmentDirty($.model)
+        ? $.evolve({ pending: action })
+        : continueAlignment($.evolve({}), action, $.props);
+    },
+    CropInspected: ($, { positions }) =>
+      $.evolve({
+        cropInspecting: false,
+        cropConfirm: positions,
+        status: "Crop positions inspected.",
       }),
-    SaveFailed: ($, { reason }) => $.evolve({ saving: false, status: reason }),
-    CropInspectRequested: ($) =>
-      $.evolve({ status: "Inspecting crop position…" }).run(
-        InspectAlignCrop.make({
-          workspacePath: $.props.workspacePath,
-          source: $.props.source,
-          pos: $.props.pos,
-        }),
-      ),
-    CropInspected: ($, { position }) =>
-      $.evolve({ cropConfirm: position, status: "Crop position inspected." }),
-    CropInspectFailed: ($, { reason }) => $.evolve({ cropError: reason, status: reason }),
-    CropStartRequested: ($) => {
+    CropUnaligned: ($, { positions }) =>
+      $.evolve({
+        cropInspecting: false,
+        cropUnaligned: positions,
+        status: "Not all positions aligned.",
+      }),
+    CropGoToUnaligned: ($) => {
+      if ($.model.cropInspectionKey !== cropInspectionKey($.props)) {
+        return $.evolve({ cropUnaligned: null });
+      }
+      const positions = $.model.cropUnaligned ?? [];
+      const scan = $.props.scan as SourceInspection;
+      const currentIndex = scan.positions.indexOf($.props.pos);
+      const next =
+        positions.find((pos) => scan.positions.indexOf(pos) > currentIndex) ?? positions[0];
+      const step = $.evolve({ cropUnaligned: null });
+      return next === undefined || next === $.props.pos
+        ? step
+        : step.emit(AlignNavigationEvents.PositionChanged({ pos: next }));
+    },
+    CropInspectFailed: ($, { reason }) =>
+      $.evolve({ cropInspecting: false, cropError: reason, status: reason }),
+    CropStartRequested: ($, { decision }) => {
       if ($.model.cropConfirm === null) return $.model;
+      if (
+        $.props.cropScopeError !== null ||
+        $.model.cropInspectionKey !== cropInspectionKey($.props)
+      ) {
+        return $.evolve({
+          cropConfirm: null,
+          cropError:
+            $.props.cropScopeError ?? "The source or selected positions changed. Check crop again.",
+        });
+      }
+      if (alignmentDirty($.model)) {
+        return $.evolve({ cropConfirm: null, pending: { kind: "crop" } });
+      }
+      const eligible = $.model.cropConfirm;
+      const existing = eligible.filter((position) => position.roiExists);
+      if (decision === "start" ? existing.length > 0 : existing.length === 0) return $.model;
+      const positions = eligible
+        .filter((position) => decision !== "skip" || !position.roiExists)
+        .map((position) => position.pos);
+      if (positions.length === 0) {
+        return $.evolve({
+          cropConfirm: null,
+          status:
+            existing.length > 0
+              ? `Kept existing crops for ${existing.map(({ pos }) => `Pos${pos}`).join(", ")}.`
+              : "No positions have crop boxes.",
+        });
+      }
       // Include the workspace identity and a fresh attempt nonce: switching
       // workspaces must not reuse a Position's request id from another run.
       const requestId = alignCropRequestId($.props.workspacePath, $.props.pos);
@@ -334,20 +576,30 @@ export const AlignStageNoDeps = Html.component({
         StartAlignCrop.make({
           workspacePath: $.props.workspacePath,
           source: $.props.source,
-          positions: [$.props.pos],
+          positions,
           requestId,
-          overwrite: $.model.cropConfirm.roiExists,
+          overwrite: decision === "overwrite",
         }),
       );
     },
     CropStarted: ($, { requestId }) =>
-      $.evolve({ cropRequestId: requestId, status: "Crop queued." }),
+      $.model.cropRequestId === null
+        ? $.model
+        : $.evolve({ cropRequestId: requestId, status: "Crop queued." }),
     CropStartFailed: ($, { reason }) =>
       $.evolve({ cropRequestId: null, cropError: reason, status: reason }),
     CropProgressed: ($, { progress }) =>
-      $.evolve({ cropProgress: progress, status: progress.message ?? `Crop ${progress.status}.` }),
+      $.evolve({
+        cropProgress: progress,
+        cropRequestId: cropTerminal(progress.status) ? null : $.model.cropRequestId,
+        status: progress.message ?? `Crop ${progress.status}.`,
+      }),
     CropProgressFailed: ($, { reason }) =>
       $.evolve({ cropError: reason, cropRequestId: null, status: reason }),
+    CropCancelRequested: ($) =>
+      $.model.cropRequestId === null
+        ? $.evolve({ cropConfirm: null, cropUnaligned: null, status: "Crop cancelled." })
+        : $.run(CancelAlignCrop.make({ requestId: $.model.cropRequestId })),
     CropCancelled: ($) =>
       $.evolve({ cropRequestId: null, cropProgress: null, status: "Crop cancelled." }),
     RequestVariationExclude: ($) => {
@@ -411,7 +663,7 @@ export const AlignStageNoDeps = Html.component({
       $.evolve({ variationPreview: null, status: "Log-std exclude cancelled." }),
     Notice: ($, { text }) => $.evolve({ status: text }),
     CanvasPointClicked: ($, { x, y }) => {
-      if (!$.model.manualExclusionEnabled) return $.model;
+      if (!$.model.manualExclusionEnabled || $.model.saving) return $.model;
       const grid = effectiveAlignGrid(
         $.model.grid as AlignGridState,
         $.model.drift as AlignDrift | null,
@@ -432,10 +684,16 @@ export const AlignStageNoDeps = Html.component({
         : [...($.model.excludedPatterns as ReadonlyArray<AlignPatternCoord>), coord];
       return $.evolve({ excludedPatterns: [...excludedPatterns] });
     },
-    PositionChanged: ($) => $.model,
-    ChannelChanged: ($) => $.model,
-    TimeChanged: ($) => $.model,
-    ZChanged: ($) => $.model,
+    PositionChanged: ($, { pos }) => {
+      if (pos === $.props.pos) return $.model;
+      const action = { kind: "position", pos } as const;
+      return alignmentDirty($.model) || $.model.saving || $.model.detecting
+        ? $.evolve({ pending: action })
+        : continueAlignment($.evolve({}), action, $.props);
+    },
+    ChannelChanged: ($, { channel }) => $.emit(AlignNavigationEvents.ChannelChanged({ channel })),
+    TimeChanged: ($, { time }) => $.emit(AlignNavigationEvents.TimeChanged({ time })),
+    ZChanged: ($, { z }) => $.emit(AlignNavigationEvents.ZChanged({ z })),
   },
   subscriptions: ($) => {
     const source = $.props.source as SourceDescriptor;
@@ -491,15 +749,18 @@ export const AlignStageNoDeps = Html.component({
                     ),
                     Stream.takeUntil(
                       (message) =>
-                        message._tag === "CropProgressed" &&
-                        ["completed", "error", "cancelled"].includes(message.progress.status),
+                        message._tag === "CropProgressed" && cropTerminal(message.progress.status),
                     ),
                   );
                 }),
               ),
             ),
           ];
-    return [frameSubscription, ...cropSubscription];
+    return [
+      frameSubscription,
+      ...cropSubscription,
+      ...(!$.model.leaveApproved && alignmentDirty($.model) ? guardUnsavedEdits("align") : []),
+    ];
   },
   view: (h, model) => {
     const frame = model.frame as LoadedFrame | null;
@@ -515,226 +776,428 @@ export const AlignStageNoDeps = Html.component({
         )
       : { included: 0, excluded: 0 };
     const cropProgress = model.cropProgress as CropProgress | null;
-    const busy = model.saving || model.detecting || model.cropRequestId !== null;
+    const busy =
+      model.saving || model.detecting || model.cropInspecting || model.cropRequestId !== null;
     const cropRunning =
       cropProgress !== null && ["queued", "running"].includes(cropProgress.status);
-    const position = model.cropConfirm;
+    const cropPlan = model.cropConfirm;
+    const cropTargets = cropPlan ?? [];
+    const conflicts = cropTargets.filter((position) => position.roiExists);
+    const cropCollision =
+      conflicts.length === 0
+        ? undefined
+        : cropConfirmCopy({ existingCount: conflicts.length, totalCount: cropTargets.length });
+    const scan = h.props.scan as SourceInspection;
+    const expert = h.reads.expertMode?.enabled ?? false;
+    const saved = model.saved || h.props.savedInitially;
+    const dirty = alignmentDirty(model);
+    const posIndex = Math.max(0, scan.positions.indexOf(h.props.pos));
+    const channelIndex = Math.max(0, scan.channels.indexOf(h.props.channel));
+    const previousPosition = AlignMessage.PositionChanged({
+      pos: scan.positions[posIndex - 1] ?? h.props.pos,
+    });
+    const nextPosition = AlignMessage.PositionChanged({
+      pos: scan.positions[posIndex + 1] ?? h.props.pos,
+    });
+    const firstPosition = busy || posIndex === 0;
+    const lastPosition = busy || posIndex === scan.positions.length - 1;
+    const positionLabel =
+      formatSelectedAxisValueLabel(scan.positions, h.props.pos, scan.labels) ?? String(h.props.pos);
+    const gridRailProps = {
+      grid,
+      shownTranslation: { tx: effective.tx, ty: effective.ty },
+      translationEditable: isAlignDriftTranslationEditable(drift, h.props.time),
+      disabled: busy,
+      detecting: model.detecting,
+      detectReport: model.detectReport,
+      detectLowConfidence: model.detectLowConfidence,
+      sectionAppearance: "rail" as const,
+      onGridChange: (next: AlignGridState) => AlignMessage.GridChanged({ grid: next }),
+      onTranslationDelta: (dx: number, dy: number) => {
+        const adjusted = adjustAlignDriftTranslation(grid, drift, h.props.time, dx, dy);
+        return AlignMessage.GridDriftChanged({ grid: adjusted.grid, drift: adjusted.drift });
+      },
+    };
 
-    return h.div.class("contents").children(
-      h.div.class("flex min-h-0 flex-1 flex-col gap-3 p-3").children(
-        h.div
-          .class("flex items-center justify-between gap-2")
-          .children(
-            h.span
-              .class("text-xs uppercase tracking-wide text-muted-foreground")
-              .children(sourceLabel(h.props.source as SourceDescriptor)),
-            h.span
-              .class("text-xs text-muted-foreground")
-              .attr("data-testid", "align-status")
-              .children(model.status),
-          ),
-        h.div.class("min-h-0 flex-1").children(
-          AlignCanvas(h, {
-            frame: frameDisplayValue,
-            grid: effective,
-            excludedPatterns: model.excludedPatterns as AlignPatternCoord[],
-            toolMode: model.toolMode as never,
-            cursor: model.manualExclusionEnabled ? "pointer" : undefined,
-            onVirtualPointerDown: (event) =>
-              event.framePoint === null
+    return ProductShell(h, {
+      active: "align",
+      workspacePath: h.props.workspacePath,
+      showExpert: true,
+      onNavigate: (route) => AlignMessage.PageRequested({ route }),
+      main: [
+        ViewportCard(h, {
+          children: StageCanvas(h, {
+            captionLeft: `Position ${positionLabel} · ${dirty ? "Unsaved changes" : saved ? "Saved" : "Not saved"}`,
+            captionRight: frame === null ? "No frame" : `${frame.width} × ${frame.height} px`,
+            notice:
+              frame === null || model.status === "Frame loaded."
                 ? undefined
-                : AlignMessage.CanvasPointClicked({
-                    x: event.framePoint.x,
-                    y: event.framePoint.y,
-                  }),
-          }),
-        ),
-      ),
-      h.aside
-        .class("flex w-[20rem] shrink-0 flex-col overflow-auto border-l border-border p-3")
-        .children(
-          RailSectionStack(h).children(
-            FrameNavigation(h, {
-              key: "align-navigation",
-              position: undefined,
-              channel: undefined,
-              frame: {
-                value: h.props.time,
-                min: 0,
-                max: Math.max(0, ((h.props.scan as SourceInspection).times.length || 1) - 1),
-                step: 1,
-                axisValues: (h.props.scan as SourceInspection).times,
-                disabled: busy,
-                onCommit: (time) => AlignMessage.TimeChanged({ time }),
-                onPrevious: AlignMessage.TimeChanged({ time: Math.max(0, h.props.time - 1) }),
-                onNext: AlignMessage.TimeChanged({ time: h.props.time + 1 }),
-              },
-              sectionAppearance: "rail",
-            }),
-            ContrastControl(h, {
-              key: "align-contrast",
+                : CanvasToastStack(h, { messages: [{ text: model.status }] }),
+            children: AlignCanvas(h, {
+              class: "h-full w-full",
               frame: frameDisplayValue,
-              contrast: model.contrast,
-              contrastLocked: model.contrastLocked,
-              sectionAppearance: "rail",
-              onContrastChange: (contrast) => AlignMessage.ContrastChanged({ contrast }),
-              onContrastLockedChange: (locked) => AlignMessage.ContrastLocked({ locked }),
+              grid: effective,
+              excludedPatterns: model.excludedPatterns as AlignPatternCoord[],
+              toolMode: model.toolMode as never,
+              cursor: model.manualExclusionEnabled ? "pointer" : undefined,
+              onVirtualPointerDown: (event) =>
+                event.framePoint === null
+                  ? undefined
+                  : AlignMessage.CanvasPointClicked({
+                      x: event.framePoint.x,
+                      y: event.framePoint.y,
+                    }),
             }),
-            AlignGridRail(h, {
-              key: "align-grid",
-              grid,
-              shownTranslation: { tx: effective.tx, ty: effective.ty },
-              translationEditable: isAlignDriftTranslationEditable(drift, h.props.time),
-              disabled: busy,
-              detecting: model.detecting,
-              detectReport: model.detectReport,
-              detectLowConfidence: model.detectLowConfidence,
-              sectionAppearance: "rail",
-              onGridChange: (next) => AlignMessage.GridChanged({ grid: next }),
-              onTranslationDelta: (dx, dy) => {
-                const adjusted = adjustAlignDriftTranslation(grid, drift, h.props.time, dx, dy);
-                return AlignMessage.GridDriftChanged({
-                  grid: adjusted.grid,
-                  drift: adjusted.drift,
-                });
-              },
-              onDetectGrid: (shape) => AlignMessage.DetectRequested({ shape: shape ?? null }),
+          }),
+        }),
+        h.span
+          .class("sr-only")
+          .attr("data-testid", "align-status")
+          .attr("role", "status")
+          .children(model.status),
+        VariationExcludeDialog(h, {
+          key: "align-variation-exclude",
+          state:
+            model.variationPreview === null
+              ? null
+              : {
+                  preview: model.variationPreview as VariationExcludePreviewResponse,
+                  threshold: model.variationThreshold,
+                },
+          onApply: AlignMessage.ApplyVariationExclude(),
+          onCancel: AlignMessage.CancelVariationExclude(),
+          onThresholdChange: (threshold) => AlignMessage.SetVariationThreshold({ threshold }),
+        }),
+        model.cropUnaligned === null
+          ? undefined
+          : ModalScrim(h, {
+              key: "align-crop-unaligned",
+              surfaceClass: "p-5",
+              ariaLabelledby: "align-crop-unaligned-title",
+              dismissible: false,
+              children: h.div.class("space-y-4").children(
+                h.div
+                  .class("space-y-1")
+                  .children(
+                    h.h2
+                      .attr("id", "align-crop-unaligned-title")
+                      .class("font-medium text-foreground")
+                      .children("Not all positions aligned"),
+                    h.p
+                      .class("text-sm text-muted-foreground")
+                      .children(
+                        `Save an alignment for ${model.cropUnaligned.map((pos) => `Pos${pos}`).join(", ")} before cropping.`,
+                      ),
+                  ),
+                h.div.class("flex justify-end gap-2").children(
+                  Button(h, {
+                    type: "button",
+                    variant: "outline",
+                    onPress: AlignMessage.CropCancelRequested(),
+                  }).children("Cancel"),
+                  Button(h, {
+                    type: "button",
+                    onPress: AlignMessage.CropGoToUnaligned(),
+                  }).children("Go to unaligned"),
+                ),
+              ),
             }),
-            AlignDriftRail(h, {
+        cropPlan === null
+          ? undefined
+          : ModalScrim(h, {
+              key: "align-crop-confirm",
+              surfaceClass: "p-5",
+              ariaLabelledby: "align-crop-confirm-title",
+              dismissible: false,
+              children: h.div.class("space-y-4").children(
+                h.div.class("space-y-1").children(
+                  h.h2
+                    .attr("id", "align-crop-confirm-title")
+                    .class("font-medium text-foreground")
+                    .children(cropCollision?.title ?? "All positions aligned"),
+                  h.p
+                    .class("text-sm text-muted-foreground")
+                    .children(
+                      cropCollision?.description ?? "Crop ROI images from the saved alignments?",
+                    ),
+                  h.p
+                    .class("text-xs text-muted-foreground")
+                    .children(
+                      `Crop targets: ${cropTargets.map(({ pos }) => `Pos${pos}`).join(", ") || "none"}.`,
+                    ),
+                  conflicts.length === 0
+                    ? undefined
+                    : h.p
+                        .class("text-xs text-muted-foreground")
+                        .children(
+                          `Existing output: ${conflicts.map(({ pos }) => `Pos${pos}`).join(", ")}.`,
+                        ),
+                ),
+                h.div.class("flex flex-wrap justify-end gap-2").children(
+                  Button(h, {
+                    type: "button",
+                    variant: "outline",
+                    onPress: AlignMessage.CropCancelRequested(),
+                  }).children("Cancel"),
+                  cropCollision === undefined
+                    ? undefined
+                    : Button(h, {
+                        type: "button",
+                        variant: "outline",
+                        onPress: AlignMessage.CropStartRequested({ decision: "skip" }),
+                      }).children("Skip Existing"),
+                  Button(h, {
+                    type: "button",
+                    disabled: cropTargets.length === 0,
+                    variant: cropCollision === undefined ? "default" : "destructive",
+                    onPress: AlignMessage.CropStartRequested({
+                      decision: cropCollision === undefined ? "start" : "overwrite",
+                    }),
+                  }).children(cropCollision === undefined ? "Start crop" : "Overwrite"),
+                ),
+              ),
+            }),
+        model.pending === null
+          ? undefined
+          : ModalScrim(h, {
+              key: "align-unsaved",
+              surfaceClass: "p-5",
+              ariaLabelledby: "align-unsaved-title",
+              dismissible: false,
+              children: h.div.class("space-y-4").children(
+                h.div
+                  .class("space-y-1")
+                  .children(
+                    h.h2
+                      .attr("id", "align-unsaved-title")
+                      .class("font-medium text-foreground")
+                      .children("Unsaved changes"),
+                    h.p
+                      .class("text-sm text-muted-foreground")
+                      .children(
+                        model.pending.kind === "crop"
+                          ? `Save Pos${h.props.pos} before cropping?`
+                          : `Save Pos${h.props.pos} before leaving it?`,
+                      ),
+                    model.saveError === null
+                      ? undefined
+                      : h.p
+                          .attr("role", "alert")
+                          .class("text-sm text-destructive")
+                          .children(model.saveError),
+                  ),
+                h.div.class("flex justify-end gap-2").children(
+                  Button(h, {
+                    disabled: model.saving,
+                    type: "button",
+                    variant: "outline",
+                    onPress: AlignMessage.PendingCancelled(),
+                  }).children("Cancel"),
+                  Button(h, {
+                    disabled: busy,
+                    type: "button",
+                    variant: "outline",
+                    onPress: AlignMessage.SkipSaveRequested(),
+                  }).children("Skip Save"),
+                  Button(h, {
+                    disabled: busy || frame === null || !grid.enabled,
+                    type: "button",
+                    onPress: AlignMessage.SaveRequested(),
+                  }).children("Save"),
+                ),
+              ),
+            }),
+      ],
+      right: RailSectionStack(h, {
+        class:
+          "[&_button]:transition-none [&_button:not([data-rail-nav]):not([data-unavailable])]:disabled:opacity-100 [&_button:not([data-rail-nav]):not([data-unavailable])]:disabled:saturate-100",
+      }).children(
+        FrameNavigation(h, {
+          key: "align-navigation",
+          position: expert
+            ? {
+                value: h.props.pos,
+                options: scan.positions.map((value, index) => ({
+                  value,
+                  label: formatAxisValueLabel(scan.positions, index, scan.labels) ?? String(value),
+                })),
+                disabled: busy,
+                onChange: (pos) => AlignMessage.PositionChanged({ pos }),
+                onPrevious: previousPosition,
+                onNext: nextPosition,
+                previousDisabled: firstPosition,
+                nextDisabled: lastPosition,
+              }
+            : undefined,
+          channel: {
+            value: h.props.channel,
+            options: scan.channels.map((value, index) => ({
+              value,
+              label: formatAxisValueLabel(scan.channels, index) ?? String(value),
+            })),
+            disabled: busy,
+            onChange: (channel) => AlignMessage.ChannelChanged({ channel }),
+            onPrevious: AlignMessage.ChannelChanged({
+              channel: scan.channels[channelIndex - 1] ?? h.props.channel,
+            }),
+            onNext: AlignMessage.ChannelChanged({
+              channel: scan.channels[channelIndex + 1] ?? h.props.channel,
+            }),
+            previousDisabled: busy || channelIndex === 0,
+            nextDisabled: busy || channelIndex === scan.channels.length - 1,
+          },
+          frame: axisNavigation(scan.times, h.props.time, (time) =>
+            AlignMessage.TimeChanged({ time }),
+          ),
+          zPlane: expert
+            ? axisNavigation(scan.zSlices, h.props.z, (z) => AlignMessage.ZChanged({ z }))
+            : undefined,
+          sectionAppearance: "rail",
+        }),
+        ContrastControl(h, {
+          key: "align-contrast",
+          frame: frameDisplayValue,
+          contrast: model.contrast,
+          contrastLocked: model.contrastLocked,
+          sectionAppearance: "rail",
+          onContrastChange: (contrast) => AlignMessage.ContrastChanged({ contrast }),
+          onContrastLockedChange: (locked) => AlignMessage.ContrastLocked({ locked }),
+        }),
+        expert
+          ? AlignGridRail(h, {
+              key: "align-geometry",
+              ...gridRailProps,
+              railPart: "geometry",
+            })
+          : undefined,
+        expert
+          ? AlignDriftRail(h, {
               key: "align-drift",
               drift,
               time: h.props.time,
-              times: (h.props.scan as SourceInspection).times,
+              times: scan.times,
               frame,
-              assayDefaultTime: (h.props.scan as SourceInspection).times[0] ?? null,
+              assayDefaultTime: h.props.defaultTime,
               disabled: busy,
               onDeltaChange: (dx, dy) =>
                 AlignMessage.DriftChanged({
-                  drift: setAlignDriftDelta(
-                    drift,
-                    h.props.time,
-                    (h.props.scan as SourceInspection).times[0] ?? null,
-                    dx,
-                    dy,
-                  ),
+                  drift: setAlignDriftDelta(drift, h.props.time, h.props.defaultTime, dx, dy),
                 }),
               onSetKeyframe: AlignMessage.SetKeyframe(),
               onClearKeyframe: AlignMessage.ClearKeyframe(),
               onClearDrift: AlignMessage.ClearDrift(),
               onSetReference: AlignMessage.SetReference(),
-            }),
-            AlignToolSection(h, {
-              key: "align-tools",
-              mode: model.toolMode as never,
-              spacingZoomLocked: model.spacingZoomLocked,
-              patternZoomLocked: model.patternZoomLocked,
-              placement: "rail",
-              shortcutsEnabled: true,
-              onModeChange: (mode) => AlignMessage.ToolChanged({ mode }),
-              onSpacingZoomLockedChange: (locked) => AlignMessage.SpacingZoomLocked({ locked }),
-              onPatternZoomLockedChange: (locked) => AlignMessage.PatternZoomLocked({ locked }),
-            }),
-            AlignSelectionRail(h, {
-              key: "align-selection",
-              disabled: busy,
-              frame,
-              grid: effective,
-              excludedPatterns: model.excludedPatterns as AlignPatternCoord[],
-              visibleCounts: counts,
-              manualExclusionEnabled: model.manualExclusionEnabled,
-              variationExcludePreview: null,
-              sectionAppearance: "rail",
-              showVariationExcludeDialog: false,
-              onManualExclusionEnabledChange: (enabled) =>
-                AlignMessage.ManualExclusionChanged({ enabled }),
-              onExcludedPatternsChange: (patterns) =>
-                AlignMessage.ExcludedPatternsChanged({ patterns }),
-              onVariationExclude: AlignMessage.RequestVariationExclude(),
-              onApplyVariationExclude: AlignMessage.ApplyVariationExclude(),
-              onCancelVariationExclude: AlignMessage.CancelVariationExclude(),
-              onVariationExcludeThresholdChange: (threshold) =>
-                AlignMessage.SetVariationThreshold({ threshold }),
-            }),
-            PanelSection(h, {
-              key: "align-action",
-              appearance: "rail",
-              title: "Action",
-              children: RailControlStack(h).children(
-                Button(h, {
+            })
+          : undefined,
+        AlignGridRail(h, {
+          key: "align-grid",
+          ...gridRailProps,
+          railPart: "grid",
+          onDetectGrid: (shape) => AlignMessage.DetectRequested({ shape: shape ?? null }),
+        }),
+        AlignToolSection(h, {
+          key: "align-tools",
+          mode: model.toolMode as never,
+          spacingZoomLocked: model.spacingZoomLocked,
+          patternZoomLocked: model.patternZoomLocked,
+          placement: "rail",
+          shortcutsEnabled: true,
+          onModeChange: (mode) => AlignMessage.ToolChanged({ mode }),
+          onSpacingZoomLockedChange: (locked) => AlignMessage.SpacingZoomLocked({ locked }),
+          onPatternZoomLockedChange: (locked) => AlignMessage.PatternZoomLocked({ locked }),
+        }),
+        AlignSelectionRail(h, {
+          key: "align-selection",
+          disabled: busy,
+          frame,
+          grid: effective,
+          excludedPatterns: model.excludedPatterns as AlignPatternCoord[],
+          visibleCounts: counts,
+          manualExclusionEnabled: model.manualExclusionEnabled,
+          variationExcludePreview: null,
+          sectionAppearance: "rail",
+          showVariationExcludeDialog: false,
+          onManualExclusionEnabledChange: (enabled) =>
+            AlignMessage.ManualExclusionChanged({ enabled }),
+          onExcludedPatternsChange: (patterns) =>
+            AlignMessage.ExcludedPatternsChanged({ patterns }),
+          onVariationExclude: AlignMessage.RequestVariationExclude(),
+          onApplyVariationExclude: AlignMessage.ApplyVariationExclude(),
+          onCancelVariationExclude: AlignMessage.CancelVariationExclude(),
+          onVariationExcludeThresholdChange: (threshold) =>
+            AlignMessage.SetVariationThreshold({ threshold }),
+        }),
+        PanelSection(h, {
+          key: "align-action",
+          appearance: "rail",
+          title: "Action",
+          children: RailControlStack(h).children(
+            Button(h, {
+              class: "w-full justify-center",
+              disabled: busy || frame === null || !grid.enabled,
+              size: "sm",
+              type: "button",
+              variant: "outline",
+              onPress: AlignMessage.SaveRequested(),
+            }).children(model.saving ? "Saving…" : "Save"),
+            Button(h, {
+              class: "w-full justify-center",
+              disabled: firstPosition,
+              size: "sm",
+              type: "button",
+              variant: "outline",
+              onPress: previousPosition,
+            })
+              .attr("data-rail-nav", "")
+              .children("Back"),
+            Button(h, {
+              class: "w-full justify-center",
+              disabled: lastPosition,
+              size: "sm",
+              type: "button",
+              variant: "outline",
+              onPress: nextPosition,
+            })
+              .attr("data-rail-nav", "")
+              .children("Next"),
+            Button(h, {
+              class: "w-full justify-center",
+              disabled: busy || frame === null || h.props.cropScopeError !== null,
+              size: "sm",
+              type: "button",
+              variant: "default",
+              onPress: AlignMessage.CropInspectRequested(),
+            }).children("Crop"),
+            cropRunning
+              ? Button(h, {
                   class: "w-full justify-center",
-                  disabled: busy || model.detectCsv === null,
                   size: "sm",
                   type: "button",
                   variant: "outline",
-                  onPress: AlignMessage.SaveRequested(),
-                }).children(model.saving ? "Saving…" : "Save"),
-                Button(h, {
-                  class: "w-full justify-center",
-                  disabled: busy || !model.saved,
-                  size: "sm",
-                  type: "button",
-                  variant: "default",
-                  onPress: AlignMessage.CropInspectRequested(),
-                }).children("Crop"),
-                cropRunning
-                  ? Button(h, {
-                      class: "w-full justify-center",
-                      size: "sm",
-                      type: "button",
-                      variant: "outline",
-                      onPress: AlignMessage.CropCancelled(),
-                    }).children("Cancel crop")
-                  : undefined,
-              ),
-            }),
-            position !== null
-              ? PanelSection(h, {
-                  key: "align-crop-confirm",
-                  appearance: "rail",
-                  title: "Crop Position",
-                  children: RailControlStack(h).children(
-                    h.p
-                      .class("text-xs text-muted-foreground")
-                      .children(
-                        position.skipped
-                          ? "This Position's bbox is empty; crop will skip it."
-                          : `${position.roiPages} ROI page(s) will be written.${position.roiExists ? " Existing ROI output will be replaced." : ""}`,
-                      ),
-                    h.div.class("grid grid-cols-2 gap-2").children(
-                      Button(h, {
-                        size: "sm",
-                        variant: "outline",
-                        onPress: AlignMessage.CropCancelled(),
-                      }).children("Cancel"),
-                      Button(h, {
-                        size: "sm",
-                        variant: "default",
-                        onPress: AlignMessage.CropStartRequested(),
-                      }).children("Start crop"),
-                    ),
-                  ),
-                })
-              : undefined,
-            cropProgress !== null
-              ? h.div
-                  .class("rounded border border-border p-2 text-xs")
-                  .attr("data-testid", "align-crop-progress")
-                  .children(
-                    h.p.children(
-                      `${cropProgress.status}: ${cropProgress.completedPositions}/${cropProgress.totalPositions} positions`,
-                    ),
-                    cropProgress.message ? h.p.children(cropProgress.message) : undefined,
-                  )
-              : undefined,
-            model.cropError !== null
-              ? h.p
-                  .attr("role", "alert")
-                  .class("text-xs text-destructive")
-                  .children(model.cropError)
+                  onPress: AlignMessage.CropCancelRequested(),
+                }).children("Cancel crop")
               : undefined,
           ),
-        ),
-    );
+        }),
+        cropProgress !== null
+          ? h.div
+              .class("rounded border border-border p-2 text-xs")
+              .attr("data-testid", "align-crop-progress")
+              .children(
+                h.p.children(
+                  `${cropProgress.status}: ${cropProgress.completedPositions}/${cropProgress.totalPositions} positions`,
+                ),
+                cropProgress.message ? h.p.children(cropProgress.message) : undefined,
+              )
+          : undefined,
+        (h.props.cropScopeError ?? model.cropError) !== null
+          ? h.p
+              .attr("role", "alert")
+              .class("text-xs text-destructive")
+              .children(h.props.cropScopeError ?? model.cropError)
+          : undefined,
+      ),
+    });
   },
 });
 
@@ -754,6 +1217,8 @@ const AlignWorkspaceNoDeps = Html.component({
     workspacePath: Schema.String,
     source: Schema.Unknown,
     scan: Schema.Unknown,
+    defaultTime: Schema.Number,
+    cropScopeError: Schema.NullOr(Schema.String),
   }),
   model: AlignModelSchema,
   message: AlignMessage,
@@ -777,11 +1242,15 @@ const AlignWorkspaceNoDeps = Html.component({
     return {
       pos: scan.positions[0] ?? 0,
       channel: scan.channels[0] ?? 0,
-      time: scan.times[0] ?? 0,
+      time: $.props.defaultTime,
       z: scan.zSlices[0] ?? 0,
     };
   },
   update: {
+    PageRequested: ($) => $.model,
+    LeaveFinished: ($) => $.model,
+    PendingCancelled: ($) => $.model,
+    SkipSaveRequested: ($) => $.model,
     FrameLoaded: ($) => $.model,
     FrameFailed: ($) => $.model,
     ContrastChanged: ($) => $.model,
@@ -806,12 +1275,15 @@ const AlignWorkspaceNoDeps = Html.component({
     SaveFailed: ($) => $.model,
     CropInspectRequested: ($) => $.model,
     CropInspected: ($) => $.model,
+    CropUnaligned: ($) => $.model,
+    CropGoToUnaligned: ($) => $.model,
     CropInspectFailed: ($) => $.model,
     CropStartRequested: ($) => $.model,
     CropStarted: ($) => $.model,
     CropStartFailed: ($) => $.model,
     CropProgressed: ($) => $.model,
     CropProgressFailed: ($) => $.model,
+    CropCancelRequested: ($) => $.model,
     CropCancelled: ($) => $.model,
     RequestVariationExclude: ($) => $.model,
     VariationPreviewReady: ($) => $.model,
@@ -855,119 +1327,56 @@ const AlignWorkspaceNoDeps = Html.component({
       onFailure: () => null as CropProgress | null,
       onSuccess: ({ value }) => value,
     });
-    const positionOptions = toNavigationOptions(scan.positions);
-    const channelOptions = toNavigationOptions(scan.channels);
-    const timeOptions = scan.times;
-    const posIndex = Math.max(0, scan.positions.indexOf(model.pos));
-    const channelIndex = Math.max(0, scan.channels.indexOf(model.channel));
-    const timeIndex = Math.max(0, scan.times.indexOf(model.time));
-    const zIndex = Math.max(0, scan.zSlices.indexOf(model.z));
+    if (!states.ready || states.error !== null) {
+      return ProductShell(h, {
+        active: "align",
+        workspacePath: h.props.workspacePath,
+        showExpert: true,
+        children:
+          states.error === null
+            ? h.p.class("p-4 text-sm text-muted-foreground").children("Reading alignment…")
+            : h.p.class("p-4 text-sm text-destructive").children(states.error),
+      });
+    }
 
-    return h.div.class("contents").children(
-      h.aside
-        .class("flex w-[20rem] shrink-0 flex-col gap-2 overflow-auto border-r border-border p-3")
-        .children(
-          RailSectionStack(h).children(
-            FrameNavigation(h, {
-              key: "align-navigation",
-              position: {
-                value: model.pos,
-                options: positionOptions,
-                onChange: (value) => AlignMessage.PositionChanged({ pos: value }),
-                onPrevious: AlignMessage.PositionChanged({
-                  pos: scan.positions[Math.max(0, posIndex - 1)] ?? model.pos,
-                }),
-                onNext: AlignMessage.PositionChanged({
-                  pos:
-                    scan.positions[Math.min(scan.positions.length - 1, posIndex + 1)] ?? model.pos,
-                }),
-                previousDisabled: posIndex <= 0,
-                nextDisabled: posIndex >= scan.positions.length - 1,
-              },
-              channel: {
-                value: model.channel,
-                options: channelOptions,
-                onChange: (value) => AlignMessage.ChannelChanged({ channel: value }),
-                onPrevious: AlignMessage.ChannelChanged({
-                  channel: scan.channels[Math.max(0, channelIndex - 1)] ?? model.channel,
-                }),
-                onNext: AlignMessage.ChannelChanged({
-                  channel:
-                    scan.channels[Math.min(scan.channels.length - 1, channelIndex + 1)] ??
-                    model.channel,
-                }),
-                previousDisabled: channelIndex <= 0,
-                nextDisabled: channelIndex >= scan.channels.length - 1,
-              },
-              frame: {
-                value: model.time,
-                min: 0,
-                max: Math.max(0, timeOptions.length - 1),
-                step: 1,
-                axisValues: timeOptions,
-                onCommit: (time) => AlignMessage.TimeChanged({ time }),
-                onPrevious: AlignMessage.TimeChanged({
-                  time: timeOptions[Math.max(0, timeIndex - 1)] ?? model.time,
-                }),
-                onNext: AlignMessage.TimeChanged({
-                  time: timeOptions[Math.min(timeOptions.length - 1, timeIndex + 1)] ?? model.time,
-                }),
-                previousDisabled: timeIndex <= 0,
-                nextDisabled: timeIndex >= timeOptions.length - 1,
-              },
-              zPlane: {
-                value: model.z,
-                min: 0,
-                max: Math.max(0, scan.zSlices.length - 1),
-                step: 1,
-                axisValues: scan.zSlices,
-                onCommit: (z) => AlignMessage.ZChanged({ z }),
-                onPrevious: AlignMessage.ZChanged({
-                  z: scan.zSlices[Math.max(0, zIndex - 1)] ?? model.z,
-                }),
-                onNext: AlignMessage.ZChanged({
-                  z: scan.zSlices[Math.min(scan.zSlices.length - 1, zIndex + 1)] ?? model.z,
-                }),
-                previousDisabled: zIndex <= 0,
-                nextDisabled: zIndex >= scan.zSlices.length - 1,
-              },
-              sectionAppearance: "rail",
-            }),
-            h.p
-              .class("text-xs text-muted-foreground")
-              .children(
-                `Saved bbox positions: ${savedPositions.length === 0 ? "none" : savedPositions.join(", ")}`,
-              ),
-          ),
-        ),
-      h.div.class("flex min-h-0 flex-1 flex-col").children(
-        states.ready
-          ? states.error === null
-            ? AlignStage(h, {
-                key: `align-stage-${model.pos}:${states.state === null ? "new" : "saved"}`,
-                props: {
-                  workspacePath: h.props.workspacePath,
-                  source,
-                  scan,
-                  pos: model.pos,
-                  channel: model.channel,
-                  time: model.time,
-                  z: model.z,
-                  savedState: states.state,
-                  savedInitially: savedPositions.includes(model.pos),
-                  cropLatest,
-                },
-              })
-            : h.p.class("p-4 text-sm text-destructive").children(states.error)
-          : h.p.class("p-4 text-sm text-muted-foreground").children("Reading alignment…"),
-      ),
-    );
+    return AlignStage(h, {
+      key: `align-stage-${model.pos}`,
+      props: {
+        workspacePath: h.props.workspacePath,
+        source,
+        scan,
+        pos: model.pos,
+        channel: model.channel,
+        time: model.time,
+        z: model.z,
+        defaultTime: h.props.defaultTime,
+        savedState: states.state,
+        savedInitially: savedPositions.includes(model.pos),
+        cropScopeError: h.props.cropScopeError,
+        cropLatest,
+      },
+      onEmit: {
+        PositionChanged: ({ pos }) => AlignMessage.PositionChanged({ pos }),
+        ChannelChanged: ({ channel }) => AlignMessage.ChannelChanged({ channel }),
+        TimeChanged: ({ time }) => AlignMessage.TimeChanged({ time }),
+        ZChanged: ({ z }) => AlignMessage.ZChanged({ z }),
+      },
+    });
   },
 });
 
 export const AlignWorkspace = AlignWorkspaceNoDeps.pipe(
   Component.provide([ReadSavedBboxPositions.layer, ReadAlignState.layer, ReadCropLatest.layer]),
 );
+
+const AlignStatus = (h: Html.H<never>, workspacePath: string, text: string, error = false) =>
+  ProductShell(h, {
+    active: "align",
+    workspacePath,
+    children: h.p
+      .class(error ? "p-4 text-sm text-destructive" : "p-4 text-sm text-muted-foreground")
+      .children(text),
+  });
 
 const AlignSessionNoDeps = Html.component({
   name: "AlignSession",
@@ -998,28 +1407,84 @@ const AlignSessionNoDeps = Html.component({
   update: ($) => $.model,
   view: (h) =>
     AsyncResult.match(h.queries.source, {
-      onInitial: () =>
-        h.p.class("p-4 text-sm text-muted-foreground").children("Inspecting source…"),
+      onInitial: () => AlignStatus(h, h.props.workspacePath, "Inspecting source…"),
       onFailure: (failure) =>
-        h.p.class("p-4 text-sm text-destructive").children(
+        AlignStatus(
+          h,
+          h.props.workspacePath,
           Option.match(AsyncResult.error(failure), {
             onNone: () => "The source could not be inspected.",
             onSome: (error) => error.reason,
           }),
+          true,
         ),
       onSuccess: ({ value }) => {
-        const source = sourceFromDocument(h.props.document as AssayDocument);
-        if (source === null || value.positions.length === 0) {
-          return h.p
-            .class("p-4 text-sm text-destructive")
-            .children("This assay has no readable source positions for Align.");
+        const document = h.props.document as AssayDocument;
+        const summary = document.summary;
+        const source = sourceFromDocument(document);
+        if (source === null || summary === null) {
+          return AlignStatus(
+            h,
+            h.props.workspacePath,
+            "This assay has no readable source positions for Align.",
+            true,
+          );
+        }
+        const catalog = catalogFromScan(summary.data.type, {
+          positions: [...value.positions],
+          positionLabels: [...value.labels],
+        });
+        const samples = summary.samples.filter((sample) => sample.positions.trim() !== "");
+        const assayPositions = new Set<number>(samples.length === 0 ? value.positions : []);
+        let cropScopeError: string | null = null;
+        if (catalog !== null) {
+          for (const sample of samples) {
+            if (
+              !isValidStoredPositions(sample.positions) ||
+              storedPositionRanges(sample.positions).some(
+                ({ start, end }) => end - start >= catalog.ids.length,
+              )
+            ) {
+              cropScopeError ??= `Sample "${sample.name}" does not select valid positions in this acquisition.`;
+              continue;
+            }
+            const resolved = resolveStoredFileIds(
+              sample.positions,
+              summary.positionIndexVersion,
+              catalog,
+            );
+            if (!resolved.ok || resolved.ids.length === 0) {
+              cropScopeError ??= `Sample "${sample.name}" does not select valid positions in this acquisition.`;
+              continue;
+            }
+            for (const pos of resolved.ids) assayPositions.add(pos);
+          }
+        }
+        const entries = value.positions.flatMap((pos, index) =>
+          assayPositions.has(pos) ? [{ pos, label: value.labels[index] ?? String(pos) }] : [],
+        );
+        if (entries.length === 0) {
+          return AlignStatus(
+            h,
+            h.props.workspacePath,
+            cropScopeError ??
+              "No assay positions found in the source. Check position ranges in Metadata.",
+            true,
+          );
         }
         return AlignWorkspace(h, {
           key: `align-workspace-${h.props.workspacePath}`,
           props: {
             workspacePath: h.props.workspacePath,
             source: source.source,
-            scan: value,
+            scan: {
+              ...value,
+              positions: entries.map(({ pos }) => pos),
+              labels: entries.map(({ label }) => label),
+            },
+            defaultTime:
+              (summary.type === ASSAY_TYPE.TRANSFECTION ? value.times.at(-1) : value.times[0]) ?? 0,
+            cropScopeError,
           },
         });
       },
@@ -1036,10 +1501,6 @@ export const AlignPageNoDeps = Html.component({
   model: Schema.Struct({}),
   message: Schema.Never,
   queries: {
-    workspace: {
-      query: ReadWorkspaceOverview,
-      args: ({ props }) => ({ workspacePath: props.workspacePath }),
-    },
     assay: {
       query: ReadAssayDocument,
       args: ({ props }) => ({ workspacePath: props.workspacePath }),
@@ -1048,16 +1509,18 @@ export const AlignPageNoDeps = Html.component({
 }).make({
   init: () => ({}),
   update: ($) => $.model,
-  view: (h) => {
-    const content = AsyncResult.match(h.queries.assay, {
-      onInitial: () =>
-        h.p.class("p-4 text-sm text-muted-foreground").children("Reading assay.json…"),
+  view: (h) =>
+    AsyncResult.match(h.queries.assay, {
+      onInitial: () => AlignStatus(h, h.props.workspacePath, "Reading assay.json…"),
       onFailure: (failure) =>
-        h.p.class("p-4 text-sm text-destructive").children(
+        AlignStatus(
+          h,
+          h.props.workspacePath,
           Option.match(AsyncResult.error(failure), {
             onNone: () => "assay.json could not be read.",
             onSome: (error) => error.reason,
           }),
+          true,
         ),
       onSuccess: ({ value }) =>
         value.valid || value.json.trim() === ""
@@ -1065,18 +1528,13 @@ export const AlignPageNoDeps = Html.component({
               key: `align-session-${h.props.workspacePath}`,
               props: { workspacePath: h.props.workspacePath, document: value },
             })
-          : h.p
-              .class("p-4 text-sm text-destructive")
-              .children("Fix assay.json in Metadata before aligning."),
-    });
-    return ProductShell(h, {
-      active: "align",
-      workspacePath: h.props.workspacePath,
-      children: content,
-    });
-  },
+          : AlignStatus(
+              h,
+              h.props.workspacePath,
+              "Fix assay.json in Metadata before aligning.",
+              true,
+            ),
+    }),
 });
 
-export const AlignPage = AlignPageNoDeps.pipe(
-  Component.provide([ReadWorkspaceOverview.layer, ReadAssayDocument.layer]),
-);
+export const AlignPage = AlignPageNoDeps.pipe(Component.provide(ReadAssayDocument.layer));

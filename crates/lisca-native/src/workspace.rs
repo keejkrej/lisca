@@ -5,6 +5,7 @@
 
 use std::{collections::BTreeSet, fs, path::Path};
 
+use lisca::analysis::position_index::{resolve_stored_file_ids, PositionCatalog, SourceKind};
 use lisca::domain::{
     AssayAnalysisConfig, AssayData, AssayInterval, AssayJsonFile, AssaySampleChannels,
 };
@@ -15,7 +16,8 @@ use lisca_workspace::{
 
 use crate::dto::{
     AnalysisFileV2, AnalysisManifestV2, AssayDocumentV2, AssaySampleV1, AssaySummaryV1,
-    SaveAssayResultV2, SourceDescriptorV1, WorkspaceStageV1, WorkspaceSummaryV1, INTERFACE_VERSION,
+    SaveAssayResultV2, SourceDescriptorV1, SourceSummaryV1, WorkspaceStageV1, WorkspaceSummaryV1,
+    INTERFACE_VERSION,
 };
 use crate::error::NativeError;
 use crate::fs_util::{atomic_write, normalized_path};
@@ -69,6 +71,85 @@ impl Workspace {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Limit a source catalog to the Position groups configured for this
+    /// acquisition. Missing or empty samples keep the full catalog. Invalid
+    /// selections leave it intact and return an error so callers can allow
+    /// previews while withholding writes that depend on the selection.
+    pub fn scope_source_positions(
+        &self,
+        source: &SourceDescriptorV1,
+        summary: &mut SourceSummaryV1,
+    ) -> Result<(), NativeError> {
+        let json = match fs::read_to_string(assay_json_path(&self.root)) {
+            Ok(json) => json,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(NativeError::io(format!("Read assay.json: {error}"))),
+        };
+        let assay = serde_json::from_str::<AssayJsonFile>(&json)
+            .map_err(|error| NativeError::decode(format!("Read assay.json: {error}")))?;
+        let samples = assay
+            .samples
+            .0
+            .iter()
+            .filter(|sample| !sample.positions.trim().is_empty());
+        let matches_source = source_from_data(&assay.data) == *source;
+        let catalog = PositionCatalog {
+            kind: SourceKind::from_assay_data(&assay.data),
+            ids: summary.positions.clone(),
+            labels: summary.position_labels.clone(),
+        };
+        let mut selected = BTreeSet::new();
+        for sample in samples {
+            if !matches_source {
+                return Err(NativeError::invalid_input(
+                    "The selected acquisition differs from the assay acquisition.",
+                ));
+            }
+            // A valid range cannot name more positions than the acquisition
+            // contains. Reject an oversized expansion before parsing it.
+            if sample
+                .positions
+                .split(',')
+                .filter_map(|token| token.split_once(':'))
+                .any(|(start, stop)| {
+                    match (start.trim().parse::<u32>(), stop.trim().parse::<u32>()) {
+                        (Ok(start), Ok(stop)) => {
+                            u64::from(stop.saturating_sub(start)) >= catalog.ids.len() as u64
+                        }
+                        _ => false,
+                    }
+                })
+            {
+                return Err(NativeError::invalid_input(format!(
+                    "Sample {:?} names a Position range larger than the acquisition.",
+                    sample.name,
+                )));
+            }
+            let positions =
+                resolve_stored_file_ids(&sample.positions, assay.position_index_version, &catalog)
+                    .map_err(|error| {
+                        NativeError::invalid_input(format!(
+                            "Sample {:?} has unresolved Positions: {error}",
+                            sample.name
+                        ))
+                    })?;
+            selected.extend(positions);
+        }
+        if selected.is_empty() {
+            return Ok(());
+        }
+        if summary.position_labels.len() == summary.positions.len() {
+            let mut ids = summary.positions.iter();
+            summary
+                .position_labels
+                .retain(|_| ids.next().is_some_and(|id| selected.contains(id)));
+        } else {
+            summary.position_labels.clear();
+        }
+        summary.positions.retain(|id| selected.contains(id));
+        Ok(())
     }
 
     /// Read `assay.json`, run workspace migrations, and validate every invariant
@@ -677,6 +758,70 @@ mod tests {
             .save_assay_document(&assay_json("Kinetics"))
             .expect("save");
         assert!(target.join("assay.json").is_file());
+    }
+
+    #[test]
+    fn source_position_scope_resolves_legacy_tags_and_versioned_indices() {
+        let temp = tempfile::tempdir().expect("workspace");
+        let workspace = Workspace::open(temp.path()).expect("open");
+        let source = SourceDescriptorV1::Folder {
+            path: "/data/frames".to_string(),
+            subfolder_template: "Pos{p}".to_string(),
+            filename_template: "img_channel{c}_position{p}_time{t}_z{z}.png".to_string(),
+        };
+        let summary = SourceSummaryV1 {
+            version: INTERFACE_VERSION,
+            source: source.clone(),
+            position_labels: vec!["067".to_string(), "078".to_string(), "090".to_string()],
+            positions: vec![67, 78, 90],
+            channel_labels: Vec::new(),
+            channels: vec![0, 1],
+            time_labels: Vec::new(),
+            times: vec![0, 6, 12],
+            z_slice_labels: Vec::new(),
+            z_slices: vec![0],
+        };
+        let mut assay: serde_json::Value = serde_json::from_str(&assay_json("Kinetics")).unwrap();
+        for (version, expression, expected, valid) in [
+            (None, "78", vec![78], true),
+            (Some(1), "0, 2", vec![67, 90], true),
+            (Some(1), "", vec![67, 78, 90], true),
+            (Some(1), "3", vec![67, 78, 90], false),
+            (Some(1), "invalid", vec![67, 78, 90], false),
+            (Some(1), "0:4294967295", vec![67, 78, 90], false),
+        ] {
+            if let Some(version) = version {
+                assay["positionIndexVersion"] = version.into();
+            } else {
+                assay
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("positionIndexVersion");
+            }
+            assay["samples"][0]["positions"] = expression.into();
+            let json = assay.to_string();
+            write(temp.path(), "assay.json", &json);
+            let mut scoped = summary.clone();
+            assert_eq!(
+                workspace
+                    .scope_source_positions(&source, &mut scoped)
+                    .is_ok(),
+                valid
+            );
+            assert_eq!(scoped.positions, expected);
+            assert_eq!(
+                scoped.position_labels,
+                expected
+                    .iter()
+                    .map(|pos| format!("{pos:03}"))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(scoped.times, summary.times);
+            assert_eq!(
+                fs::read_to_string(temp.path().join("assay.json")).unwrap(),
+                json
+            );
+        }
     }
 
     #[test]

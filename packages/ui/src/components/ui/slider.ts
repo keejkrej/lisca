@@ -98,7 +98,7 @@ export function Slider<M, R = never>(h: Html.H<M>, options: SliderOptions<M, R>)
                   .indicator(h.div)
                   .attr("data-slot", "slider-indicator")
                   .class(
-                    "absolute select-none rounded-none bg-primary data-[orientation=horizontal]:inset-y-0 data-[orientation=horizontal]:left-[var(--slider-indicator-start)] data-[orientation=horizontal]:w-[var(--slider-indicator-size)] data-[orientation=vertical]:inset-x-0 data-[orientation=vertical]:bottom-[var(--slider-indicator-start)] data-[orientation=vertical]:h-[var(--slider-indicator-size)]",
+                    "absolute select-none rounded-none bg-lisca-brand data-[orientation=horizontal]:inset-y-0 data-[orientation=horizontal]:left-[var(--slider-indicator-start)] data-[orientation=horizontal]:w-[var(--slider-indicator-size)] data-[orientation=vertical]:inset-x-0 data-[orientation=vertical]:bottom-[var(--slider-indicator-start)] data-[orientation=vertical]:h-[var(--slider-indicator-size)]",
                   ),
                 slider.thumb({
                   element: h.div

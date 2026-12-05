@@ -212,6 +212,14 @@ export class NativeUnavailable extends Schema.TaggedError<NativeUnavailable>()(
   },
 ) {}
 
+export const InferenceStatusSchema = Schema.Struct({
+  provider: Schema.Literals(["openrouter", "ollama"]),
+  modelId: Schema.String,
+  dimensions: Schema.Number,
+  configured: Schema.Boolean,
+});
+export type InferenceStatus = typeof InferenceStatusSchema.Type;
+
 export type FullstackApiError =
   | WorkspaceUnreadable
   | AssayUnreadable

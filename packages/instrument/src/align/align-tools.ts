@@ -45,7 +45,7 @@ export function AlignToolButton<M>(h: Html.H<M>, options: AlignToolButtonOptions
     size: "sm",
     title: options.label,
     type: "button",
-    variant: options.active ? "default" : "outline",
+    variant: options.active ? "selected" : "outline",
     onPress: options.onPress,
   }).children(h.span.class("max-w-full truncate").children(options.label));
 }
@@ -123,7 +123,7 @@ const AlignToolToolbarComponent = Html.component({
               size: "sm",
               title: label,
               type: "button",
-              variant: props.mode === tool.mode ? "default" : "outline",
+              variant: props.mode === tool.mode ? "selected" : "outline",
               onPress: AlignToolToolbarMessage.SelectedMode({ mode: tool.mode }),
             }).children(
               props.shortcutsEnabled
@@ -169,7 +169,7 @@ const AlignToolToolbarComponent = Html.component({
                   size: "sm",
                   title: lockLabel,
                   type: "button",
-                  variant: zoomLocked ? "default" : "outline",
+                  variant: zoomLocked ? "selected" : "outline",
                   onPress: toggleMsg,
                 }).children(Icon(h, zoomLocked ? "lock" : "lock-open", { class: "size-3.5" })),
               );
@@ -236,7 +236,7 @@ const AlignToolToolbarComponent = Html.component({
                   size: "sm",
                   title: lockLabel,
                   type: "button",
-                  variant: zoomLocked ? "default" : "outline",
+                  variant: zoomLocked ? "selected" : "outline",
                   onPress: toggleMsg,
                 }).children(Icon(h, zoomLocked ? "lock" : "lock-open", { class: "size-4" })),
               ),

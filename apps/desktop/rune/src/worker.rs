@@ -27,6 +27,8 @@ use lisca_native::{
 };
 use rune::Waker;
 
+use crate::analysis::PlotPreview;
+
 /// One unit of work that may leave the UI thread.
 pub enum Op {
     Summary {
@@ -41,6 +43,7 @@ pub enum Op {
     },
     InspectSource {
         source: SourceDescriptorV1,
+        workspace: Option<String>,
     },
     LoadFrame {
         source: SourceDescriptorV1,
@@ -101,6 +104,10 @@ pub enum Op {
     AnalysisRunManifest {
         path: String,
     },
+    AnalysisPlotPreview {
+        workspace: String,
+        path: String,
+    },
     InferenceHealth,
     InferenceConfigure {
         config: rt::InferenceConfigV1,
@@ -119,11 +126,16 @@ pub struct Reply {
     pub kind: ReplyKind,
 }
 
+pub struct InspectedSource {
+    pub axes: SourceSummaryV1,
+    pub crop_scope_error: Option<String>,
+}
+
 pub enum ReplyKind {
     Summary(Result<WorkspaceSummaryV1, NativeError>),
     Assay(Result<lisca_native::AssayDocumentV2, NativeError>),
     SaveAssay(Result<SaveAssayResultV2, NativeError>),
-    Source(Result<SourceSummaryV1, NativeError>),
+    Source(Result<InspectedSource, NativeError>),
     Frame(Result<FrameV1, NativeError>),
     Detection(Result<DetectGridResultV2, NativeError>),
     SaveBbox(Result<SaveBboxResultV2, NativeError>),
@@ -141,6 +153,7 @@ pub enum ReplyKind {
     AnalysisLatest(Result<Option<rt::AnalysisProgressV1>, NativeError>),
     AnalysisResults(Result<Option<rt::AnalysisProgressV1>, NativeError>),
     AnalysisRunManifest(Result<Vec<rt::AnalysisFileV1>, NativeError>),
+    AnalysisPlotPreview(Result<PlotPreview, NativeError>),
     InferenceHealth(Result<rt::InferenceHealthV1, NativeError>),
     InferenceConfigured(Result<rt::InferenceHealthV1, NativeError>),
     InferenceReferences(Result<Vec<rt::ReferenceSetV1>, NativeError>),
@@ -264,7 +277,20 @@ fn execute(core: &NativeRuntime, generation: &AtomicU64, op: Op) -> ReplyKind {
                 json,
             }))
         }
-        Op::InspectSource { source } => ReplyKind::Source(core.inspect_source(source)),
+        Op::InspectSource { source, workspace } => {
+            ReplyKind::Source(core.inspect_source(source.clone()).map(|mut axes| {
+                let crop_scope_error = workspace.and_then(|path| {
+                    lisca_native::Workspace::open(path)
+                        .and_then(|workspace| workspace.scope_source_positions(&source, &mut axes))
+                        .err()
+                        .map(|error| error.message().to_string())
+                });
+                InspectedSource {
+                    axes,
+                    crop_scope_error,
+                }
+            }))
+        }
         Op::LoadFrame { source, frame } => ReplyKind::Frame(core.load_frame(source, frame)),
         Op::DetectGrid { input } => ReplyKind::Detection(core.detect_grid(input)),
         Op::SaveBbox { input } => ReplyKind::SaveBbox(core.save_bbox(input)),
@@ -321,6 +347,9 @@ fn execute(core: &NativeRuntime, generation: &AtomicU64, op: Op) -> ReplyKind {
         Op::AnalysisResults { path } => ReplyKind::AnalysisResults(core.analysis_results(&path)),
         Op::AnalysisRunManifest { path } => {
             ReplyKind::AnalysisRunManifest(core.analysis_run_manifest(&path))
+        }
+        Op::AnalysisPlotPreview { workspace, path } => {
+            ReplyKind::AnalysisPlotPreview(crate::analysis::decode_plot(&workspace, &path))
         }
         Op::InferenceHealth => ReplyKind::InferenceHealth(core.inference_health()),
         Op::InferenceConfigure { config } => {
