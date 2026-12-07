@@ -77,7 +77,7 @@ impl PlotSection {
             Self::Auc
         } else if matches!(
             name,
-            "survival_curve" | "kill_curve" | "death_times" | "viability"
+            "survival_curve" | "kill_curve" | "death_times" | "pi_threshold_curve" | "viability"
         ) {
             Self::Viability
         } else if name.contains("_vs_") {

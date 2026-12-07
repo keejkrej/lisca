@@ -99,11 +99,11 @@ fn topic(route: Route) -> Topic {
         Route::Annotate => Topic {
             eyebrow: "Step 04 · Annotate",
             title: "Label phenotypes & masks",
-            lead: "Inspect single-cell ROI time series, assign classification labels, and paint or prompt segmentation masks.",
+            lead: "Annotate is optional for transfection, PI death reporter, T-cell engagement, and LNP binding. To exclude unusable cells from Analysis, switch off their patterns in Align before Crop.",
             steps: &[
-                ("Define classes or mask layers", "Switch between Classification and Segmentation, then add named color-coded labels in the Annotate controls."),
-                ("Paint masks or place Smart points", "Paint with Brush, erase brush strokes, or use Smart point prompts to segment a cell. Step through frames to check the masks."),
-                ("Save each annotated ROI", "Save labels and masks to annotations.json before moving on. Open Analysis when the required ROIs are ready."),
+                ("Classification", "Click a label in the Annotate controls to record a state such as alive or dead for the current ROI frame."),
+                ("Segmentation", "Use a mask to mark which pixels belong to the cell. Paint with Brush or place Smart points and click Segment mask."),
+                ("Save annotations", "Save stores labels and masks for the current ROI frame."),
             ],
             shortcuts: &[
                 FRAME,

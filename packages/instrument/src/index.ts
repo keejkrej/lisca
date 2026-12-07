@@ -87,6 +87,10 @@ export {
   type SmartSegmentPrompt,
 } from "./annotate/annotation-canvas";
 export {
+  AnnotationComparisonGrid,
+  AnnotationComparisonToolbar,
+} from "./annotate/annotation-comparison-grid";
+export {
   AnnotationControlRail,
   type AnnotationControlHandle,
   type AnnotationControlRailOptions,

@@ -24,6 +24,7 @@ import {
   rebaseAlignDriftReference,
   setAlignDriftDelta,
   upsertAlignDriftKeyframe,
+  contrastForFrameChange,
   type FrameResult,
 } from "@lisca/utils";
 import { ASSAY_TYPE } from "@lisca/client/app/assay-document";
@@ -373,7 +374,19 @@ export const AlignStageNoDeps = Html.component({
         contrastLocked: contrast !== null,
         status: "Display contrast changed.",
       }),
-    ContrastLocked: ($, { locked }) => $.evolve({ contrastLocked: locked }),
+    ContrastLocked: ($, { locked }) =>
+      $.evolve({
+        contrastLocked: locked,
+        // Lock pins the on-screen window; unlock returns to per-frame Auto.
+        contrast: contrastForFrameChange(
+          $.model.contrast,
+          locked,
+          frameDisplay($.model.frame as LoadedFrame | null, $.model.contrast),
+        ),
+        status: locked
+          ? "Display contrast locked across frames."
+          : "Display contrast follows each frame.",
+      }),
     GridChanged: ($, { grid }) =>
       $.evolve({ grid: normalizeAlignGridState(grid as AlignGridState) }),
     DetectRequested: ($, { shape }) =>

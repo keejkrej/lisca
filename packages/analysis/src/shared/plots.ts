@@ -58,6 +58,8 @@ const KILLING_MARKERS = new Set([
   "kill_curve.png",
   "death_times.csv",
   "death_times.png",
+  "pi_threshold_curve.csv",
+  "pi_threshold_curve.png",
 ]);
 
 const TRANSFECTION_MARKERS = new Set([
@@ -110,46 +112,48 @@ export function resultSectionInstruction(
 ): string {
   if (section === "traces") {
     if (assay === "lnp-binding") {
-      return "Spot count and spot intensity for each cell. Shared y uses one scale across samples.";
+      return "Spot count and spot intensity for each cell. Shared y uses one scale across samples. Background is the fitted spot offset; intensity is the amplitude sum from Picasso (not a full-field polynomial).";
     }
     if (assay === "killing-engagement") {
-      return "Engager count for each cell. Shared y uses one scale across samples.";
+      return "Integer engager counts per cell (Otsu tumour mask, median+8σ T-cell threshold, watershed split, 7–13 px size filter). Shared y uses one scale across samples; summary means may be fractional.";
     }
     return assay === "killing-death-reporter"
-      ? "Fluorescence for each cell. Shared y uses one scale across samples."
-      : "Intensity for each cell. Shared y uses one scale across samples.";
+      ? "Background-corrected PI fluorescence for each cell (10th percentile of the crop per frame). Shared y uses one scale across samples."
+      : "Background-corrected intensity for each cell (mask median outside the cell, or 10th-percentile crop when Skip segmentation is on). Shared y uses one scale across samples.";
   }
   if (section === "traces-summary") {
     if (assay === "lnp-binding") {
       return "Mean, median, and interquartile range of spot counts and spot intensity for each sample.";
     }
     if (assay === "killing-engagement") {
-      return "Mean, median, and interquartile range of engager counts for each sample.";
+      return "Mean, median, and interquartile range of engager counts for each sample. Per-cell counts are integers; means can be fractional.";
     }
     return assay === "killing-death-reporter"
       ? "Mean, median, and interquartile range of fluorescence for each sample."
       : "Mean, median, and interquartile range of intensity for each sample.";
   }
   if (section === "viability") {
-    return "Survival curve (% viable), viable cell counts, and single-cell death time distribution across samples.";
+    return "Automatic step-detector survival curve, viable counts, and death times. Set a PI intensity threshold in Metadata and rerun Analysis for frame-by-frame dead and alive counts.";
   }
   if (section === "area") {
-    return "Mask area for each cell. Shared y uses one scale across samples.";
+    return "Mask area (cell pixels) for each cell. Shared y uses one scale across samples. Large area often means double cells—exclude those ROIs in Align before Crop.";
   }
   if (section === "traces-fit") {
-    return "Fitted intensity for each cell. Shared y uses one scale across samples.";
+    return "Simple translation–degradation overview (Müller 2024 Eq. 3 with β=0, no maturation). For another ODE, fit the corrected column in results/<sample>/traces.xlsx yourself. Shared y uses one scale across samples.";
   }
-  if (section === "auc") return "Area under the curve for every sample.";
+  if (section === "auc") {
+    return "Area under the observed corrected trace (trapezoidal), not under the fitted curve.";
+  }
   if (section === "parameters-comparison") {
-    return "Expression rate m0 k_TL against onset time t0 and against mRNA lifetime τ_mRNA.";
+    return "Expression rate m0 k_TL against onset time t0 and against mRNA lifetime τ_mRNA from the simple overview fit (β=0).";
   }
-  return "Onset time t0, expression rate m0 k_TL, mRNA lifetime τ_mRNA, protein lifetime τ_EGFP, and baseline intensity for every sample.";
+  return "Overview fit parameters: onset time t0, expression rate m0 k_TL, mRNA lifetime τ_mRNA, protein lifetime (0 = not estimated under β=0), and baseline intensity. Custom kinetics: refit traces.xlsx.";
 }
 
 function guessPlotSection(fileName: string): ResultPlotSection {
   const stem = fileName.replace(/\.png$/i, "");
   if (stem === "auc") return "auc";
-  if (stem === "survival_curve" || stem === "kill_curve" || stem === "death_times") {
+  if (["survival_curve", "kill_curve", "death_times", "pi_threshold_curve"].includes(stem)) {
     return "viability";
   }
   if (stem.includes("_vs_")) return "parameters-comparison";

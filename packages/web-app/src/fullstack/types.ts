@@ -155,6 +155,7 @@ export const MetadataFormSchema = Schema.Struct({
   samples: Schema.Array(MetadataSampleSchema),
   segmentationChannel: Schema.String,
   signalChannel: Schema.String,
+  piIntensityThreshold: Schema.String,
   analysis: Schema.NullOr(AssayAnalysisConfigSchema),
   positionIndexVersion: Schema.NullOr(Schema.Int),
 });
@@ -435,6 +436,20 @@ export interface AnalysisManifest {
   readonly workspacePath: string;
   readonly files: ReadonlyArray<AnalysisFile>;
 }
+
+export const ExcludedRoiSchema = Schema.Struct({
+  sample: Schema.String,
+  pos: Schema.Int,
+  roi: Schema.Int,
+  reason: Schema.optional(Schema.String),
+});
+export type ExcludedRoi = typeof ExcludedRoiSchema.Type;
+
+export const ExcludedRoisDocumentSchema = Schema.Struct({
+  version: Schema.Literal(1),
+  excluded: Schema.Array(ExcludedRoiSchema),
+});
+export type ExcludedRoisDocument = typeof ExcludedRoisDocumentSchema.Type;
 
 export interface TaskWorkProgress {
   readonly completed: number;

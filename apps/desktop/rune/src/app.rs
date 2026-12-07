@@ -259,6 +259,7 @@ impl Desktop {
                 if let Some(document) = self.metadata.document.clone() {
                     self.metadata
                         .accept_document(self.metadata.load_token, document);
+                    self.inspect_metadata_source();
                 } else {
                     self.metadata.reset();
                 }
@@ -520,6 +521,7 @@ impl Desktop {
             }
         };
         if self.route() == Route::Metadata && self.metadata.apply_source(&source) {
+            self.inspect_metadata_source();
             return;
         }
         self.workspace.choose_source(source);
@@ -560,6 +562,15 @@ impl Desktop {
                 json: self.metadata.draft.text.clone(),
             },
         );
+    }
+
+    pub fn inspect_metadata_source(&mut self) {
+        let Some(source) = self.metadata.source_to_inspect() else {
+            return;
+        };
+        let token = self.token();
+        self.metadata.begin_inspection(token, source.clone());
+        self.submit(token, Op::InspectMetadataSource { source });
     }
 
     // -- Align -------------------------------------------------------------
@@ -616,6 +627,7 @@ impl Desktop {
     }
 
     fn load_align_frame(&mut self) {
+        self.align.sync_drift_fields();
         let Some(source) = self.align.source.clone() else {
             return;
         };
@@ -637,12 +649,15 @@ impl Desktop {
     }
 
     pub fn detect_align_grid(&mut self) {
+        if !self.align.can_detect_grid() {
+            return;
+        }
         let Some(source) = self.align.source.clone() else {
-            self.align.detection_error = Some("No acquisition source is selected.".to_string());
             return;
         };
         let token = self.token();
         self.align.detection_token = token;
+        self.align.detection_time = self.align.time;
         self.align.detection_error = None;
         let input = lisca_native::DetectGridInputV1 {
             source,
@@ -656,22 +671,38 @@ impl Desktop {
     }
 
     pub fn save_alignment(&mut self) {
-        if self.align.saving {
+        if !self.align.can_save_grid() {
             return;
         }
         let Some(workspace) = self.workspace_path() else {
             return;
         };
         let Some(input) = self.align.save_input(&workspace) else {
-            self.align.save_error = Some("Detect a lattice before saving alignment.".to_string());
+            self.align.save_error =
+                Some("Detect or load a lattice before saving alignment.".to_string());
             return;
         };
+        let frame_size = self
+            .align
+            .frame
+            .as_ref()
+            .map(|frame| (frame.width, frame.height));
+        let shift = self.align.bbox_shift();
+        let reuse_bbox = self.align.detection.is_none();
         let token = self.token();
         self.align.save_token = token;
         self.align.save_error = None;
         self.align.saving = true;
         self.align.submitted_revision = self.align.revision;
-        self.submit(token, Op::SaveBbox { input });
+        self.submit(
+            token,
+            Op::SaveBbox {
+                input,
+                reuse_bbox,
+                frame_size,
+                shift,
+            },
+        );
     }
 
     pub fn load_saved_align(&mut self) {
@@ -680,7 +711,11 @@ impl Desktop {
         };
         match self.core.load_align_state(&workspace, self.align.pos) {
             Ok(saved) => {
+                let changed = self.align.saved_state != saved;
                 self.align.saved_state = saved;
+                if changed {
+                    self.align.sync_drift_fields();
+                }
                 self.align.save_error = None;
             }
             Err(error) => self.align.save_error = Some(error.to_string()),
@@ -1454,9 +1489,16 @@ impl Desktop {
                 }
             },
             ReplyKind::Assay(result) => match result {
-                Ok(document) => self.metadata.accept_document(token, document),
+                Ok(document) => {
+                    let accepted = self.metadata.accept_document(token, document);
+                    if accepted {
+                        self.inspect_metadata_source();
+                    }
+                    accepted
+                }
                 Err(error) => self.metadata.accept_load_error(token, error.to_string()),
             },
+            ReplyKind::MetadataSource(result) => self.metadata.accept_inspection(token, result),
             ReplyKind::SaveAssay(result) => match result {
                 Ok(saved) => {
                     let accepted = self.metadata.accept_saved(token, saved);
@@ -1497,6 +1539,7 @@ impl Desktop {
                         if let Some(time) = start_time {
                             self.align.time = time;
                         }
+                        self.align.sync_drift_fields();
                     }
                     accepted
                 }

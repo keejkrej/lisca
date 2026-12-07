@@ -31,7 +31,16 @@ pub fn run_sync(workspace: &Path, assay_json: &AssayJsonFile) -> Result<(), Stri
     )
     .ok_or_else(|| "invalid interval.value/unit in assay.json".to_string())?;
     let mapping = build_sample_mapping(assay_json)?;
-    lisca_killing::run_death_reporter_pipeline(workspace, &to_killing_mapping(&mapping), interval)
+    lisca_killing::run_death_reporter_pipeline_with_threshold(
+        workspace,
+        &to_killing_mapping(&mapping),
+        interval,
+        pi_intensity_threshold(assay_json),
+    )
+}
+
+pub fn pi_intensity_threshold(assay: &AssayJsonFile) -> Option<f64> {
+    assay.analysis.as_ref()?.pi_intensity_threshold
 }
 
 pub fn run_position_traces(
@@ -46,8 +55,23 @@ pub fn run_plot_traces_stage(
     workspace: &Path,
     mapping: &SampleMapping,
     interval: f64,
+    threshold: Option<f64>,
 ) -> Result<(), String> {
-    lisca_killing::run_plot_traces(workspace, &to_killing_mapping(mapping), interval, None)
+    lisca_killing::run_plot_traces_with_threshold(
+        workspace,
+        &to_killing_mapping(mapping),
+        interval,
+        threshold,
+    )
+}
+
+pub fn run_threshold_curve_stage(
+    workspace: &Path,
+    mapping: &SampleMapping,
+    interval: f64,
+    threshold: Option<f64>,
+) -> Result<(), String> {
+    lisca_killing::run_threshold_curve(workspace, &to_killing_mapping(mapping), interval, threshold)
 }
 
 pub fn run_viability_stage(

@@ -6,6 +6,8 @@ pub mod array;
 #[cfg(feature = "app")]
 pub mod assays;
 #[cfg(feature = "app")]
+pub mod excluded_rois;
+#[cfg(feature = "app")]
 mod output;
 #[cfg(feature = "app")]
 pub mod position_index;

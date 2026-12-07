@@ -227,8 +227,9 @@ def _write_index(
             for bbox in bboxes
         ],
     }
-    (output_dir / INDEX_JSON).write_text(
-        json.dumps(index, indent=2) + "\n", encoding="utf-8"
+    payload = json.dumps(index, indent=2) + "\n"
+    _retry_fs(
+        lambda: (output_dir / INDEX_JSON).write_text(payload, encoding="utf-8")
     )
 
 
@@ -333,7 +334,7 @@ def _discard_open_roi_writers(
 
 def _open_roi_writer(output_dir: Path, bbox: RoiBbox) -> tifffile.TiffWriter:
     path = output_dir / f"Roi{bbox.roi}.tif"
-    return tifffile.TiffWriter(path, append=path.is_file())
+    return _retry_fs(lambda: tifffile.TiffWriter(path, append=path.is_file()))
 
 
 def _write_frame_crops_in_batches(
@@ -441,7 +442,11 @@ def _write_roi_tiffs_frame_major(
                     writers.append(
                         (
                             bbox,
-                            tifffile.TiffWriter(output_dir / f"Roi{bbox.roi}.tif"),
+                            _retry_fs(
+                                lambda b=bbox: tifffile.TiffWriter(
+                                    output_dir / f"Roi{b.roi}.tif"
+                                )
+                            ),
                         )
                     )
             except OSError as exc:
@@ -531,9 +536,9 @@ def _crop_position_with_reader(
         return read_frame(p, t, c, z)
 
     roi_parent = output_dir.parent
-    roi_parent.mkdir(parents=True, exist_ok=True)
+    _retry_fs(lambda: roi_parent.mkdir(parents=True, exist_ok=True))
     staging_dir = roi_parent / f".Pos{pos}.crop-{uuid4()}"
-    staging_dir.mkdir(parents=True, exist_ok=False)
+    _retry_fs(lambda: staging_dir.mkdir(parents=True, exist_ok=False))
 
     total_frames = len(time_indices) * len(channel_indices) * len(z_indices)
     frames_done = 0

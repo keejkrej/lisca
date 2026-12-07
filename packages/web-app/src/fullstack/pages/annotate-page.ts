@@ -2,6 +2,8 @@ import { Command, Component, Router, Subscription } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Button } from "@lisca/ui/button";
 import {
+  AnnotationComparisonGrid,
+  AnnotationComparisonToolbar,
   AnnotationControlRail,
   AnnotationToolGrid,
   buildAnnotationToolActions,
@@ -13,7 +15,7 @@ import {
 } from "@lisca/instrument";
 import { ModalScrim, PanelSection, RailControlStack } from "@lisca/ui/patterns";
 import { StageCanvas, ViewportCard } from "@lisca/ui/shell";
-import { contrastForFrameChange, selectedIndex } from "@lisca/utils";
+import { contrastForFrameChange, deriveAutoContrast, selectedIndex } from "@lisca/utils";
 import { Effect, Option, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 
@@ -23,11 +25,18 @@ import {
   AnnotationSelectionSchema,
   AnnotationSnapshotSchema,
   AnnotationToolSchema,
+  ComparisonColumnsSchema,
   PendingAnnotationNavigation,
   type AnnotateMessage as AnnotateMessageType,
 } from "../annotate-messages";
 import { SaveAnnotationLabels, SaveRoiAnnotation, SmartSegment } from "../annotate-commands";
 import { ReadAnnotationLabels, ReadRoiWorkspace } from "../annotate-queries";
+import {
+  annotationComparisonPage,
+  comparisonContrastFrame,
+  subscribeAnnotationComparison,
+  type AnnotationComparisonTile,
+} from "../annotation-comparison";
 import { FullstackApi } from "../api";
 import { ProductExpertMode, ProductShell } from "../components/product-shell";
 import { AnnotationCanvas } from "../instrument";
@@ -59,6 +68,13 @@ const AnnotateModelSchema = Schema.Struct({
   opacity: Schema.Number,
   contrast: Schema.NullOr(Schema.Struct({ min: Schema.Number, max: Schema.Number })),
   contrastLocked: Schema.Boolean,
+  comparing: Schema.Boolean,
+  comparisonColumns: ComparisonColumnsSchema,
+  comparisonPage: Schema.NullOr(Schema.Number),
+  comparisonRevision: Schema.Number,
+  comparisonResult: Schema.NullOr(
+    Schema.Struct({ key: Schema.String, tiles: Schema.Array(Schema.Unknown) }),
+  ),
   mask: Schema.Unknown,
   history: Schema.Array(AnnotationSnapshotSchema),
   future: Schema.Array(AnnotationSnapshotSchema),
@@ -102,8 +118,26 @@ const currentAnnotation = (model: AnnotateModel) => ({
   mask: model.mask,
 });
 
-const chooseFrame = (model: AnnotateModel, frame: typeof AnnotationSelectionSchema.Type) => ({
+const comparisonPageFor = (scan: RoiWorkspaceScan, model: AnnotateModel) => {
+  const page = annotationComparisonPage(scan, model, model.comparisonColumns, model.comparisonPage);
+  return { ...page, key: `${model.comparisonRevision}:${page.key}` };
+};
+
+const currentComparisonTiles = (model: AnnotateModel, key: string) =>
+  model.comparisonResult?.key === key
+    ? (model.comparisonResult.tiles as readonly AnnotationComparisonTile[])
+    : undefined;
+
+const closeComparison = { comparing: false, comparisonResult: null };
+
+const chooseFrame = (
+  model: AnnotateModel,
+  frame: typeof AnnotationSelectionSchema.Type,
+  openEditor = false,
+) => ({
   ...frame,
+  ...(openEditor ? closeComparison : {}),
+  comparisonPage: frame.pos === model.pos && frame.roi === model.roi ? model.comparisonPage : null,
   frame: null,
   contrast: contrastForFrameChange(
     model.contrast,
@@ -155,6 +189,11 @@ export const AnnotateWorkspaceNoDeps = Html.component({
       opacity: 0.45,
       contrast: null,
       contrastLocked: false,
+      comparing: false,
+      comparisonColumns: 5,
+      comparisonPage: null,
+      comparisonRevision: 0,
+      comparisonResult: null,
       mask: emptyMask(null),
       history: [],
       future: [],
@@ -174,7 +213,7 @@ export const AnnotateWorkspaceNoDeps = Html.component({
     };
   },
   update: {
-    SelectionChanged: ($, { pos, roi, channel, time, z }) => {
+    SelectionChanged: ($, { pos, roi, channel, time, z, openEditor = false }) => {
       if ($.model.saving || $.model.smartLoading) return $.model;
       const current = $.model;
       if (
@@ -184,12 +223,21 @@ export const AnnotateWorkspaceNoDeps = Html.component({
         time === current.time &&
         z === current.z
       )
-        return current;
+        return openEditor ? $.evolve(closeComparison) : current;
       const frame = { pos, roi, channel, time, z };
       return current.annotationDirty
-        ? $.evolve({ pending: { kind: "frame" as const, frame } })
-        : $.evolve(chooseFrame(current, frame));
+        ? $.evolve({ pending: { kind: "frame" as const, frame, openEditor } })
+        : $.evolve(chooseFrame(current, frame, openEditor));
     },
+    ComparisonToggled: ($, { pressed }) =>
+      pressed ? $.evolve({ comparing: true }) : $.evolve(closeComparison),
+    ComparisonSizeChanged: ($, { columns }) =>
+      $.evolve({ comparisonColumns: columns, comparisonPage: null }),
+    ComparisonPageChanged: ($, { page }) => $.evolve({ comparisonPage: page }),
+    ComparisonLoaded: ($, { key, tiles }) =>
+      $.model.comparing && key === comparisonPageFor($.props.scan as RoiWorkspaceScan, $.model).key
+        ? $.evolve({ comparisonResult: { key, tiles } })
+        : $.model,
     PageRequested: ($, { route }) =>
       $.model.annotationDirty || $.model.saving || $.model.smartLoading
         ? $.evolve({ pending: { kind: "page" as const, route } })
@@ -199,7 +247,7 @@ export const AnnotateWorkspaceNoDeps = Html.component({
       const pending = $.model.pending;
       if (pending === null || $.model.saving || $.model.smartLoading) return $.model;
       return pending.kind === "frame"
-        ? $.evolve(chooseFrame($.model, pending.frame))
+        ? $.evolve(chooseFrame($.model, pending.frame, pending.openEditor))
         : $.evolve({ pending: null, leaveApproved: true }).run(
             Router.push(FullstackRoute, pending.route).pipe(
               Command.map(() => AnnotateMessage.LeaveFinished()),
@@ -297,15 +345,22 @@ export const AnnotateWorkspaceNoDeps = Html.component({
     SetOpacity: ($, { opacity }) => $.evolve({ opacity: Math.min(1, Math.max(0, opacity)) }),
     SetContrast: ($, { contrast, lock }) =>
       $.evolve({ contrast, contrastLocked: lock || $.model.contrastLocked }),
-    SetContrastLocked: ($, { locked }) =>
-      $.evolve({
+    SetContrastLocked: ($, { locked }) => {
+      const { model } = $;
+      const frame = model.comparing
+        ? comparisonContrastFrame(
+            currentComparisonTiles(
+              model,
+              comparisonPageFor($.props.scan as RoiWorkspaceScan, model).key,
+            ) ?? [],
+            model.contrast,
+          )
+        : frameDisplay(model.frame as LoadedFrame | null);
+      return $.evolve({
         contrastLocked: locked,
-        contrast: contrastForFrameChange(
-          $.model.contrast,
-          locked,
-          frameDisplay($.model.frame as LoadedFrame | null),
-        ),
-      }),
+        contrast: contrastForFrameChange(model.contrast, locked, frame),
+      });
+    },
     SetActiveLabel: ($, { labelId }) => $.evolve({ activeLabelId: labelId }),
     LabelDialogChanged: ($, { open }) => $.evolve({ labelDialogOpen: open, labelError: null }),
     SaveLabelsRequested: ($, { labels }) =>
@@ -353,11 +408,12 @@ export const AnnotateWorkspaceNoDeps = Html.component({
         annotationDirty: false,
         saved: currentAnnotation($.model),
         pending: null,
+        comparisonRevision: $.model.comparisonRevision + 1,
         notice: "Annotation saved.",
       });
       if (pending === null) return update;
       return pending.kind === "frame"
-        ? update.evolve(chooseFrame($.model, pending.frame))
+        ? update.evolve(chooseFrame($.model, pending.frame, pending.openEditor))
         : update.run(Router.push(FullstackRoute, pending.route).pipe(Command.asNoop));
     },
     AnnotationFailed: ($, { reason }) => $.evolve({ saving: false, notice: reason }),
@@ -429,6 +485,10 @@ export const AnnotateWorkspaceNoDeps = Html.component({
   },
   subscriptions: ($) => [
     ...($.model.annotationDirty && !$.model.leaveApproved ? guardUnsavedEdits("annotation") : []),
+    subscribeAnnotationComparison(
+      $.props.workspacePath,
+      $.model.comparing ? comparisonPageFor($.props.scan as RoiWorkspaceScan, $.model) : null,
+    ),
     Subscription.make(
       "annotate-frame",
       [
@@ -440,41 +500,30 @@ export const AnnotateWorkspaceNoDeps = Html.component({
         $.model.z,
       ] as const,
       ([workspacePath, pos, roi, channel, time, z]) =>
-        Stream.unwrap(
+        Stream.fromEffect(
           Effect.gen(function* () {
             const api = yield* FullstackApi;
             const frame = { pos, roi, channel, time, z };
-            return Stream.fromEffect(
-              Effect.all([
-                api.loadRoiFrame(workspacePath, frame),
-                api.loadRoiAnnotation(workspacePath, frame),
-              ]),
-            ).pipe(
-              Stream.flatMap(([loadedFrame, loadedAnnotation]) =>
-                Stream.fromEffect(
-                  Effect.promise(async () => {
-                    const mask = loadedAnnotation.mask;
-                    const rawMask =
-                      mask === undefined
-                        ? null
-                        : mask.format === "png"
-                          ? await decodeMaskPng(mask.bytes, mask.width, mask.height)
-                          : mask.bytes;
-                    return [
-                      AnnotateMessage.FrameLoaded({ frame: loadedFrame }),
-                      AnnotateMessage.AnnotationLoaded({
-                        annotation: loadedAnnotation.annotation,
-                        mask: rawMask,
-                      }),
-                    ];
-                  }),
-                ).pipe(Stream.flatMap((messages) => Stream.fromIterable(messages))),
-              ),
-              Stream.catch((error) =>
-                Stream.make(AnnotateMessage.LoadFailed({ reason: error.reason })),
-              ),
-            );
+            const loadedFrame = yield* api.loadRoiFrame(workspacePath, frame);
+            const loadedAnnotation = yield* api.loadRoiAnnotation(workspacePath, frame);
+            const mask = loadedAnnotation.mask;
+            const rawMask =
+              mask?.format === "png"
+                ? yield* Effect.promise(() => decodeMaskPng(mask.bytes, mask.width, mask.height))
+                : (mask?.bytes ?? null);
+            return [
+              AnnotateMessage.FrameLoaded({ frame: loadedFrame }),
+              AnnotateMessage.AnnotationLoaded({
+                annotation: loadedAnnotation.annotation,
+                mask: rawMask,
+              }),
+            ];
           }),
+        ).pipe(
+          Stream.flatMap((messages) => Stream.fromIterable(messages)),
+          Stream.catch((error) =>
+            Stream.make(AnnotateMessage.LoadFailed({ reason: error.reason })),
+          ),
         ),
     ),
   ],
@@ -483,6 +532,10 @@ export const AnnotateWorkspaceNoDeps = Html.component({
     const position = scan.positions.find((entry) => entry.pos === model.pos);
     const roi = position?.rois.find((entry) => entry.roi === model.roi);
     const frame = frameDisplay(model.frame as LoadedFrame | null, model.contrast);
+    const comparison = model.comparing ? comparisonPageFor(scan, model) : null;
+    const tiles = comparison === null ? undefined : currentComparisonTiles(model, comparison.key);
+    const contrastFrame =
+      comparison === null ? frame : comparisonContrastFrame(tiles ?? [], model.contrast);
     const mask = model.mask as Uint8Array;
     const labels = model.labels as ReadonlyArray<AnnotationLabel>;
     const busy = frame === null || model.saving || model.smartLoading;
@@ -530,40 +583,101 @@ export const AnnotateWorkspaceNoDeps = Html.component({
         showExpert: true,
         onNavigate: (route) => AnnotateMessage.PageRequested({ route }),
         main: ViewportCard(h, {
-          children: StageCanvas(h, {
-            captionLeft:
-              roi === undefined ? "No ROI selected" : `ROI ${roi.roi} · Channel ${model.channel}`,
-            captionRight: roi === undefined ? "No frame" : `${roi.w} × ${roi.h} px`,
-            notice: h.div.class("contents").children(
-              h.span.class("sr-only").attr("data-testid", "annotate-status").children(model.notice),
-              transientNotice === undefined
-                ? undefined
-                : CanvasToastStack(h, {
-                    messages: [{ text: transientNotice }],
-                  }),
-            ),
-            children: AnnotationCanvas(h, {
-              key: "annotation-canvas",
-              class: "h-full w-full",
-              frame,
-              labels,
-              mask,
-              activeLabelId: model.activeLabelId,
-              tool: model.tool,
-              brushSize: model.brushSize,
-              overlayOpacity: model.opacity,
-              disabled: busy || !segmentation,
-              emptyText: "Loading ROI frame…",
-              smartSegmentPrompts: (model.smartPrompts as readonly SmartSegmentPoint[]).map(
-                (point) => ({ x: point.x, y: point.y, label: point.label === 0 ? 0 : 1 }),
-              ),
-              onMaskCommit: (next) => AnnotateMessage.MaskCommitted({ mask: next }),
-              onSmartSegmentClick: ({ x, y, negative }) =>
-                AnnotateMessage.SmartPromptClicked({ x, y, negative }),
-              onSmartEraseClick: ({ x, y }) =>
-                AnnotateMessage.SmartPromptClicked({ x, y, negative: true }),
+          children: [
+            AnnotationComparisonToolbar(h, {
+              disabled: model.saving || model.smartLoading,
+              columns: model.comparisonColumns,
+              page:
+                comparison === null
+                  ? null
+                  : {
+                      first: comparison.start + 1,
+                      last: comparison.start + comparison.frames.length,
+                      total: comparison.total,
+                      previous:
+                        comparison.page > 0
+                          ? AnnotateMessage.ComparisonPageChanged({ page: comparison.page - 1 })
+                          : undefined,
+                      next:
+                        comparison.page < comparison.lastPage
+                          ? AnnotateMessage.ComparisonPageChanged({ page: comparison.page + 1 })
+                          : undefined,
+                    },
+              onToggle: (pressed) => AnnotateMessage.ComparisonToggled({ pressed }),
+              onSizeChange: (columns) => AnnotateMessage.ComparisonSizeChanged({ columns }),
             }),
-          }),
+            StageCanvas(h, {
+              captionLeft:
+                comparison !== null
+                  ? `Frame ${model.time} · Channel ${model.channel}`
+                  : roi === undefined
+                    ? "No ROI selected"
+                    : `ROI ${roi.roi} · Channel ${model.channel}`,
+              captionRight:
+                comparison !== null
+                  ? `Z ${model.z}`
+                  : roi === undefined
+                    ? "No frame"
+                    : `${roi.w} × ${roi.h} px`,
+              notice: h.div.class("contents").children(
+                h.span
+                  .class("sr-only")
+                  .attr("data-testid", "annotate-status")
+                  .children(model.notice),
+                transientNotice === undefined
+                  ? undefined
+                  : CanvasToastStack(h, {
+                      messages: [{ text: transientNotice }],
+                    }),
+              ),
+              children:
+                comparison !== null
+                  ? AnnotationComparisonGrid(h, {
+                      columns: model.comparisonColumns,
+                      contrast: model.contrast ?? deriveAutoContrast(contrastFrame),
+                      cells: comparison.frames.map((index, i) => {
+                        const tile = tiles?.[i];
+                        const label = labels.find(({ id }) => id === tile?.labelId);
+                        return {
+                          pos: index.pos,
+                          roi: index.roi,
+                          selected: index.pos === model.pos && index.roi === model.roi,
+                          loading: tile === undefined,
+                          frame: tile?.frame ?? null,
+                          label,
+                          labelText:
+                            tile === undefined
+                              ? "Loading label…"
+                              : tile.labelUnavailable
+                                ? "Label unavailable"
+                                : (label?.name ?? tile.labelId ?? "Unlabeled"),
+                          open: AnnotateMessage.SelectionChanged({ ...index, openEditor: true }),
+                        };
+                      }),
+                    })
+                  : AnnotationCanvas(h, {
+                      key: "annotation-canvas",
+                      class: "h-full w-full",
+                      frame,
+                      labels,
+                      mask,
+                      activeLabelId: model.activeLabelId,
+                      tool: model.tool,
+                      brushSize: model.brushSize,
+                      overlayOpacity: model.opacity,
+                      disabled: busy || !segmentation,
+                      emptyText: "Loading ROI frame…",
+                      smartSegmentPrompts: (model.smartPrompts as readonly SmartSegmentPoint[]).map(
+                        (point) => ({ x: point.x, y: point.y, label: point.label === 0 ? 0 : 1 }),
+                      ),
+                      onMaskCommit: (next) => AnnotateMessage.MaskCommitted({ mask: next }),
+                      onSmartSegmentClick: ({ x, y, negative }) =>
+                        AnnotateMessage.SmartPromptClicked({ x, y, negative }),
+                      onSmartEraseClick: ({ x, y }) =>
+                        AnnotateMessage.SmartPromptClicked({ x, y, negative: true }),
+                    }),
+            }),
+          ],
         }),
         right: [
           RoiFrameNavigation(h, {
@@ -586,97 +700,101 @@ export const AnnotateWorkspaceNoDeps = Html.component({
             ariaLabel: "Contrast",
             contrast: model.contrast,
             contrastLocked: model.contrastLocked,
-            disabled: frame === null,
-            frame,
+            disabled: contrastFrame === null,
+            frame: contrastFrame,
             role: "region",
             sectionAppearance: "rail",
             onContrastChange: (contrast, options) =>
               AnnotateMessage.SetContrast({ contrast, lock: options?.lock ?? false }),
             onContrastLockedChange: (locked) => AnnotateMessage.SetContrastLocked({ locked }),
           }),
-          h.div.class("contents").children(
-            AnnotationControlRail<AnnotateMessageType>(h, {
-              key: "annotate-controls",
-              insertAfterMode: segmentation
-                ? PanelSection(h, {
-                    key: "annotate-tool",
-                    appearance: "rail",
-                    title: "Tool",
-                    children: AnnotationToolGrid(h, {
-                      key: "annotation-tools",
-                      layout: "rail",
-                      canEditTools: !busy,
-                      shortcutsEnabled: !busy,
-                      toolActions: buildAnnotationToolActions(model.tool, () => {}, busy, {
-                        viewable: frame !== null,
+          !model.comparing &&
+            h.div.class("contents").children(
+              AnnotationControlRail<AnnotateMessageType>(h, {
+                key: "annotate-controls",
+                insertAfterMode: segmentation
+                  ? PanelSection(h, {
+                      key: "annotate-tool",
+                      appearance: "rail",
+                      title: "Tool",
+                      children: AnnotationToolGrid(h, {
+                        key: "annotation-tools",
+                        layout: "rail",
+                        canEditTools: !busy,
+                        shortcutsEnabled: !busy,
+                        toolActions: buildAnnotationToolActions(model.tool, () => {}, busy, {
+                          viewable: frame !== null,
+                        }),
+                        onSelectTool: (tool) => AnnotateMessage.SetTool({ tool }),
                       }),
-                      onSelectTool: (tool) => AnnotateMessage.SetTool({ tool }),
-                    }),
-                  })
-                : undefined,
-              activeLabelId: model.activeLabelId,
-              annotation: {
-                current: { classificationLabelId: model.classificationLabelId, mask },
-                dirty: model.annotationDirty && !model.saving && !model.smartLoading,
-                canUndo: model.history.length > 0 && !busy,
-                canRedo: model.future.length > 0 && !busy,
-                undo: AnnotateMessage.Undo(),
-                redo: AnnotateMessage.Redo(),
-                discard: AnnotateMessage.Discard(),
-                commit: (annotation) => AnnotateMessage.AnnotationCommitted(annotation),
-              },
-              brushSize: model.brushSize,
-              canEdit: !busy,
-              frame,
-              labels,
-              mode: model.mode,
-              openLabelDialog: AnnotateMessage.LabelDialogChanged({ open: true }),
-              overlayOpacity: model.opacity,
-              sectionAppearance: "rail",
-              setActiveLabelId: (labelId) => AnnotateMessage.SetActiveLabel({ labelId }),
-              setBrushSize: (size) => AnnotateMessage.SetBrush({ size }),
-              setMode: (mode) => AnnotateMessage.SetMode({ mode }),
-              setOverlayOpacity: (opacity) => AnnotateMessage.SetOpacity({ opacity }),
-              workspacePath: h.props.workspacePath,
-            }),
-          ),
-          PanelSection(h, {
-            key: "annotate-actions",
-            appearance: "rail",
-            title: "Action",
-            children: RailControlStack(h).children(
-              Button(h, {
-                ariaLabel: "Save annotation",
-                class: "w-full justify-center",
-                disabled: busy || !model.annotationDirty,
-                size: "sm",
-                variant: "outline",
-                onPress: AnnotateMessage.SaveRequested(),
-              }).children("Save"),
-              Button(h, {
-                class: "w-full justify-center",
-                size: "sm",
-                variant: "outline",
-                disabled: busy || previous === undefined,
-                onPress: previous === undefined ? undefined : selectFrame(previous),
-              }).children("Back"),
-              Button(h, {
-                class: "w-full justify-center",
-                size: "sm",
-                variant: "outline",
-                disabled: busy || next === undefined,
-                onPress: next === undefined ? undefined : selectFrame(next),
-              }).children("Next"),
-              Button(h, {
-                class: "w-full justify-center",
-                size: "sm",
-                disabled: busy,
-                onPress: AnnotateMessage.PageRequested({
-                  route: FullstackRoute.Analysis({ search: { workspace: h.props.workspacePath } }),
-                }),
-              }).children("Analyze"),
+                    })
+                  : undefined,
+                activeLabelId: model.activeLabelId,
+                annotation: {
+                  current: { classificationLabelId: model.classificationLabelId, mask },
+                  dirty: model.annotationDirty && !model.saving && !model.smartLoading,
+                  canUndo: model.history.length > 0 && !busy,
+                  canRedo: model.future.length > 0 && !busy,
+                  undo: AnnotateMessage.Undo(),
+                  redo: AnnotateMessage.Redo(),
+                  discard: AnnotateMessage.Discard(),
+                  commit: (annotation) => AnnotateMessage.AnnotationCommitted(annotation),
+                },
+                brushSize: model.brushSize,
+                canEdit: !busy,
+                frame,
+                labels,
+                mode: model.mode,
+                openLabelDialog: AnnotateMessage.LabelDialogChanged({ open: true }),
+                overlayOpacity: model.opacity,
+                sectionAppearance: "rail",
+                setActiveLabelId: (labelId) => AnnotateMessage.SetActiveLabel({ labelId }),
+                setBrushSize: (size) => AnnotateMessage.SetBrush({ size }),
+                setMode: (mode) => AnnotateMessage.SetMode({ mode }),
+                setOverlayOpacity: (opacity) => AnnotateMessage.SetOpacity({ opacity }),
+                workspacePath: h.props.workspacePath,
+              }),
             ),
-          }),
+          !model.comparing &&
+            PanelSection(h, {
+              key: "annotate-actions",
+              appearance: "rail",
+              title: "Action",
+              children: RailControlStack(h).children(
+                Button(h, {
+                  ariaLabel: "Save annotation",
+                  class: "w-full justify-center",
+                  disabled: busy || !model.annotationDirty,
+                  size: "sm",
+                  variant: "outline",
+                  onPress: AnnotateMessage.SaveRequested(),
+                }).children("Save"),
+                Button(h, {
+                  class: "w-full justify-center",
+                  size: "sm",
+                  variant: "outline",
+                  disabled: busy || previous === undefined,
+                  onPress: previous === undefined ? undefined : selectFrame(previous),
+                }).children("Back"),
+                Button(h, {
+                  class: "w-full justify-center",
+                  size: "sm",
+                  variant: "outline",
+                  disabled: busy || next === undefined,
+                  onPress: next === undefined ? undefined : selectFrame(next),
+                }).children("Next"),
+                Button(h, {
+                  class: "w-full justify-center",
+                  size: "sm",
+                  disabled: busy,
+                  onPress: AnnotateMessage.PageRequested({
+                    route: FullstackRoute.Analysis({
+                      search: { workspace: h.props.workspacePath },
+                    }),
+                  }),
+                }).children("Analyze"),
+              ),
+            }),
         ],
       }),
       LabelCreationDialog<AnnotateMessageType>(h, {

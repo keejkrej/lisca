@@ -407,6 +407,27 @@ fn analysis_step(
     .with_dependencies(dependencies)
 }
 
+/// The one exclusion gate in every assay DAG: after the per-Position
+/// measurement steps, before every summary/plot step. It drops excluded-ROI
+/// rows from the `analysis/Pos{n}/` CSVs all downstream stages read, so a
+/// rerun omits those ROIs from summaries, XLSX packs, and replots. Without
+/// an `analysis/excluded-rois.json` it is a no-op.
+fn apply_exclusions_step(
+    prefix: &str,
+    workspace: PathBuf,
+    mapping: Arc<lisca::analysis::sample::SampleMapping>,
+    dependencies: Vec<String>,
+) -> StepSpec {
+    analysis_step(
+        format!("{prefix}/apply-exclusions"),
+        dependencies,
+        Arc::new(move || {
+            lisca::analysis::excluded_rois::apply_to_workspace(&workspace, &mapping)
+                .map(|_dropped| ())
+        }),
+    )
+}
+
 /// Build the DAG for whichever assay the workspace declares.
 pub fn build_analysis_task(
     scheduler: &TaskScheduler,
@@ -502,11 +523,20 @@ fn build_transfection_task(
         steps.push(traces);
     }
 
+    let apply_exclusions = apply_exclusions_step(
+        "analysis/transfection",
+        workspace.clone(),
+        mapping.clone(),
+        trace_ids.clone(),
+    );
+    let apply_exclusions_id = apply_exclusions.step_id().to_string();
+    steps.push(apply_exclusions);
+
     let plot_traces_workspace = workspace.clone();
     let plot_traces_mapping = mapping.clone();
     let plot_traces = analysis_step(
         "analysis/transfection/plot-traces",
-        trace_ids.clone(),
+        vec![apply_exclusions_id.clone()],
         Arc::new(move || {
             transfection::publish_sample_traces_xlsx(&plot_traces_workspace, &plot_traces_mapping)?;
             transfection::run_plot_traces(
@@ -523,7 +553,7 @@ fn build_transfection_task(
     let auc_workspace = workspace.clone();
     let auc = analysis_step(
         "analysis/transfection/auc",
-        trace_ids,
+        vec![apply_exclusions_id],
         Arc::new(move || transfection::run_auc(&auc_workspace, interval).map(|_| ())),
     );
     let auc_id = auc.step_id().to_string();
@@ -624,6 +654,7 @@ fn build_killing_task(
     };
     let interval = parse_interval_minutes(assay.interval.value, Some(assay.interval.unit.as_str()))
         .unwrap_or(1.0);
+    let threshold = killing::pi_intensity_threshold(&assay);
     let mut steps = Vec::new();
 
     let prepare = analysis_step(
@@ -649,13 +680,27 @@ fn build_killing_task(
         steps.push(traces);
     }
 
+    let apply_exclusions = apply_exclusions_step(
+        "analysis/killing",
+        workspace.clone(),
+        Arc::clone(&mapping),
+        trace_ids.clone(),
+    );
+    let apply_exclusions_id = apply_exclusions.step_id().to_string();
+    steps.push(apply_exclusions);
+
     let plot_traces_workspace = workspace.clone();
     let plot_traces_mapping = Arc::clone(&mapping);
     let plot_traces = analysis_step(
         "analysis/killing/plot-traces",
-        trace_ids.clone(),
+        vec![apply_exclusions_id.clone()],
         Arc::new(move || {
-            killing::run_plot_traces_stage(&plot_traces_workspace, &plot_traces_mapping, interval)
+            killing::run_plot_traces_stage(
+                &plot_traces_workspace,
+                &plot_traces_mapping,
+                interval,
+                threshold,
+            )
         }),
     );
     let plot_traces_id = plot_traces.step_id().to_string();
@@ -665,12 +710,22 @@ fn build_killing_task(
     let viability_mapping = mapping;
     let viability = analysis_step(
         "analysis/killing/viability",
-        trace_ids,
+        vec![apply_exclusions_id],
         Arc::new(move || {
             killing::run_viability_stage(&viability_workspace, &viability_mapping, interval)?;
             killing::run_plot_survival_stage(&viability_workspace, &viability_mapping, interval)?;
             killing::run_plot_kill_stage(&viability_workspace, &viability_mapping, interval)?;
-            killing::run_plot_death_times_stage(&viability_workspace, &viability_mapping, interval)
+            killing::run_plot_death_times_stage(
+                &viability_workspace,
+                &viability_mapping,
+                interval,
+            )?;
+            killing::run_threshold_curve_stage(
+                &viability_workspace,
+                &viability_mapping,
+                interval,
+                threshold,
+            )
         }),
     );
     let viability_id = viability.step_id().to_string();
@@ -765,12 +820,21 @@ fn build_engagement_task(
         steps.push(step);
     }
 
+    let apply_exclusions = apply_exclusions_step(
+        "analysis/killing-engagement",
+        workspace.clone(),
+        Arc::clone(&mapping),
+        count_ids,
+    );
+    let apply_exclusions_id = apply_exclusions.step_id().to_string();
+    steps.push(apply_exclusions);
+
     let plot_workspace = workspace.clone();
     let summary_mapping = std::sync::Arc::clone(&mapping);
     let plot_mapping = mapping;
     let plot = analysis_step(
         "analysis/killing-engagement/plot-traces",
-        count_ids,
+        vec![apply_exclusions_id],
         Arc::new(move || {
             killing_engagement::run_plot_traces(&plot_workspace, &plot_mapping, interval)
         }),
@@ -901,12 +965,21 @@ fn build_binding_task(
         steps.push(step);
     }
 
+    let apply_exclusions = apply_exclusions_step(
+        "analysis/lnp-binding",
+        workspace.clone(),
+        Arc::clone(&mapping),
+        detect_ids,
+    );
+    let apply_exclusions_id = apply_exclusions.step_id().to_string();
+    steps.push(apply_exclusions);
+
     let plot_workspace = workspace.clone();
     let summary_mapping = std::sync::Arc::clone(&mapping);
     let plot_mapping = mapping;
     let plot = analysis_step(
         "analysis/lnp-binding/plot-traces",
-        detect_ids,
+        vec![apply_exclusions_id],
         Arc::new(move || binding::run_plot_traces(&plot_workspace, &plot_mapping, interval)),
     );
     let plot_id = plot.step_id().to_string();
@@ -1126,7 +1199,15 @@ mod tests {
                         || step.step_kind == "analysis/lnp-binding/plot-traces"
                 })
                 .unwrap();
-            assert_eq!(fan_in.dependencies.len(), 2);
+            // Every summary/plot fan-in sits behind the one exclusion gate,
+            // which itself fans in on the two per-Position measurement steps.
+            let apply = detail
+                .steps
+                .iter()
+                .find(|step| step.step_kind.ends_with("/apply-exclusions"))
+                .unwrap();
+            assert_eq!(fan_in.dependencies, vec![apply.step_id.clone()]);
+            assert_eq!(apply.dependencies.len(), 2);
             if assay_id == AssayType::KillingDeathReporter {
                 assert!(detail.steps.iter().all(|step| {
                     !step.step_kind.contains("predict") && !step.step_kind.contains("clean")
@@ -1219,6 +1300,54 @@ mod tests {
         }
 
         let _ = scheduler.cancel_task(&detail.task.task_id);
+        fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[tokio::test]
+    async fn apply_exclusions_step_drops_the_excluded_roi_on_rerun() {
+        let scheduler = scheduler();
+        let workspace = graph_workspace(AssayType::Transfection);
+        // Simulate a completed measurement pass: the trace CSV a rerun's
+        // summary/plot stages will read, plus the persisted exclusion.
+        fs::create_dir_all(workspace.join("analysis/Pos0")).unwrap();
+        let csv_path = workspace.join("analysis/Pos0/ch1.csv");
+        fs::write(&csv_path, "roi,t,corrected\n0,0,1.0\n1,0,9.0\n1,1,9.5\n").unwrap();
+        fs::write(
+            workspace.join("analysis/excluded-rois.json"),
+            r#"{"version":1,"excluded":[{"sample":"sample","pos":0,"roi":1}]}"#,
+        )
+        .unwrap();
+        let assay = load_assay_json(&workspace).unwrap();
+        let mapping = Arc::new(
+            lisca::analysis::sample::build_sample_mapping(&assay).expect("sample mapping"),
+        );
+        let step = apply_exclusions_step(
+            "analysis/transfection",
+            workspace.clone(),
+            mapping,
+            Vec::new(),
+        );
+        let detail = scheduler
+            .submit(TaskSpec::new(
+                "analysis/transfection",
+                workspace.to_string_lossy(),
+                true,
+                vec![step],
+            ))
+            .expect("exclusion task should submit");
+        for _ in 0..100 {
+            let current = scheduler.task(&detail.task.task_id).expect("task detail");
+            if current.task.status.is_terminal() {
+                assert_eq!(current.task.status, TaskStatusV1::Completed);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            fs::read_to_string(&csv_path).unwrap(),
+            "roi,t,corrected\n0,0,1.0\n",
+            "excluded ROI 1 must be gone from the CSV summaries/replots read"
+        );
         fs::remove_dir_all(workspace).unwrap();
     }
 }

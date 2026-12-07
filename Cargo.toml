@@ -44,7 +44,7 @@ walkdir = "2.5"
 uuid = { version = "1", features = ["v4"] }
 csv = "1.3"
 rayon = "1.10"
-mplot = { git = "https://github.com/keejkrej/mplot-rs", rev = "8a596cdcb0f45eb1d48252b5c36c5d68ebfc2842", version = "1.0.0" }
+mplot = { git = "https://github.com/keejkrej/mplot-rs", rev = "83081b15bcb7bffc0e9cea9d78eeebe85bd321d8", version = "1.0.0" }
 marray = { git = "https://github.com/keejkrej/marray-rs", rev = "af67ac2d833f55e069f286022d0a0de0b9547bfb", version = "1.0.0", default-features = false }
 lisca = { path = "crates/lisca", default-features = false }
 lisca-workspace = { path = "crates/lisca-workspace" }
@@ -53,12 +53,12 @@ lisca-control = { path = "crates/lisca-control" }
 # Transfection analysis (Otsu segment, traces, AUC, fit, plots).
 # ndarray 0.16 / imageproc 0.25 in that crate; this workspace stays on 0.17 / 0.27.
 # Call workspace-path APIs so ndarray types are not unified across the boundary.
-lisca-transfection = { git = "https://github.com/keejkrej/lisca-transfection-assay", rev = "8b439d0f4e6e90abce9386eba4dda0e3809bf294" }
+lisca-transfection = { git = "https://github.com/keejkrej/lisca-transfection-assay", rev = "4da59c7bcd44e05f5c72c0148ad962190e2800a2" }
 # Death-reporter fluorescence, viability, fluorescent engagement, and the
 # killing classifier (predict, clean, kill curve, figures).
-lisca-killing = { git = "https://github.com/keejkrej/lisca-killing-assay", rev = "28a8d88252874782aa1b28c2c438d03f1009e99b" }
+lisca-killing = { git = "https://github.com/keejkrej/lisca-killing-assay", rev = "e2daab7dd0c54b1f21d1b67eb3ad1f2bf13f4b81" }
 # LNP binding assay (Picasso spot detection + Gaussian fit, per-ROI counts, figures).
-lisca-binding = { git = "https://github.com/keejkrej/lisca-binding-assay", rev = "647db5dbca16decc1690a1b28c1499cda149fee0" }
+lisca-binding = { git = "https://github.com/keejkrej/lisca-binding-assay", rev = "83763e93eee9774d886fdbd44e032f84340c5600" }
 # Rune, the pure-Rust native UI stack for the LiSCA native shell. Same rev as every Rune Git
 # dependency and every Rune vendored patch below; `scripts/check-rune-pins.ts` guards that.
 rune = { git = "https://github.com/anomalyco/rune", rev = "a1f39c706320c8dea5d7832fb9ddd39b0a19975d", default-features = false, features = [

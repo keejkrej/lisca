@@ -23,6 +23,9 @@ path = "src/main.rs"
 rune = { workspace = true, features = ["native-file-dialog", "tooling"] }
 # The native core this shell reads, in-process. No FFI, HTTP, or Tauri boundary.
 lisca-native = { path = "../../../crates/lisca-native" }
+# Shared position encoding and bbox parsing for the desktop editors.
+lisca = { workspace = true }
+lisca-workspace = { workspace = true }
 # Typed native control register, operation catalog, and stdio MCP.
 lisca-control = { workspace = true }
 # Signed static-feed updater; canonical identity/feed stays in apps/desktop/product.json.

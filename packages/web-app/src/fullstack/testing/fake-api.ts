@@ -25,6 +25,7 @@ import {
   type RoiFrameAnnotation,
   AnnotateUnavailable,
   type AnalysisManifest,
+  type ExcludedRoisDocument,
   type TaskSummary,
   TaskUnavailable,
   type AssayDocument,
@@ -133,6 +134,8 @@ export interface FakeFullstackApi {
     readonly frame: unknown;
     readonly annotation: unknown;
   }>;
+  readonly excludedRoisSaves: ReadonlyArray<ExcludedRoisDocument>;
+  readonly excludedRois: () => ExcludedRoisDocument;
 }
 
 /**
@@ -165,6 +168,8 @@ export const fakeFullstackApi = (options?: {
     readonly frame: unknown;
     readonly annotation: unknown;
   }> = [];
+  let excludedRoisDoc: ExcludedRoisDocument = { version: 1, excluded: [] };
+  const excludedRoisSaves: ExcludedRoisDocument[] = [];
   const tasks: TaskSummary[] = [];
   const analysisFiles = [
     { kind: "csv", fileName: "traces.csv", path: `${workspacePath}/results/traces.csv` },
@@ -362,6 +367,12 @@ export const fakeFullstackApi = (options?: {
           workspacePath,
           files: analysisFiles,
         } satisfies AnalysisManifest),
+      readExcludedRois: () => Effect.succeed(excludedRoisDoc),
+      saveExcludedRois: (_path, document) => {
+        excludedRoisDoc = document;
+        excludedRoisSaves.push(document);
+        return Effect.succeed(document);
+      },
       listTasks: () => Effect.succeed(tasks),
       task: (taskId) => Effect.fail(new TaskUnavailable({ reason: `not_found: task ${taskId}` })),
       step: (stepId) => Effect.fail(new TaskUnavailable({ reason: `not_found: step ${stepId}` })),
@@ -431,5 +442,7 @@ export const fakeFullstackApi = (options?: {
     savedBbox,
     analysisRuns,
     annotationSaves,
+    excludedRoisSaves,
+    excludedRois: () => excludedRoisDoc,
   };
 };

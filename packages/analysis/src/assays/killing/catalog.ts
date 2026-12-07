@@ -35,6 +35,11 @@ export const KILLING_PLOTS: readonly KillingPlotSpec[] = [
     title: "Death time distribution",
     section: "viability",
   },
+  {
+    fileName: "pi_threshold_curve.png",
+    title: "PI threshold dead/alive counts",
+    section: "viability",
+  },
 ] as const;
 
 /** PNG artifacts for fluorescent engagement. Names stay off the death-reporter `traces.png`. */

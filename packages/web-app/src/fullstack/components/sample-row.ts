@@ -194,7 +194,7 @@ const SampleRowComponent = Html.component({
             ariaLabel: "Positions",
             disabled: h.props.positionsDisabled,
             value: model.draft,
-            placeholder: catalog === null ? "1-5, 21-25" : "Source labels",
+            placeholder: catalog === null ? "1-based: 1-5, 21-25" : "Source labels",
             onInput: (value) => SampleRowMessage.ChangedDraft({ value }),
           })
             .attr("autocomplete", "off")
@@ -207,6 +207,13 @@ const SampleRowComponent = Html.component({
                   ? SampleRowMessage.RemovedLastRange()
                   : undefined,
             ),
+          catalog === null
+            ? h.p
+                .class("text-[12px] text-muted-foreground")
+                .children(
+                  "Source not inspected yet: type one-based labels as in the file names (for example 1–5). After inspection, pick from the detected list.",
+                )
+            : undefined,
         ),
         catalog === null
           ? undefined

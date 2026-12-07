@@ -36,11 +36,13 @@ import { AsyncResult } from "effect/reactivity";
 
 import { SaveAssay } from "../commands";
 import {
+  ASSAY_TYPE,
   emptyMetadataForm,
   formFromDocument,
   formToJson,
   formWithAssayId,
   formWithDataSourcePath,
+  invalidPiIntensityThreshold,
   positionCatalogFromInspection,
   samplePositionIndices,
   sourceDescriptorFromForm,
@@ -194,6 +196,8 @@ export const MetadataEditorNoDeps = Html.component({
           })
         : $.model;
     },
+    ChangedPiIntensityThreshold: ($, { value }) =>
+      $.evolve({ form: { ...$.model.form, piIntensityThreshold: value } }),
     AddedSample: ($) => {
       const id = `sample:${$.model.nextSample}`;
       return $.evolve({
@@ -297,7 +301,7 @@ export const MetadataEditorNoDeps = Html.component({
     },
     CancelledOverwrite: ($) => $.evolve({ overwrite: null }),
     SavedAssay: ($, { document: { path, json } }) => {
-      const dirty = formToJson($.model.form) !== json;
+      const dirty = invalidPiIntensityThreshold($.model.form) || formToJson($.model.form) !== json;
       const update = $.evolve({
         status: "saved",
         notice: dirty ? "Saved assay.json. There are newer unsaved edits." : "Saved assay.json.",
@@ -328,7 +332,9 @@ export const MetadataEditorNoDeps = Html.component({
     },
     FailedSave: ($, { reason }) => $.evolve({ status: "error", notice: reason, errors: [] }),
     LeaveRequested: ($, { route }) =>
-      formToJson($.model.form) === $.model.savedJson && $.model.status !== "saving"
+      !invalidPiIntensityThreshold($.model.form) &&
+      formToJson($.model.form) === $.model.savedJson &&
+      $.model.status !== "saving"
         ? $.run(Router.push(FullstackRoute, route).pipe(Command.asNoop))
         : $.evolve({ leaveRoute: route }),
     LeaveCancelled: ($) => $.evolve({ leaveRoute: null }),
@@ -343,7 +349,8 @@ export const MetadataEditorNoDeps = Html.component({
     LeaveFinished: ($) => $.evolve({ leaveApproved: false }),
   },
   subscriptions: ({ model }) => [
-    ...(!model.leaveApproved && formToJson(model.form) !== model.savedJson
+    ...(!model.leaveApproved &&
+    (invalidPiIntensityThreshold(model.form) || formToJson(model.form) !== model.savedJson)
       ? guardUnsavedEdits("metadata")
       : []),
     Subscription.make(
@@ -554,6 +561,19 @@ export const MetadataEditorNoDeps = Html.component({
                       ),
                     ]
                   : undefined,
+                form.assayId === ASSAY_TYPE.KILLING_DEATH_REPORTER
+                  ? Field(h, { class: fieldClass }).children(
+                      inputLabel("PI intensity threshold", "app-pi-intensity-threshold"),
+                      Input(h, {
+                        class: inputClass,
+                        id: "app-pi-intensity-threshold",
+                        name: "pi-intensity-threshold",
+                        value: form.piIntensityThreshold,
+                        onInput: (value) => MetadataMessage.ChangedPiIntensityThreshold({ value }),
+                      }).attr("inputmode", "decimal"),
+                      h.p.class(hintClass).children("Optional. Use corrected fluorescence units."),
+                    )
+                  : undefined,
                 assayUsesSkipSegment(form.assayId)
                   ? Field(h, { class: fieldClass }).children(
                       FieldTitle(h, { class: labelClass }).children("Misc"),
@@ -576,7 +596,7 @@ export const MetadataEditorNoDeps = Html.component({
                       h.p
                         .class(hintClass)
                         .children(
-                          "When on, analysis uses the full crop and a 10th-percentile background instead of a cell mask. The transfection notebooks follow this switch. Contrast on Align and Annotate is display-only and does not change these numbers.",
+                          "Off (default): segment phase contrast with a local standard-deviation filter and Otsu threshold, then sum fluorescence only inside the cell mask and take background as the median of pixels outside the mask. On: skip the mask, sum the whole crop, and take background as the 10th percentile of the crop. Use this when the mask is unreliable. Double cells are not split—exclude them in Align. Contrast on Align and Annotate is display-only.",
                         ),
                     )
                   : undefined,

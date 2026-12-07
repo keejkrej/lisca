@@ -57,6 +57,7 @@ export const emptyMetadataForm = (workspacePath: string): MetadataForm => ({
   samples: [sampleRow("sample:0", ""), sampleRow("sample:1", "")],
   segmentationChannel: "",
   signalChannel: "",
+  piIntensityThreshold: "",
   analysis: { skipSegment: false },
   positionIndexVersion: POSITION_INDEX_VERSION,
 });
@@ -99,6 +100,7 @@ export const formFromDocument = (document: AssayDocument): MetadataForm => {
     })),
     segmentationChannel: channelDefaults.segmentation,
     signalChannel: channelDefaults.signal,
+    piIntensityThreshold: analysis?.piIntensityThreshold?.toString() ?? "",
     analysis,
     positionIndexVersion: root.positionIndexVersion ?? null,
   };
@@ -142,9 +144,16 @@ export const documentFromJson = (
   }
 };
 
+export const invalidPiIntensityThreshold = (form: MetadataForm): boolean =>
+  form.assayId === ASSAY_TYPE.KILLING_DEATH_REPORTER &&
+  form.piIntensityThreshold.trim() !== "" &&
+  !Number.isFinite(Number(form.piIntensityThreshold));
+
 export const formToDocument = (form: MetadataForm): MetadataDocument => {
   const assayId = form.assayId ?? ASSAY_TYPE.TRANSFECTION;
-  const analysis = form.analysis as MetadataAnalysis | null;
+  const { piIntensityThreshold: _savedThreshold, ...analysis } =
+    (form.analysis as MetadataAnalysis | null) ?? {};
+  const threshold = form.piIntensityThreshold.trim();
   return buildAppAssayJson({
     assayId,
     name: form.name,
@@ -155,7 +164,12 @@ export const formToDocument = (form: MetadataForm): MetadataDocument => {
     intervalValue: form.intervalValue,
     intervalUnit: form.intervalUnit,
     samples: cloneRows(form.samples),
-    analysis,
+    analysis: {
+      ...analysis,
+      ...(threshold !== "" && !invalidPiIntensityThreshold(form)
+        ? { piIntensityThreshold: Number(threshold) }
+        : {}),
+    },
     channelDefaults: {
       segmentation: form.segmentationChannel,
       signal: form.signalChannel,
@@ -181,7 +195,10 @@ export const validateForm = (form: MetadataForm): ReadonlyArray<string> => {
     segmentationChannel: form.segmentationChannel,
     signalChannel: form.signalChannel,
   });
-  return result.ok ? [] : result.errors;
+  return [
+    ...(result.ok ? [] : result.errors),
+    ...(invalidPiIntensityThreshold(form) ? ["Enter a finite PI intensity threshold."] : []),
+  ];
 };
 
 export const assayDisplayName = (assayId: AppAssayId | null): string =>

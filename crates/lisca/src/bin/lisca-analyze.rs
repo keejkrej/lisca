@@ -31,6 +31,7 @@ use lisca::analysis::assays::transfection::{
     run_plot_fit, run_plot_traces, run_segment, run_sync_with_mode, run_traces_with_mode,
     skip_segment, SegmentBackend, SegmentOptions,
 };
+use lisca::analysis::excluded_rois::apply_to_workspace;
 use lisca::analysis::sample::{load_mapping_for_workspace, resolve_assay_path};
 use lisca::domain::{AssayJsonFile, AssayType};
 
@@ -103,7 +104,9 @@ Commands (transfection stage names):
   killing-death-reporter
                     Killing (death reporter): fluorescence CSVs, traces.xlsx,
                     traces.png, traces_shared_y.png, traces_summary.png,
-                    traces_summary_shared_y.png. assay.json type `killing-death-reporter`.
+                    traces_summary_shared_y.png, and automatic viability results.
+                    Set analysis.piIntensityThreshold in assay.json to add
+                    pi_threshold_curve.csv and pi_threshold_curve.png.
   killing-engagement
                     Killing (engagement): engagement.csv, engagement_summary.csv,
                     the engagement workbooks, engagement_traces.png,
@@ -188,10 +191,24 @@ fn cmd_traces(args: &[String]) -> Result<(), String> {
     })
 }
 
+/// Post-filter before a summary/replot stage: drop excluded-ROI rows from
+/// the per-Position CSVs the stage is about to read. No-op without an
+/// `analysis/excluded-rois.json`.
+fn apply_cli_exclusions(workspace: &Path, args: &[String]) -> Result<(), String> {
+    let assay = flag_path(args, "--assay");
+    let mapping = load_mapping_for_workspace(workspace, assay.as_deref())?;
+    let dropped = apply_to_workspace(workspace, &mapping)?;
+    if dropped > 0 {
+        eprintln!("excluded-rois: dropped {dropped} row(s)");
+    }
+    Ok(())
+}
+
 fn cmd_auc(args: &[String]) -> Result<(), String> {
     let workspace = require_workspace(args)?;
     let interval = resolve_interval(&workspace, args)?;
     eprintln!("auc workspace={} interval={interval}", workspace.display());
+    apply_cli_exclusions(&workspace, args)?;
     timed("auc", || {
         run_auc(&workspace, interval)?;
         Ok(())
@@ -208,6 +225,7 @@ fn cmd_fit(args: &[String]) -> Result<(), String> {
         "fit workspace={} interval={interval} jobs={jobs}",
         workspace.display()
     );
+    apply_cli_exclusions(&workspace, args)?;
     timed("fit", || {
         run_fit(&workspace, interval, jobs)?;
         Ok(())
@@ -230,6 +248,7 @@ fn cmd_plot_traces(args: &[String]) -> Result<(), String> {
             .map(|value| value.to_string())
             .unwrap_or_else(|| "auto".to_string())
     );
+    apply_cli_exclusions(&workspace, args)?;
     timed("plot-traces", || {
         publish_sample_traces_xlsx(&workspace, &mapping)?;
         run_plot_traces(&workspace, &mapping, interval, columns)
@@ -242,6 +261,7 @@ fn cmd_plot_auc(args: &[String]) -> Result<(), String> {
     let assay = flag_path(args, "--assay");
     let mapping = load_mapping_for_workspace(&workspace, assay.as_deref())?;
     eprintln!("plot-auc workspace={}", workspace.display());
+    apply_cli_exclusions(&workspace, args)?;
     timed("plot-auc", || {
         publish_sample_tables_xlsx(&workspace, &mapping, "auc")?;
         run_plot_auc(&workspace, &mapping)
@@ -265,6 +285,7 @@ fn cmd_plot_fit(args: &[String]) -> Result<(), String> {
             .map(|value| value.to_string())
             .unwrap_or_else(|| "auto".to_string())
     );
+    apply_cli_exclusions(&workspace, args)?;
     timed("plot-fit", || {
         publish_sample_tables_xlsx(&workspace, &mapping, "fit")?;
         run_plot_fit(&workspace, &mapping, interval, columns)
@@ -668,7 +689,7 @@ mod tests {
 
     /// TCZYX: channel 0 then channel 1 at each time. Engagement reads channel 0
     /// as the tumor mask and channel 1 as the engager signal.
-    fn write_engagement_position(workspace: &Path) {
+    fn write_two_channel_position(workspace: &Path) {
         let pos_dir = workspace.join("roi/Pos1");
         fs::create_dir_all(&pos_dir).unwrap();
         write_pages(
@@ -704,11 +725,33 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path();
         write_assay(root, "killing-engagement", "2.75");
-        write_engagement_position(root);
+        write_two_channel_position(root);
 
         cmd_killing_engagement(&[root.display().to_string()]).unwrap();
 
         assert!(root.join("results/tcells/engagement_traces.png").is_file());
         assert!(root.join("analysis/Pos1/engagement_summary.csv").is_file());
+    }
+
+    #[test]
+    fn killing_death_reporter_uses_the_pi_cutoff_from_assay_json() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        let mut assay: serde_json::Value =
+            serde_json::from_str(&assay_json("killing-death-reporter", "2.75")).unwrap();
+        assay["analysis"]["piIntensityThreshold"] = serde_json::json!(20);
+        fs::write(root.join("assay.json"), assay.to_string()).unwrap();
+        write_two_channel_position(root);
+
+        cmd_killing_death_reporter(&[root.display().to_string()]).unwrap();
+
+        let curve = fs::read_to_string(root.join("results/pi_threshold_curve.csv")).unwrap();
+        let rows: Vec<_> = curve.lines().skip(1).collect();
+        assert_eq!(
+            rows,
+            ["tcells,0,0,1,0,1,0,100,20", "tcells,1,2.75,1,1,0,100,0,20"]
+        );
+        assert!(root.join("results/pi_threshold_curve.png").is_file());
+        assert!(root.join("results/survival_curve.png").is_file());
     }
 }

@@ -102,6 +102,8 @@ export const AssaySampleChannelsSchema = Schema.Struct({
 export const AssayAnalysisConfigSchema = Schema.Struct({
   /** When true, skip segmentation and use full-ROI (10th-percentile bg) traces. */
   skipSegment: Schema.optional(Schema.Boolean),
+  /** Transfection only. Excludes an ROI if its median mask area exceeds this many pixels. */
+  maxMaskArea: Schema.optional(F64.pipe(Schema.check(Schema.isGreaterThan(0)))),
   channels: Schema.optional(AssayChannelsSchema),
   sampleChannels: Schema.optional(Schema.mutable(Schema.Array(AssaySampleChannelsSchema))),
   /**
@@ -114,6 +116,8 @@ export const AssayAnalysisConfigSchema = Schema.Struct({
    * Default 7 when omitted.
    */
   boxSize: Schema.optional(U32),
+  /** Integrated, background-corrected PI cutoff for per-frame dead/alive counts. */
+  piIntensityThreshold: Schema.optional(F64),
 }).annotate({ identifier: "AssayAnalysisConfig" });
 
 /**

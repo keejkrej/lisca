@@ -11,15 +11,18 @@ use rune::{col, el, row, text, El, Pixels};
 
 use lisca_native::runtime::{CropProgressV1, CropStatusV1};
 use lisca_native::{
-    AlignDriftV2, ContrastRangeV1, DetectGridResultV2, FrameIndexV1, FrameV1, GridShapeV1,
-    GridStateV2, PatternCoordV2, SaveBboxInputV2, SavedAlignStateV2, SourceDescriptorV1,
-    SourceSummaryV1, INTERFACE_VERSION,
+    ContrastRangeV1, DetectGridResultV2, FrameIndexV1, FrameV1, GridShapeV1, GridStateV2,
+    PatternCoordV2, SaveBboxInputV2, SavedAlignStateV2, SourceDescriptorV1, SourceSummaryV1,
+    INTERFACE_VERSION,
 };
 
 use crate::imaging;
 use crate::ui::{self, Paint};
 
+mod drift;
 mod overlay;
+
+pub(crate) use drift::translate_box;
 
 #[derive(Default)]
 pub struct CropState {
@@ -85,7 +88,9 @@ pub struct AlignState {
     pub detection: Option<DetectGridResultV2>,
     pub detection_error: Option<String>,
     pub detection_token: u64,
+    pub detection_time: u32,
     pub saved_state: Option<SavedAlignStateV2>,
+    drift: drift::Editor,
     pub excluded: BTreeSet<(i32, i32)>,
     pub save_token: u64,
     pub save_status: Option<String>,
@@ -130,7 +135,9 @@ impl Default for AlignState {
             detection: None,
             detection_error: None,
             detection_token: 0,
+            detection_time: 0,
             saved_state: None,
+            drift: drift::Editor::default(),
             excluded: BTreeSet::new(),
             save_token: 0,
             save_status: None,
@@ -187,8 +194,13 @@ impl AlignState {
         }
         self.source_loading = false;
         self.source_error = None;
+        let previous = self.frame_index();
         if !axes.positions.contains(&self.pos) {
             self.pos = axes.positions.first().copied().unwrap_or(0);
+            if self.pos != previous.pos {
+                self.saved_state = None;
+                self.discard_grid_draft();
+            }
         }
         if !axes.channels.contains(&self.channel) {
             self.channel = axes.channels.first().copied().unwrap_or(0);
@@ -198,6 +210,12 @@ impl AlignState {
         }
         if !axes.z_slices.contains(&self.z) {
             self.z = axes.z_slices.first().copied().unwrap_or(0);
+        }
+        if self.frame_index() != previous {
+            self.frame = None;
+            self.frame_error = None;
+            self.frame_loading = false;
+            self.frame_token = 0;
         }
         self.axes = Some(axes);
         true
@@ -245,6 +263,8 @@ impl AlignState {
         self.detection_error = None;
         self.shape = detection.shape;
         self.excluded.clear();
+        let [dx, dy] = overlay::drift_at(self.current_drift(), self.detection_time);
+        self.drift.grid_offset = [-dx, -dy];
         self.detection = Some(detection);
         self.mark_grid_dirty();
         true
@@ -267,10 +287,16 @@ impl AlignState {
         self.saving = false;
         if self.revision == self.submitted_revision {
             self.dirty = false;
+            self.drift.draft = None;
+            if self.detection.is_none() {
+                self.drift.grid_offset = [0.0; 2];
+            }
         }
-        self.save_status = Some(format!(
-            "Alignment saved · {captured} ROI box(es). Crop can start now."
-        ));
+        self.save_status = Some(if self.detection.is_some() {
+            format!("Alignment saved · {captured} ROI box(es). Crop can start now.")
+        } else {
+            "Alignment saved. Crop can start now.".to_string()
+        });
         true
     }
 
@@ -359,10 +385,23 @@ impl AlignState {
         self.repaint();
     }
 
+    pub fn toggle_contrast_lock(&mut self) {
+        // Lock pins the current display_min/max. Unlock restores this frame's Auto range.
+        if self.contrast_locked {
+            if let Some(frame) = &self.frame {
+                self.display_min = frame.contrast.min;
+                self.display_max = frame.contrast.max;
+            }
+        }
+        self.contrast_locked = !self.contrast_locked;
+        self.repaint();
+    }
+
     pub fn reset_contrast(&mut self) {
+        // Auto fits this frame and keeps Lock on so the window survives time changes.
         self.display_min = self.contrast.min;
         self.display_max = self.contrast.max;
-        self.contrast_locked = false;
+        self.contrast_locked = true;
         self.repaint();
     }
 
@@ -400,7 +439,13 @@ impl AlignState {
     }
 
     pub(crate) fn can_save_grid(&self) -> bool {
-        !self.busy() && self.detection.is_some()
+        !self.busy()
+            && self.detection_token == 0
+            && (self.detection.is_some() || self.drift.draft.is_some())
+    }
+
+    pub(crate) fn can_detect_grid(&self) -> bool {
+        !self.busy() && self.source.is_some() && self.frame.is_some() && !self.frame_loading
     }
 
     pub(crate) fn can_begin_crop(&self) -> bool {
@@ -479,42 +524,57 @@ impl AlignState {
         self.detection_token = 0;
         self.detection_error = None;
         self.detection = None;
+        self.drift = drift::Editor::default();
+        self.sync_drift_fields();
         self.excluded.clear();
         self.dirty = false;
         self.save_status = None;
         self.save_error = None;
     }
 
-    fn preview_grid(&self) -> Option<GridStateV2> {
+    fn base_grid(&self) -> Option<GridStateV2> {
         let mut grid = self
             .detection
             .as_ref()
             .map(Self::grid_state)
             .or_else(|| self.saved_state.as_ref().map(|saved| saved.grid.clone()))?;
+        grid.tx += self.drift.grid_offset[0];
+        grid.ty += self.drift.grid_offset[1];
+        Some(grid)
+    }
+
+    fn preview_grid(&self) -> Option<GridStateV2> {
+        let mut grid = self.base_grid()?;
         grid.enabled = self.grid_visible.unwrap_or(grid.enabled);
         grid.opacity = self.grid_opacity.unwrap_or(grid.opacity);
         Some(grid)
     }
 
-    /// Build the complete save request from the current detection and excluded
-    /// patterns. `None` means there is nothing to save yet.
+    /// Drift-only edits reuse the existing boxes in the save worker.
     pub fn save_input(&self, workspace_path: &str) -> Option<SaveBboxInputV2> {
-        let detection = self.detection.as_ref()?;
+        let grid = self.base_grid()?;
+        let excluded_patterns = if self.detection.is_some() {
+            self.excluded
+                .iter()
+                .map(|(i, j)| PatternCoordV2 { i: *i, j: *j })
+                .collect()
+        } else {
+            self.saved_state.as_ref()?.excluded_patterns.clone()
+        };
         Some(SaveBboxInputV2 {
             workspace_path: workspace_path.to_string(),
             pos: self.pos,
-            csv: detection.csv_excluding(&self.excluded),
+            csv: self
+                .detection
+                .as_ref()
+                .map_or_else(String::new, |detection| self.detected_csv(detection)),
             align_state: SavedAlignStateV2 {
                 version: INTERFACE_VERSION,
                 workspace_path: workspace_path.to_string(),
                 pos: self.pos,
-                grid: Self::grid_state(detection),
-                excluded_patterns: self
-                    .excluded
-                    .iter()
-                    .map(|(i, j)| PatternCoordV2 { i: *i, j: *j })
-                    .collect(),
-                drift: None::<AlignDriftV2>,
+                grid,
+                excluded_patterns,
+                drift: self.current_drift().cloned(),
             },
             overwrite: true,
         })
@@ -532,16 +592,17 @@ impl AlignState {
         if w <= 0.0 || h <= 0.0 {
             return false;
         }
-        let px = (x / w * frame.width as f32).round() as u32;
-        let py = (y / h * frame.height as f32).round() as u32;
+        let [dx, dy] = overlay::drift_at(self.current_drift(), self.time);
+        let px = (f64::from(x / w * frame.width as f32) - self.drift.grid_offset[0] - dx).round();
+        let py = (f64::from(y / h * frame.height as f32) - self.drift.grid_offset[1] - dy).round();
         let hit = detection
             .patterns
             .iter()
             .find(|pattern| {
-                px >= pattern.x
-                    && px < pattern.x.saturating_add(pattern.w)
-                    && py >= pattern.y
-                    && py < pattern.y.saturating_add(pattern.h)
+                px >= f64::from(pattern.x)
+                    && px < f64::from(pattern.x.saturating_add(pattern.w))
+                    && py >= f64::from(pattern.y)
+                    && py < f64::from(pattern.y.saturating_add(pattern.h))
             })
             .map(|pattern| (pattern.i, pattern.j));
         match hit {
@@ -602,6 +663,7 @@ pub fn stage(
         .child(frame_navigation(s, p, expert))
         .child(contrast_view(s, p))
         .child(grid_view(s, p))
+        .child(drift::view(s, p))
         .child(viewport_tools(s, p))
         .child(selection_view(s, p))
         .child(action_view(s, p));
@@ -708,7 +770,7 @@ fn frame_view(s: &AlignState, p: Paint) -> El {
             let saved = s.saved_state.as_ref().filter(|_| s.detection.is_none());
             if let Some(scene) = overlay::scene(
                 &grid,
-                saved.and_then(|state| state.drift.as_ref()),
+                s.current_drift(),
                 s.time,
                 (image.width, image.height),
                 |i, j| {
@@ -1040,9 +1102,7 @@ fn contrast_view(s: &AlignState, p: Paint) -> El {
             ui::checkbox(p, "align-contrast-lock", "Lock", s.contrast_locked)
                 .grow(1.0)
                 .label("Lock contrast")
-                .on_press(|s: &mut crate::Desktop| {
-                    s.align.contrast_locked = !s.align.contrast_locked
-                }),
+                .on_press(|s: &mut crate::Desktop| s.align.toggle_contrast_lock()),
         )
         .child(ui::press_if(
             s.frame.is_some(),
@@ -1145,7 +1205,7 @@ fn grid_view(s: &AlignState, p: Paint) -> El {
         .child(ui::dim(p, "Grid shape"))
         .child(shapes)
         .child(ui::press_if(
-            s.source.is_some() && s.frame.is_some(),
+            s.can_detect_grid(),
             ui::button(p, "align-detect", "Auto-detect", true, false).w_full(),
             |s, _| s.detect_align_grid(),
         ))
@@ -1343,6 +1403,30 @@ mod tests {
             subfolder_template: "Pos{p}".to_string(),
             filename_template: "img_{t}_{c}_{z}.png".to_string(),
         }));
+    }
+
+    #[test]
+    fn locking_auto_contrast_keeps_the_display_range_on_subsequent_frames() {
+        let mut align = AlignState::default();
+        assert!(align.accept_frame(0, frame()));
+        assert_eq!(align.display_max, 200);
+        align.display_min = 20;
+        align.display_max = 150;
+        align.toggle_contrast_lock();
+        assert!(align.contrast_locked);
+        let next = FrameV1::new(8, 8, vec![150; 64], ContrastRangeV1 { min: 10, max: 400 });
+        align.frame_token = 1;
+        assert!(align.accept_frame(1, next));
+        assert_eq!(align.display_min, 20);
+        assert_eq!(align.display_max, 150);
+        align.reset_contrast();
+        assert_eq!(align.display_min, 10);
+        assert_eq!(align.display_max, 400);
+        assert!(align.contrast_locked);
+        align.toggle_contrast_lock();
+        assert!(!align.contrast_locked);
+        assert_eq!(align.display_min, 10);
+        assert_eq!(align.display_max, 400);
     }
 
     #[test]

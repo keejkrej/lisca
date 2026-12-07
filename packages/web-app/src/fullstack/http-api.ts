@@ -41,6 +41,8 @@ import {
   TaskUnavailable,
   type AnalysisProgress,
   type AnalysisManifest,
+  ExcludedRoisDocumentSchema,
+  type ExcludedRoisDocument,
   type TaskSummary,
   type TaskDetail,
   type StepDetail,
@@ -778,6 +780,70 @@ export const layerFullstackHttp = (
           ),
         );
 
+      const readExcludedRois: HostApi["readExcludedRois"] = (workspacePath) =>
+        get(`${API_PREFIX}/analysis/excluded-rois`, { workspace: workspacePath }).pipe(
+          Effect.flatMap((response) =>
+            response.status === 200
+              ? HttpClientResponse.schemaBodyJson(ExcludedRoisDocumentSchema)(response).pipe(
+                  Effect.mapError(
+                    () =>
+                      new AnalysisUnavailable({
+                        workspacePath,
+                        reason: "unreadable excluded ROIs",
+                      }),
+                  ),
+                )
+              : errorMessage(response, "The analysis service failed").pipe(
+                  Effect.flatMap((reason) =>
+                    Effect.fail(new AnalysisUnavailable({ workspacePath, reason })),
+                  ),
+                ),
+          ),
+          Effect.mapError((cause) =>
+            cause instanceof AnalysisUnavailable
+              ? cause
+              : new AnalysisUnavailable({
+                  workspacePath,
+                  reason: "The analysis service is unreachable.",
+                }),
+          ),
+        );
+
+      const saveExcludedRois: HostApi["saveExcludedRois"] = (workspacePath, document) =>
+        http
+          .execute(
+            HttpClientRequest.post(`${API_PREFIX}/analysis/excluded-rois`).pipe(
+              HttpClientRequest.bodyJsonUnsafe({ workspacePath, document }),
+            ),
+          )
+          .pipe(
+            Effect.flatMap((response) =>
+              response.status === 200
+                ? HttpClientResponse.schemaBodyJson(ExcludedRoisDocumentSchema)(response).pipe(
+                    Effect.mapError(
+                      () =>
+                        new AnalysisUnavailable({
+                          workspacePath,
+                          reason: "unreadable excluded ROIs save result",
+                        }),
+                    ),
+                  )
+                : errorMessage(response, "The analysis service rejected the save").pipe(
+                    Effect.flatMap((reason) =>
+                      Effect.fail(new AnalysisUnavailable({ workspacePath, reason })),
+                    ),
+                  ),
+            ),
+            Effect.mapError((cause) =>
+              cause instanceof AnalysisUnavailable
+                ? cause
+                : new AnalysisUnavailable({
+                    workspacePath,
+                    reason: "The analysis service is unreachable.",
+                  }),
+            ),
+          );
+
       const taskRead = (path: string, urlParams?: Record<string, string>) =>
         get(path, urlParams).pipe(
           Effect.flatMap((response) =>
@@ -1138,6 +1204,8 @@ export const layerFullstackHttp = (
         analysisLatest,
         analysisResults,
         analysisManifest,
+        readExcludedRois,
+        saveExcludedRois,
         listTasks,
         task,
         step,

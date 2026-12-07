@@ -59,6 +59,8 @@ export function AlignDriftRail<M>(h: Html.H<M>, options: AlignDriftRailOptions<M
     ...(options.key !== undefined ? { key: options.key } : {}),
     appearance: "rail",
     title: "Drift",
+    description:
+      "Set a reference frame, then Set keyframe on shifted times so crop follows stage motion. Offsets interpolate between keyframes.",
     children: RailControlStack(h).children(
       RailFieldPair(h).children(
         Field(h, { class: "min-w-0 w-full" }).children(

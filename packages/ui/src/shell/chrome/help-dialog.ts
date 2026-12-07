@@ -106,17 +106,17 @@ export const QUICK_GUIDE_TOPICS: Record<QuickGuideTopicId, QuickGuideTopic> = {
       {
         number: "01",
         title: "Auto-detect or refine the grid",
-        body: "Run Detect on the pattern channel, then fine-tune translation, angle, spacing, or per-frame drift keyframes in Expert mode.",
+        body: "Run Detect on the pattern channel, then fine-tune translation, angle, and spacing. In Expert mode, set a drift reference frame, Set keyframe on shifted times, and check that dx/dy interpolate between pins before Crop.",
       },
       {
         number: "02",
         title: "Filter unusable islands",
-        body: "Use Edge exclude, Log-std exclude, or Edit mode clicks to drop empty, multi-cell, or debris islands.",
+        body: "Use Edge exclude, Log-std exclude, or Edit mode clicks to drop empty, multi-cell, or debris islands. Two cells in one spot become one wrong trace.",
       },
       {
         number: "03",
         title: "Save & Crop ROIs",
-        body: "Save per-position grids and run Crop to write analysis-ready Pos*/crops/*.tif stacks into the workspace.",
+        body: "Lock display contrast across time if Auto jumps. Save per-position grids and run Crop to write analysis-ready ROI stacks into the output folder.",
       },
     ],
     shortcuts: [
@@ -131,22 +131,22 @@ export const QUICK_GUIDE_TOPICS: Record<QuickGuideTopicId, QuickGuideTopic> = {
     eyebrow: "Step 04 · Annotate",
     title: "Label phenotypes, masks & references",
     subtitle:
-      "Inspect single-cell ROI time series, paint or prompt segmentation masks, and run label-free classification.",
+      "Annotate is optional for transfection, PI death reporter, T-cell engagement, and LNP binding. To exclude unusable cells from Analysis, switch off their patterns in Align before Crop.",
     steps: [
       {
         number: "01",
-        title: "Define classes or mask layers",
-        body: "Switch between Classification and Segmentation, then add named color-coded labels in the right rail.",
+        title: "Classification",
+        body: "Click a label in the right rail to record a state such as alive or dead for the current ROI frame.",
       },
       {
         number: "02",
-        title: "Paint, lasso, or Smart segment",
-        body: "Use Brush (1), Lasso (2), or Smart (3) point prompts for instant SlimSAM cell masks; scrub frames with ← / → or [ / ].",
+        title: "Segmentation",
+        body: "Use a mask to mark which pixels belong to the cell. Paint with Brush (1), outline with Lasso (2), or place Smart (3) points to generate the mask.",
       },
       {
         number: "03",
-        title: "Save or build label-free references",
-        body: "Save annotations to annotations.json, or embed labeled examples in the Label-free panel to classify unannotated ROIs.",
+        title: "Save annotations",
+        body: "Save stores labels and masks for the current ROI frame. The Label-free panel can use labeled examples to classify unannotated ROIs.",
       },
     ],
     shortcuts: [

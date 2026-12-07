@@ -109,7 +109,7 @@ pub(super) fn scene(
     Some(shape.stroke_with(circle, true, 2.0, LineCap::Round, Color::WHITE.alpha(0.9)))
 }
 
-fn drift_at(drift: Option<&AlignDriftV2>, time: u32) -> [f64; 2] {
+pub(super) fn drift_at(drift: Option<&AlignDriftV2>, time: u32) -> [f64; 2] {
     let Some(drift) = drift else { return [0.0; 2] };
     let mut before = (drift.reference_time <= time).then_some((drift.reference_time, [0.0; 2]));
     let mut after = (drift.reference_time >= time).then_some((drift.reference_time, [0.0; 2]));

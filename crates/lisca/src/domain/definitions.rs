@@ -257,6 +257,12 @@ pub struct AssayAnalysisConfig {
     )]
     pub skip_segment: ::std::option::Option<bool>,
     #[serde(
+        rename = "maxMaskArea",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub max_mask_area: ::std::option::Option<f64>,
+    #[serde(
         rename = "minGradient",
         default,
         skip_serializing_if = "::std::option::Option::is_none"
@@ -268,6 +274,12 @@ pub struct AssayAnalysisConfig {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub box_size: ::std::option::Option<u32>,
+    #[serde(
+        rename = "piIntensityThreshold",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub pi_intensity_threshold: ::std::option::Option<f64>,
 }
 impl ::std::default::Default for AssayAnalysisConfig {
     fn default() -> Self {
@@ -275,8 +287,10 @@ impl ::std::default::Default for AssayAnalysisConfig {
             channels: Default::default(),
             sample_channels: Default::default(),
             skip_segment: Default::default(),
+            max_mask_area: Default::default(),
             min_gradient: Default::default(),
             box_size: Default::default(),
+            pi_intensity_threshold: Default::default(),
         }
     }
 }

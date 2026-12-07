@@ -622,6 +622,78 @@ fn metadata_editor_saves_complete_json_and_preserves_unknown_fields() {
 }
 
 #[test]
+fn metadata_picker_saves_sparse_folder_positions_as_scan_indices() {
+    let temp = tempfile::tempdir().expect("temp");
+    let workspace = temp.path();
+    write_lattice(workspace);
+    let root = workspace.join("source");
+    for (folder, id) in [("Pos002", 2), ("Pos017", 17)] {
+        std::fs::create_dir(root.join(folder)).expect("position folder");
+        std::fs::copy(
+            root.join("Pos0/img_channel0_position0_time0_z0.png"),
+            root.join(folder)
+                .join(format!("img_channel0_position{id}_time0_z0.png")),
+        )
+        .expect("position frame");
+    }
+    std::fs::remove_dir_all(root.join("Pos0")).expect("remove original fixture position");
+    let host = core();
+    let mut assay: serde_json::Value =
+        serde_json::from_str(&assay_json(workspace, workspace)).unwrap();
+    assay
+        .as_object_mut()
+        .unwrap()
+        .remove("positionIndexVersion");
+    assay["samples"][0]["positions"] = "17".into();
+    assay["samples"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "name": "Sample B", "positions": "2", "notes": "keep"
+        }));
+    host.save_assay(SaveAssayInputV2 {
+        workspace_path: workspace.to_string_lossy().into_owned(),
+        json: assay.to_string(),
+    })
+    .expect("legacy assay");
+
+    let mut desktop = Desktop::with_core(host);
+    desktop.open_workspace(workspace.into());
+    desktop.select_route(Route::Metadata);
+    let mut rt = runtime(desktop);
+    rt.set_viewport((1440.0, 1700.0), 1.0);
+    rt.frame(0.0);
+    pump_until(&mut rt, |s| s.metadata.document.is_some(), "metadata");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rt.find("metadata-sample-0-pick").is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for detected positions"
+        );
+        rt.frame(0.05);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    tap(&mut rt, "metadata-sample-0-pick");
+    assert!(rt
+        .find("metadata-sample-0-position-1-indicator-check")
+        .is_some());
+    tap(&mut rt, "metadata-sample-0-position-0");
+    assert!(rt.state.metadata.dirty);
+    rt.update(|s, _| s.save_metadata());
+    pump_until(
+        &mut rt,
+        |s| s.metadata.saved.is_some(),
+        "position selection save",
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(workspace.join("assay.json")).unwrap()).unwrap();
+    assert_eq!(saved["positionIndexVersion"], 1);
+    assert_eq!(saved["samples"][0]["positions"], "0,1");
+    assert_eq!(saved["samples"][1]["positions"], "0");
+    assert_eq!(saved["samples"][1]["notes"], "keep");
+}
+
+#[test]
 fn metadata_save_keeps_a_later_edit_unsaved_and_writes_the_submitted_snapshot() {
     let temp = tempfile::tempdir().expect("temp");
     let workspace = temp.path().to_path_buf();
@@ -860,6 +932,132 @@ fn align_detects_saves_bbox_and_starts_a_real_crop() {
     assert!(rt.find("crop-confirmation").is_some());
     tap(&mut rt, "crop-confirm-cancel");
     assert_eq!(std::fs::read(index).unwrap(), prior);
+}
+
+#[test]
+fn align_edits_saved_drift_and_preserves_it_after_detection() {
+    use lisca_native::{
+        AlignDriftV2, DriftKeyframeV2, SaveBboxInputV2, SavedAlignStateV2, INTERFACE_VERSION,
+    };
+
+    let temp = tempfile::tempdir().expect("temp");
+    let workspace = temp.path();
+    let path = workspace.to_string_lossy().into_owned();
+    write_lattice(workspace);
+    let folder = workspace.join("source/Pos0");
+    std::fs::copy(
+        folder.join("img_channel0_position0_time0_z0.png"),
+        folder.join("img_channel0_position0_time4_z0.png"),
+    )
+    .expect("second frame");
+
+    let host = core();
+    host.save_assay(SaveAssayInputV2 {
+        workspace_path: path.clone(),
+        json: assay_json(workspace, workspace),
+    })
+    .expect("assay");
+    let detection = host
+        .detect_grid(lisca_native::DetectGridInputV1 {
+            source: source(workspace),
+            options: Default::default(),
+        })
+        .expect("detect fixture grid");
+    host.save_bbox(SaveBboxInputV2 {
+        workspace_path: path.clone(),
+        pos: 0,
+        csv: "roi,x,y,w,h\n42,30,30,20,20\n".into(),
+        align_state: SavedAlignStateV2 {
+            version: INTERFACE_VERSION,
+            workspace_path: path.clone(),
+            pos: 0,
+            grid: crate::align::AlignState::grid_state(&detection),
+            excluded_patterns: Vec::new(),
+            drift: Some(AlignDriftV2 {
+                reference_time: 0,
+                interpolation: "linear".into(),
+                keyframes: vec![DriftKeyframeV2 {
+                    time: 4,
+                    dx: 1.25,
+                    dy: -0.5,
+                }],
+            }),
+        },
+        overwrite: true,
+    })
+    .expect("seed saved drift");
+
+    let mut desktop = Desktop::with_core(host.clone());
+    desktop.open_workspace(workspace.into());
+    desktop.select_route(Route::Align);
+    let mut rt = runtime(desktop);
+    rt.set_viewport((1600.0, 1300.0), 1.0);
+    rt.frame(0.0);
+    pump_until(
+        &mut rt,
+        |s| s.align.saved_state.is_some(),
+        "saved alignment",
+    );
+    assert_eq!(rt.state.align.time, 4);
+    tap(&mut rt, "align-drift-reference");
+    rt.update(|s, _| s.save_alignment());
+    pump_until(
+        &mut rt,
+        |s| s.align.save_status.is_some(),
+        "drift-only save",
+    );
+
+    let saved = host.load_align_state(&path, 0).unwrap().unwrap();
+    let drift = saved.drift.unwrap();
+    assert_eq!(drift.reference_time, 4);
+    assert_eq!(
+        drift.keyframes,
+        [DriftKeyframeV2 {
+            time: 0,
+            dx: -1.25,
+            dy: 0.5
+        }]
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("bbox/Pos0.csv")).unwrap(),
+        "roi,x,y,w,h\n42,31,30,20,20\n",
+    );
+
+    rt.update(|s, _| s.align_step_time(false));
+    pump_until(
+        &mut rt,
+        |s| !s.align.frame_loading,
+        "reference trajectory frame",
+    );
+    rt.update(|_, tx| tx.focus("drift-dx", true));
+    rt.frame(0.05);
+    command_key(&mut rt, rune::Key::Command('a'));
+    rt.paste("-2.5");
+    rt.frame(0.05);
+    assert!(rt.state.align.dirty);
+    rt.update(|s, _| s.detect_align_grid());
+    pump_until(&mut rt, |s| s.align.detection.is_some(), "new detection");
+    rt.update(|s, _| s.save_alignment());
+    pump_until(
+        &mut rt,
+        |s| s.align.save_status.is_some(),
+        "save after detection",
+    );
+    let updated = host
+        .load_align_state(&path, 0)
+        .unwrap()
+        .unwrap()
+        .drift
+        .unwrap();
+    assert_eq!(updated.reference_time, 4);
+    assert_eq!(
+        updated.keyframes,
+        [DriftKeyframeV2 {
+            time: 0,
+            dx: -2.5,
+            dy: 0.5
+        }]
+    );
 }
 
 #[test]

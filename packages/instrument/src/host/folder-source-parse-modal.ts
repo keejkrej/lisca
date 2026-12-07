@@ -153,7 +153,7 @@ const FolderSourceParseModalComponent = Html.component({
     }
 
     const TEMPLATE_HELP =
-      "Tokens are {p} or {position}, {t} or {time}, {c} or {channel}, and {z}. Subfolder and filename are both required. Digit width is not fixed: Pos1 and Pos001 both match Pos{p}.";
+      "Tokens are {p} or {position}, {t} or {time}, {c} or {channel}, and {z}. Filename is required. Leave the subfolder template blank when images sit directly in the source folder. Digit width is not fixed: Pos1 and Pos001 both match Pos{p}.";
 
     return ModalScrim(h, {
       maxWidth: "xl",
