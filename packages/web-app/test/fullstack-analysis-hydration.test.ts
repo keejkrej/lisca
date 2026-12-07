@@ -142,6 +142,63 @@ describe("fullstack Analysis SSR -> hydration", () => {
     expect(fake.analysisRuns[0]?.workspacePath).toBe(sampleWorkspacePath);
   });
 
+  it("excludes an ROI from the traces inspector and persists it", async () => {
+    const fake = fakeFullstackApi();
+    const plotPath = `${sampleWorkspacePath}/results/sample A/traces.png`;
+    const apiLayer = Layer.effect(
+      FullstackApi,
+      FullstackApi.pipe(
+        Effect.map((api) =>
+          FullstackApi.of({
+            ...api,
+            analysisManifest: (workspacePath) =>
+              api.analysisManifest(workspacePath).pipe(
+                Effect.map((manifest) => ({
+                  ...manifest,
+                  files: [
+                    ...manifest.files,
+                    { fileName: "traces.png", kind: "plot", path: plotPath },
+                  ],
+                })),
+              ),
+          }),
+        ),
+      ),
+    ).pipe(Layer.provide(fake.layer));
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const page = yield* ssr(FullstackApp, Router.props(FullstackRoute), {
+          budget: "2 seconds",
+        });
+        const inspector = page.document.querySelector('[data-testid="traces-inspector"]');
+        expect(inspector).not.toBeNull();
+        expect(inspector?.textContent).toContain("No ROIs excluded.");
+        const toggle = page.document.querySelector<HTMLButtonElement>(
+          '[data-testid="toggle-roi-exclusion"]',
+        );
+        expect(toggle).not.toBeNull();
+        toggle?.click();
+        yield* TestHost.settle;
+        expect(fake.excludedRoisSaves).toHaveLength(1);
+        expect(fake.excludedRois().excluded).toEqual([{ sample: "sample A", pos: 0, roi: 0 }]);
+        expect(
+          page.document.querySelector('[data-testid="traces-inspector"]')?.textContent,
+        ).toContain("sample A · Pos0 · ROI 0");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            apiLayer,
+            Router.memory({ routes: FullstackRoute, url }),
+            TestHost.layer(),
+            TestClock.layer(),
+          ),
+        ),
+      ),
+    );
+  });
+
   it("renders a raw 50 percent runtime value as 50%, not 5000%, with a 0.5 bar", async () => {
     const fake = fakeFullstackApi({ analysisProgress: 50 });
     await Effect.runPromise(

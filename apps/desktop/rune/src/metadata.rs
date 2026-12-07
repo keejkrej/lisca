@@ -5,14 +5,19 @@
 //! publication still go through the native core, and fields outside the form
 //! survive both structured edits and the advanced JSON editor.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use rune::tok::{space, type_};
 use rune::{col, row, text, text_input, Align, Color, El, ScrollSpec, TextEdit, TextStyle};
 use serde_json::{json, Value};
 
-use lisca_native::{AssayDocumentV2, SaveAssayResultV2, SourceDescriptorV1};
+use lisca::analysis::position_index::{
+    migrate_stored_positions, parse_positions, PositionCatalog, SourceKind, POSITION_INDEX_VERSION,
+};
+use lisca_native::{
+    AssayDocumentV2, NativeError, SaveAssayResultV2, SourceDescriptorV1, SourceSummaryV1,
+};
 
 use crate::ui::{self, Paint};
 use crate::workspace::AssayChoice;
@@ -32,6 +37,7 @@ enum Field {
     Signal,
     SpotThreshold,
     DetectionBox,
+    PiIntensityThreshold,
     SampleName(usize),
     Positions(usize),
 }
@@ -48,6 +54,7 @@ impl Field {
             Self::Signal => "metadata-signal-channels".into(),
             Self::SpotThreshold => "metadata-spot-threshold".into(),
             Self::DetectionBox => "metadata-detection-box".into(),
+            Self::PiIntensityThreshold => "metadata-pi-intensity-threshold".into(),
             Self::SampleName(index) => format!("metadata-sample-{index}-name"),
             Self::Positions(index) => format!("metadata-sample-{index}-positions"),
         }
@@ -64,6 +71,7 @@ impl Field {
             Self::Signal => "Signal channels",
             Self::SpotThreshold => "Spot threshold",
             Self::DetectionBox => "Detection box",
+            Self::PiIntensityThreshold => "PI intensity threshold",
             Self::Positions(_) => "Positions",
         }
     }
@@ -120,6 +128,10 @@ impl MetadataForm {
             (Field::Signal, &document["analysis"]["channels"]["signal"]),
             (Field::SpotThreshold, &document["analysis"]["minGradient"]),
             (Field::DetectionBox, &document["analysis"]["boxSize"]),
+            (
+                Field::PiIntensityThreshold,
+                &document["analysis"]["piIntensityThreshold"],
+            ),
         ] {
             fields.insert(field, TextEdit::new(field_text(value)));
         }
@@ -142,6 +154,34 @@ impl MetadataForm {
 
     fn field_mut(&mut self, field: Field) -> &mut TextEdit {
         self.fields.get_mut(&field).expect("mounted metadata input")
+    }
+
+    fn source(&self) -> Option<SourceDescriptorV1> {
+        let data = &self.document["data"];
+        let path = data["path"].as_str()?.trim();
+        if path.is_empty()
+            || self.errors.contains_key(&Field::Filename)
+            || self.errors.contains_key(&Field::Subfolder)
+        {
+            return None;
+        }
+        let path = path.to_string();
+        match data["type"].as_str()? {
+            "folder" => Some(SourceDescriptorV1::Folder {
+                path,
+                subfolder_template: data["template"]["subfolder"].as_str()?.into(),
+                filename_template: data["template"]["filename"].as_str()?.into(),
+            }),
+            "nd2" => Some(SourceDescriptorV1::Nd2 { path }),
+            "czi" => Some(SourceDescriptorV1::Czi { path }),
+            _ => None,
+        }
+    }
+
+    fn position_version(&self) -> Option<u32> {
+        self.document["positionIndexVersion"]
+            .as_u64()
+            .map(|version| u32::try_from(version).unwrap_or(u32::MAX))
     }
 
     fn update(&mut self, field: Field) {
@@ -218,6 +258,20 @@ impl MetadataForm {
                 };
                 doc["analysis"]["boxSize"] = json!(value);
             }
+            Field::PiIntensityThreshold => {
+                if text.is_empty() {
+                    if let Some(analysis) = doc.get_mut("analysis").and_then(Value::as_object_mut) {
+                        analysis.remove("piIntensityThreshold");
+                    }
+                } else {
+                    let value = text
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|value| value.is_finite())
+                        .ok_or("Enter a finite PI intensity threshold.")?;
+                    doc["analysis"]["piIntensityThreshold"] = json!(value);
+                }
+            }
             Field::SampleName(index) => {
                 let previous = doc["samples"][index]["name"]
                     .as_str()
@@ -284,6 +338,43 @@ fn parse_number(text: &str, allow_zero: bool) -> Option<f64> {
         .filter(|value| value.is_finite() && (*value > 0.0 || (allow_zero && *value == 0.0)))
 }
 
+struct PositionInspection {
+    token: u64,
+    source: SourceDescriptorV1,
+    result: Option<Result<PositionCatalog, String>>,
+}
+
+fn position_indices(
+    sample: &Value,
+    version: Option<u32>,
+    catalog: &PositionCatalog,
+) -> Result<BTreeSet<u32>, String> {
+    let positions = sample["positions"]
+        .as_str()
+        .ok_or("Enter a position list.")?;
+    // Bound range expansion by the available source indices and legacy folder IDs.
+    let valid_values = catalog.ids.len() as u64
+        * if version.is_none() && catalog.kind == SourceKind::Folder {
+            2
+        } else {
+            1
+        };
+    for token in positions.split(',') {
+        if let Some((start, end)) = token.split_once(':') {
+            if let (Ok(start), Ok(end)) = (start.trim().parse::<u32>(), end.trim().parse::<u32>()) {
+                if u64::from(end.saturating_sub(start)) >= valid_values {
+                    return Err(format!(
+                        "Range {} is outside the detected positions.",
+                        token.trim()
+                    ));
+                }
+            }
+        }
+    }
+    let migrated = migrate_stored_positions(positions, version, catalog)?;
+    Ok(parse_positions(&migrated)?.into_iter().collect())
+}
+
 #[derive(Default)]
 pub struct MetadataState {
     pub document: Option<AssayDocumentV2>,
@@ -292,6 +383,9 @@ pub struct MetadataState {
     show_json: bool,
     source_picker_open: bool,
     interval_picker_open: bool,
+    inspection: Option<PositionInspection>,
+    position_picker: Option<usize>,
+    position_error: Option<String>,
     pub(crate) pending_assay: Option<AssayChoice>,
     pub dirty: bool,
     pub loading: bool,
@@ -329,6 +423,9 @@ impl MetadataState {
         self.show_json = self.form.is_none();
         self.source_picker_open = false;
         self.interval_picker_open = false;
+        self.inspection = None;
+        self.position_picker = None;
+        self.position_error = None;
         if let Some(assay) = self
             .pending_assay
             .take()
@@ -347,6 +444,7 @@ impl MetadataState {
                 },
                 "workspace": { "path": workspace },
                 "interval": { "value": null, "unit": "second" },
+                "positionIndexVersion": POSITION_INDEX_VERSION,
                 "samples": [],
             });
             let text = serde_json::to_string_pretty(&initial).expect("serialize initial assay");
@@ -434,7 +532,120 @@ impl MetadataState {
             } else {
                 form.update(field);
             }
+            self.position_error = None;
             self.commit_form();
+        }
+    }
+
+    pub(crate) fn source_to_inspect(&self) -> Option<SourceDescriptorV1> {
+        if self.show_json {
+            return None;
+        }
+        self.form.as_ref()?.source()
+    }
+
+    pub(crate) fn begin_inspection(&mut self, token: u64, source: SourceDescriptorV1) {
+        self.position_error = None;
+        self.position_picker = None;
+        self.inspection = Some(PositionInspection {
+            token,
+            source,
+            result: None,
+        });
+    }
+
+    pub(crate) fn accept_inspection(
+        &mut self,
+        token: u64,
+        result: Result<SourceSummaryV1, NativeError>,
+    ) -> bool {
+        let Some(inspection) = self
+            .inspection
+            .as_mut()
+            .filter(|inspection| inspection.token == token)
+        else {
+            return false;
+        };
+        let kind = match inspection.source {
+            SourceDescriptorV1::Folder { .. } => SourceKind::Folder,
+            SourceDescriptorV1::Nd2 { .. } => SourceKind::Nd2,
+            SourceDescriptorV1::Czi { .. } => SourceKind::Czi,
+        };
+        inspection.result = Some(
+            result
+                .map(|summary| PositionCatalog {
+                    kind,
+                    ids: summary.positions,
+                    labels: summary.position_labels,
+                })
+                .map_err(|error| error.to_string()),
+        );
+        true
+    }
+
+    fn position_inspection(&self) -> Option<&PositionInspection> {
+        let source = self.source_to_inspect()?;
+        self.inspection
+            .as_ref()
+            .filter(|inspection| inspection.source == source)
+    }
+
+    fn toggle_position(&mut self, sample: usize, position: u32) {
+        let result: Result<_, String> = (|| {
+            let Some(Ok(catalog)) = self
+                .position_inspection()
+                .and_then(|scan| scan.result.as_ref())
+            else {
+                return Ok(None);
+            };
+            let Some(form) = self.form.as_ref() else {
+                return Ok(None);
+            };
+            let rows = form.document["samples"]
+                .as_array()
+                .expect("metadata samples");
+            let version = form.position_version();
+            if rows.get(sample).is_none()
+                || catalog.ids.get(position as usize).is_none()
+                || !matches!(version, None | Some(POSITION_INDEX_VERSION))
+            {
+                return Ok(None);
+            }
+            let mut selected_rows = Vec::new();
+            // Legacy rows must be converted together, since the version belongs to the document.
+            for (index, row) in rows
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| version.is_none() || *index == sample)
+            {
+                let mut selected = position_indices(row, version, catalog)
+                    .map_err(|error| format!("Sample {}: {error}", index + 1))?;
+                if index == sample && !selected.remove(&position) {
+                    selected.insert(position);
+                }
+                let text = selected
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                selected_rows.push((index, text));
+            }
+            Ok(Some(selected_rows))
+        })();
+        match result {
+            Ok(Some(rows)) => {
+                let form = self.form.as_mut().expect("metadata form");
+                form.document["positionIndexVersion"] = json!(POSITION_INDEX_VERSION);
+                for (index, positions) in rows {
+                    form.document["samples"][index]["positions"] = json!(&positions);
+                    form.field_mut(Field::Positions(index))
+                        .replace_text(positions);
+                }
+                self.position_error = None;
+                self.commit_form();
+            }
+            Ok(None) => {}
+            Err(error) => self.position_error = Some(error),
         }
     }
 
@@ -481,6 +692,8 @@ impl MetadataState {
         }
         self.commit_form();
         self.form = MetadataForm::parse(&self.draft.text);
+        self.position_picker = None;
+        self.position_error = None;
     }
 
     fn toggle_json(&mut self) {
@@ -564,6 +777,81 @@ fn field_action(p: Paint, key: &'static str, label: impl Into<String>) -> El {
         .focusable(true)
 }
 
+fn position_picker(
+    s: &MetadataState,
+    form: &MetadataForm,
+    sample: usize,
+    catalog: &PositionCatalog,
+    p: Paint,
+) -> El {
+    let selected = match position_indices(
+        &form.document["samples"][sample],
+        form.position_version(),
+        catalog,
+    ) {
+        Ok(selected) => selected,
+        Err(error) => {
+            return ui::dim(
+                p,
+                format!("Edit the position list to use the picker. {error}"),
+            )
+        }
+    };
+    let expanded = s.position_picker == Some(sample);
+    let mut picker = col().w_full().gap(space::S2).child(
+        ui::button(
+            p,
+            format!("metadata-sample-{sample}-pick"),
+            format!("Choose detected positions · {} selected", selected.len()),
+            true,
+            false,
+        )
+        .expanded(expanded)
+        .on_press(move |s: &mut crate::Desktop| {
+            s.metadata.position_picker = (!expanded).then_some(sample);
+        }),
+    );
+    if expanded {
+        let mut positions = col().w_full().gap(space::S2);
+        for (index, id) in catalog.ids.iter().enumerate() {
+            let label = catalog
+                .labels
+                .get(index)
+                .filter(|label| !label.is_empty())
+                .cloned()
+                .unwrap_or_else(|| id.to_string());
+            let label = if catalog.kind == SourceKind::Folder {
+                format!("Index {index} · Pos {label}")
+            } else {
+                format!("Index {index} · {label}")
+            };
+            let index = index as u32;
+            positions = positions.child(
+                ui::checkbox(
+                    p,
+                    format!("metadata-sample-{sample}-position-{index}"),
+                    label,
+                    selected.contains(&index),
+                )
+                .w_full()
+                .justify_start()
+                .on_press(move |s: &mut crate::Desktop| s.metadata.toggle_position(sample, index)),
+            );
+        }
+        picker = picker.child(
+            rune::el()
+                .key(format!("metadata-sample-{sample}-position-list"))
+                .w_full()
+                .max_h(220.0)
+                .padding(space::S2)
+                .border(1.0, p.t.card_border)
+                .scroll(ScrollSpec::default())
+                .child(positions),
+        );
+    }
+    picker
+}
+
 fn structured(s: &MetadataState, form: &MetadataForm, p: Paint) -> El {
     let mut source = col()
         .w_full()
@@ -627,11 +915,13 @@ fn structured(s: &MetadataState, form: &MetadataForm, p: Paint) -> El {
                 )),
         );
         if form.document["data"]["type"].as_str() == Some("folder") {
-            source = source.child(input(form, Field::Subfolder, p)).child(input(
-                form,
-                Field::Filename,
-                p,
-            ));
+            source = source
+                .child(input(form, Field::Subfolder, p))
+                .child(input(form, Field::Filename, p))
+                .child(ui::dim(
+                    p,
+                    "Tokens: {p}/{position}, {t}/{time}, {c}/{channel}, {z}. Leave the position folder blank when images are directly in the source folder. Digit width is not fixed (Pos1 and Pos001 both match Pos{p}). Example filename: img_channel{c}_position{p}_time{t}_z{z}.tif",
+                ));
         }
     }
     let output_path = s
@@ -722,7 +1012,15 @@ fn structured(s: &MetadataState, form: &MetadataForm, p: Paint) -> El {
         contents
             .child(input(form, Field::SpotThreshold, p))
             .child(input(form, Field::DetectionBox, p))
-    } else {
+    } else if form.document["type"].as_str() == Some("killing-death-reporter") {
+        contents.child(
+            col()
+                .w_full()
+                .gap(space::S2)
+                .child(input(form, Field::PiIntensityThreshold, p))
+                .child(ui::dim(p, "Optional. Use corrected fluorescence units.")),
+        )
+    } else if form.document["type"].as_str() == Some("transfection") {
         let skip = form.document["analysis"]["skipSegment"]
             .as_bool()
             .unwrap_or(false);
@@ -740,8 +1038,10 @@ fn structured(s: &MetadataState, form: &MetadataForm, p: Paint) -> El {
                         .child(ui::body(p, "Skip segmentation")),
                     |s, _| s.metadata.toggle_skip_segment(),
                 ))
-                .child(ui::dim(p, "When on, analysis uses the full crop and a 10th-percentile background instead of a cell mask. Contrast on Align and Annotate is display-only and does not change these numbers.")),
+                .child(ui::dim(p, "Off: Otsu cell mask from phase contrast; fluorescence summed inside the mask; background is the median outside the mask. On: full crop and 10th-percentile background. Double cells are not split—exclude them in Align. Contrast is display-only.")),
         )
+    } else {
+        contents
     };
 
     let mut samples = col()
@@ -754,35 +1054,78 @@ fn structured(s: &MetadataState, form: &MetadataForm, p: Paint) -> El {
         ))
         .child(input(form, Field::Segmentation, p))
         .child(input(form, Field::Signal, p));
-    if form.document["positionIndexVersion"].as_u64() == Some(1) {
-        samples = samples.child(ui::dim(p, "Positions use zero-based source scan order."));
+    let inspection = s.position_inspection();
+    let catalog = inspection
+        .and_then(|scan| scan.result.as_ref())
+        .and_then(|result| result.as_ref().ok())
+        .filter(|catalog| !catalog.ids.is_empty());
+    let inspecting = inspection.is_some_and(|scan| scan.result.is_none());
+    let can_inspect = !inspecting && form.source().is_some();
+    samples = samples.child(ui::press_if(
+        can_inspect,
+        ui::button(
+            p,
+            "metadata-inspect-positions",
+            "Inspect source positions",
+            can_inspect,
+            false,
+        ),
+        |s, _| s.inspect_metadata_source(),
+    ));
+    if let Some(scan) = inspection {
+        samples = samples.child(match &scan.result {
+            None => ui::dim(p, "Inspecting source positions…"),
+            Some(Ok(catalog)) => ui::dim(p, format!("{} detected positions", catalog.ids.len())),
+            Some(Err(error)) => ui::error(p, "metadata-inspect-error", error.clone()),
+        });
+    }
+    if form.position_version() == Some(POSITION_INDEX_VERSION) {
+        samples = samples.child(ui::dim(
+            p,
+            "Positions use zero-based source scan order. Enter 0:3 for the first four detected positions.",
+        ));
+    } else if form.position_version().is_none() {
+        samples = samples.child(ui::dim(
+            p,
+            if catalog.is_some() {
+                "Choosing a detected position converts all samples to zero-based source scan order."
+            } else {
+                "This assay uses legacy position numbering. Inspect the source to see detected positions."
+            },
+        ));
+    }
+    if let Some(error) = &s.position_error {
+        samples = samples.child(ui::error(p, "metadata-position-error", error.clone()));
     }
     for index in 0..form.document["samples"]
         .as_array()
         .expect("metadata samples")
         .len()
     {
-        samples = samples.child(
-            col()
-                .w_full()
-                .gap(space::S2)
-                .padding(space::S3)
-                .border(1.0, p.t.card_border)
-                .child(ui::section_title(p, format!("Sample {}", index + 1)))
-                .child(input(form, Field::SampleName(index), p))
-                .child(input(form, Field::Positions(index), p))
-                .child(ui::press_if(
-                    form.errors.is_empty(),
-                    ui::button(
-                        p,
-                        format!("metadata-sample-{index}-remove"),
-                        "Remove",
-                        true,
-                        false,
-                    ),
-                    move |s, _| s.metadata.change_sample_count(Some(index)),
-                )),
-        );
+        let mut sample = col()
+            .w_full()
+            .gap(space::S2)
+            .padding(space::S3)
+            .border(1.0, p.t.card_border)
+            .child(ui::section_title(p, format!("Sample {}", index + 1)))
+            .child(input(form, Field::SampleName(index), p))
+            .child(input(form, Field::Positions(index), p));
+        if let Some(catalog) = catalog
+            .filter(|_| matches!(form.position_version(), None | Some(POSITION_INDEX_VERSION)))
+        {
+            sample = sample.child(position_picker(s, form, index, catalog, p));
+        }
+        samples = samples.child(sample.child(ui::press_if(
+            form.errors.is_empty(),
+            ui::button(
+                p,
+                format!("metadata-sample-{index}-remove"),
+                "Remove",
+                true,
+                false,
+            ),
+            move |s, _| s.metadata.change_sample_count(Some(index)),
+        )));
     }
     contents.child(samples.child(ui::press_if(
         form.errors.is_empty(),

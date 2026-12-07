@@ -196,12 +196,15 @@ describe("collectResultPlots", () => {
       [
         { kind: "plot", fileName: "traces.png", path: "/traces.png" },
         { kind: "plot", fileName: "traces_summary.png", path: "/traces_summary.png" },
+        { kind: "plot", fileName: "pi_threshold_curve.png", path: "/pi_threshold_curve.png" },
       ],
       "killing-death-reporter",
     );
     expect(plots[0]?.title).toBe("Fluorescence traces");
     expect(plots[1]?.title).toBe("Mean fluorescence");
     expect(plots[1]?.section).toBe("traces-summary");
+    expect(plots[2]?.title).toBe("PI threshold dead/alive counts");
+    expect(plots[2]?.section).toBe("viability");
   });
 
   it("keeps unknown PNGs after catalog entries", () => {
@@ -261,6 +264,7 @@ describe("result sections", () => {
       ["survival_curve.png", "viability"],
       ["kill_curve.png", "viability"],
       ["death_times.png", "viability"],
+      ["pi_threshold_curve.png", "viability"],
     ]);
     expect(visibleResultPlotSections(plots)).toEqual(["traces", "traces-summary", "viability"]);
   });
@@ -353,22 +357,16 @@ describe("result sections", () => {
 });
 
 describe("resultSectionInstruction", () => {
-  it("uses scientist-facing copy without pipeline jargon", () => {
-    expect(resultSectionInstruction("traces", "transfection")).toBe(
-      "Intensity for each cell. Shared y uses one scale across samples.",
+  it("names background correction, overview fit, and engager counting", () => {
+    expect(resultSectionInstruction("traces", "transfection")).toContain("Background-corrected");
+    expect(resultSectionInstruction("traces", "killing-engagement")).toContain("Integer engager");
+    expect(resultSectionInstruction("traces-fit", "transfection")).toContain("traces.xlsx");
+    expect(resultSectionInstruction("viability", "killing-death-reporter")).toContain(
+      "step-detector",
     );
-    expect(resultSectionInstruction("traces-summary", "killing-death-reporter")).toBe(
-      "Mean, median, and interquartile range of fluorescence for each sample.",
-    );
-    expect(resultSectionInstruction("parameters", "transfection")).toBe(
-      "Onset time t0, expression rate m0 k_TL, mRNA lifetime τ_mRNA, protein lifetime τ_EGFP, and baseline intensity for every sample.",
-    );
-    expect(resultSectionInstruction("auc", "transfection")).toBe(
-      "Area under the curve for every sample.",
-    );
-    expect(resultSectionInstruction("parameters-comparison", "transfection")).toBe(
-      "Expression rate m0 k_TL against onset time t0 and against mRNA lifetime τ_mRNA.",
-    );
+    expect(resultSectionInstruction("parameters", "transfection")).toContain("β=0");
+    expect(resultSectionInstruction("auc", "transfection")).toContain("trapezoidal");
+    expect(resultSectionInstruction("parameters-comparison", "transfection")).toContain("β=0");
   });
 });
 

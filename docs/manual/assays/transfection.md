@@ -13,7 +13,7 @@ Each frame of the phase-contrast channel is segmented into cell versus backgroun
 3. Otsu threshold on the 8-bit histogram. Pixels above it are cell.
 4. Holes are filled.
 
-**Mask area** is the number of cell pixels in the ROI. Double cells are **not** split; exclude those ROIs in [Annotate](../workflow.md).
+**Mask area** is the number of cell pixels in the ROI. The pipeline measures double cells together. When two cells share one pattern, switch it off before Crop. See [Align](../workflow.md#2-align).
 
 **Skipping segmentation** treats the whole crop as the cell and changes the background rule (below). LiSCA and the notebooks both follow the Skip segmentation switch in `assay.json`. [LiSCA, then the notebooks](../paths.md).
 

@@ -45,6 +45,9 @@ pub enum Op {
         source: SourceDescriptorV1,
         workspace: Option<String>,
     },
+    InspectMetadataSource {
+        source: SourceDescriptorV1,
+    },
     LoadFrame {
         source: SourceDescriptorV1,
         frame: lisca_native::FrameIndexV1,
@@ -54,6 +57,9 @@ pub enum Op {
     },
     SaveBbox {
         input: SaveBboxInputV2,
+        reuse_bbox: bool,
+        frame_size: Option<(u32, u32)>,
+        shift: [f64; 2],
     },
     ScanRoiWorkspace {
         path: String,
@@ -136,6 +142,7 @@ pub enum ReplyKind {
     Assay(Result<lisca_native::AssayDocumentV2, NativeError>),
     SaveAssay(Result<SaveAssayResultV2, NativeError>),
     Source(Result<InspectedSource, NativeError>),
+    MetadataSource(Result<SourceSummaryV1, NativeError>),
     Frame(Result<FrameV1, NativeError>),
     Detection(Result<DetectGridResultV2, NativeError>),
     SaveBbox(Result<SaveBboxResultV2, NativeError>),
@@ -267,6 +274,31 @@ fn start_fenced<T, E>(
     Some(result)
 }
 
+fn shifted_saved_bbox(
+    path: &std::path::Path,
+    shift: [f64; 2],
+    size: (u32, u32),
+) -> Result<String, NativeError> {
+    use std::fmt::Write as _;
+
+    let boxes = lisca_workspace::parse_bbox_csv(path)
+        .map_err(|error| NativeError::invalid_input(error.to_string()))?;
+    let mut csv = String::from("roi,x,y,w,h\n");
+    for bbox in boxes {
+        let [x, y, w, h] =
+            crate::align::translate_box([bbox.x, bbox.y, bbox.w, bbox.h], shift, size).ok_or_else(
+                || {
+                    NativeError::invalid_input(format!(
+                        "The reference correction places ROI {} outside the frame.",
+                        bbox.roi
+                    ))
+                },
+            )?;
+        writeln!(csv, "{},{x},{y},{w},{h}", bbox.roi).expect("write to string");
+    }
+    Ok(csv)
+}
+
 fn execute(core: &NativeRuntime, generation: &AtomicU64, op: Op) -> ReplyKind {
     match op {
         Op::Summary { path } => ReplyKind::Summary(core.open_workspace(&path)),
@@ -291,9 +323,27 @@ fn execute(core: &NativeRuntime, generation: &AtomicU64, op: Op) -> ReplyKind {
                 }
             }))
         }
+        Op::InspectMetadataSource { source } => {
+            ReplyKind::MetadataSource(core.inspect_source(source))
+        }
         Op::LoadFrame { source, frame } => ReplyKind::Frame(core.load_frame(source, frame)),
         Op::DetectGrid { input } => ReplyKind::Detection(core.detect_grid(input)),
-        Op::SaveBbox { input } => ReplyKind::SaveBbox(core.save_bbox(input)),
+        Op::SaveBbox {
+            mut input,
+            reuse_bbox,
+            frame_size,
+            shift,
+        } => ReplyKind::SaveBbox((|| {
+            if reuse_bbox {
+                let path = lisca_workspace::bbox_csv_path(&input.workspace_path, input.pos);
+                input.csv = match frame_size.filter(|_| shift != [0.0; 2]) {
+                    Some(size) => shifted_saved_bbox(&path, shift, size)?,
+                    None => std::fs::read_to_string(path)
+                        .map_err(|error| NativeError::io(error.to_string()))?,
+                };
+            }
+            core.save_bbox(input)
+        })()),
         Op::ScanRoiWorkspace { path } => ReplyKind::RoiScan(core.scan_roi_workspace(&path)),
         Op::LoadRoiFrame { path, frame } => ReplyKind::RoiFrame(core.load_roi_frame(&path, frame)),
         Op::LoadAnnotation { path, frame } => {

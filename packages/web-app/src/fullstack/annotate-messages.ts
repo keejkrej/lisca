@@ -3,6 +3,7 @@ import { Schema } from "effect";
 import { FullstackRoute } from "./routes";
 
 export const AnnotationModeSchema = Schema.Literals(["classification", "segmentation"]);
+export const ComparisonColumnsSchema = Schema.Literals([4, 5]);
 export const AnnotationToolSchema = Schema.Literals([
   "brush",
   "brush-erase",
@@ -24,12 +25,23 @@ export const AnnotationSnapshotSchema = Schema.Struct({
   mask: Schema.Unknown,
 });
 export const PendingAnnotationNavigation = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("frame"), frame: AnnotationSelectionSchema }),
+  Schema.Struct({
+    kind: Schema.Literal("frame"),
+    frame: AnnotationSelectionSchema,
+    openEditor: Schema.optional(Schema.Boolean),
+  }),
   Schema.Struct({ kind: Schema.Literal("page"), route: FullstackRoute }),
 ]);
 
 export const AnnotateMessage = UiSchema.TaggedEnum({
-  SelectionChanged: AnnotationSelectionSchema.fields,
+  SelectionChanged: {
+    ...AnnotationSelectionSchema.fields,
+    openEditor: Schema.optional(Schema.Boolean),
+  },
+  ComparisonToggled: { pressed: Schema.Boolean },
+  ComparisonSizeChanged: { columns: ComparisonColumnsSchema },
+  ComparisonPageChanged: { page: Schema.Number },
+  ComparisonLoaded: { key: Schema.String, tiles: Schema.Array(Schema.Unknown) },
   PageRequested: { route: FullstackRoute },
   NavigationCancelled: {},
   LeaveWithoutSaving: {},

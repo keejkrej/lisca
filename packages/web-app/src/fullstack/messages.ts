@@ -17,6 +17,7 @@ export const MetadataMessage = UiSchema.TaggedEnum({
   ChangedSkipSegment: { checked: Schema.Boolean },
   ChangedMinGradient: { value: Schema.String },
   ChangedBoxSize: { value: Schema.String },
+  ChangedPiIntensityThreshold: { value: Schema.String },
 
   AddedSample: {},
   RemovedSample: { id: Schema.String },

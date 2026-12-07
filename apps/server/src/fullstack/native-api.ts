@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, stat } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { Effect, Layer, Schema } from "effect";
@@ -46,6 +46,8 @@ import {
   TaskUnavailable,
   type AnalysisProgress,
   type AnalysisManifest,
+  ExcludedRoisDocumentSchema,
+  type ExcludedRoisDocument,
   type TaskSummary,
   type TaskDetail,
   type StepDetail,
@@ -1066,6 +1068,61 @@ const makeLayer = (
               new AnalysisUnavailable({ workspacePath, reason: readableReason(cause) }),
           });
           return raw as AnalysisManifest;
+        }),
+
+      readExcludedRois: (workspacePath) =>
+        Effect.gen(function* () {
+          yield* guardPath(
+            workspacePath,
+            (reason) => new AnalysisUnavailable({ workspacePath, reason }),
+          );
+          const path = join(workspacePath, "analysis", "excluded-rois.json");
+          const text = yield* Effect.promise(() => readFile(path, "utf8").catch(() => undefined));
+          if (text === undefined) return { version: 1, excluded: [] } as ExcludedRoisDocument;
+          let json: unknown;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            return { version: 1, excluded: [] } as ExcludedRoisDocument;
+          }
+          return yield* Schema.decodeUnknownEffect(ExcludedRoisDocumentSchema)(json).pipe(
+            Effect.catch(() =>
+              Effect.succeed({ version: 1, excluded: [] } as ExcludedRoisDocument),
+            ),
+          );
+        }),
+
+      saveExcludedRois: (workspacePath, document) =>
+        Effect.gen(function* () {
+          yield* guardPath(
+            workspacePath,
+            (reason) => new AnalysisUnavailable({ workspacePath, reason }),
+          );
+          const decoded = yield* Schema.decodeUnknownEffect(ExcludedRoisDocumentSchema)(
+            document,
+          ).pipe(
+            Effect.mapError(
+              () =>
+                new AnalysisUnavailable({
+                  workspacePath,
+                  reason: "Excluded ROIs document is invalid.",
+                }),
+            ),
+          );
+          const dir = join(workspacePath, "analysis");
+          yield* Effect.tryPromise({
+            try: async () => {
+              await mkdir(dir, { recursive: true });
+              await writeFile(
+                join(dir, "excluded-rois.json"),
+                `${JSON.stringify(decoded, null, 2)}\n`,
+                "utf8",
+              );
+            },
+            catch: (cause) =>
+              new AnalysisUnavailable({ workspacePath, reason: readableReason(cause) }),
+          });
+          return decoded;
         }),
 
       listTasks: () =>

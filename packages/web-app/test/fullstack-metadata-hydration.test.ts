@@ -69,6 +69,54 @@ describe("fullstack Metadata SSR -> hydration", () => {
     expect(JSON.stringify(result.root.log())).toContain("SavedAssay");
   });
 
+  it("loads, edits, and clears the PI intensity threshold", async () => {
+    const fake = fakeFullstackApi({
+      assayJson: JSON.stringify({
+        ...sampleAssayDocument,
+        type: "killing-death-reporter",
+        analysis: { ...sampleAssayDocument.analysis, piIntensityThreshold: 500.5 },
+      }),
+    });
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const page = yield* ssr(FullstackApp, Router.props(FullstackRoute), {
+          budget: "2 seconds",
+        });
+        const threshold = page.document.querySelector<HTMLInputElement>(
+          'input[name="pi-intensity-threshold"]',
+        )!;
+        const save = page.document.querySelector<HTMLButtonElement>(
+          'button[aria-label="Save assay.json"]',
+        )!;
+        expect(threshold.value).toBe("500.5");
+
+        threshold.value = "0";
+        threshold.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        yield* TestHost.settle;
+        save.click();
+        yield* TestHost.settle;
+        expect(JSON.parse(fake.saves[0]!.json).analysis.piIntensityThreshold).toBe(0);
+
+        threshold.value = "";
+        threshold.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        yield* TestHost.settle;
+        save.click();
+        yield* TestHost.settle;
+        expect(JSON.parse(fake.saves[1]!.json).analysis).not.toHaveProperty("piIntensityThreshold");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            fake.layer,
+            Router.memory({ routes: FullstackRoute, url }),
+            TestHost.layer(),
+            TestClock.layer(),
+          ),
+        ),
+      ),
+    );
+  });
+
   it("keeps the server's sample rows without clearing them", async () => {
     const fake = fakeFullstackApi();
     await Effect.runPromise(

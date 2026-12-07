@@ -14,9 +14,13 @@ function row(id: string, name: string, segmentation: string, signal: string): Ap
   return { id, name, positions: "0:1", segmentation, signal };
 }
 
-function build(samples: AppAssaySampleRow[], analysis?: BuildInput["analysis"]) {
+function build(
+  samples: AppAssaySampleRow[],
+  analysis?: BuildInput["analysis"],
+  assayId: BuildInput["assayId"] = ASSAY_TYPE.KILLING_DEATH_REPORTER,
+) {
   return buildAppAssayJson({
-    assayId: ASSAY_TYPE.KILLING_DEATH_REPORTER,
+    assayId,
     name: "Run",
     dataSourceKind: "nd2",
     dataPath: "/data/run.nd2",
@@ -39,7 +43,6 @@ describe("app assay.json samples", () => {
       { name: "CAR-T", positions: "0:1" },
     ]);
     expect(json.analysis).toEqual({
-      skipSegment: false,
       channels: { segmentation: 0, signal: [1] },
       sampleChannels: [{ sample: "CAR-T", segmentation: 2, signal: [1, 3] }],
     });
@@ -51,7 +54,6 @@ describe("app assay.json samples", () => {
       sampleChannels: [{ sample: "Old name", segmentation: 2, signal: [3] }],
     });
     expect(json.analysis).toEqual({
-      skipSegment: false,
       channels: { segmentation: 0, signal: [1] },
     });
   });
@@ -59,6 +61,28 @@ describe("app assay.json samples", () => {
   test("round-trips sampleChannels by sample name when loading assay.json", () => {
     const json = build([row("a", "Control", "0", "1"), row("b", "CAR-T", "2", "1,3")]);
     expect(parse(json)).toEqual(json);
+  });
+
+  test("preserves the transfection mask area cutoff while segmentation is skipped", () => {
+    const json = build(
+      [row("a", "Control", "0", "1")],
+      { maxMaskArea: 250.5, skipSegment: true },
+      ASSAY_TYPE.TRANSFECTION,
+    );
+    expect(json.analysis?.maxMaskArea).toBe(250.5);
+    expect(parse(json)).toEqual(json);
+    expect(
+      parse({ ...json, type: ASSAY_TYPE.KILLING_ENGAGEMENT }).analysis?.maxMaskArea,
+    ).toBeUndefined();
+  });
+
+  test("round-trips a zero PI cutoff and drops it for other assays", () => {
+    const json = build([row("a", "Control", "0", "1")], { piIntensityThreshold: 0 });
+    expect(json.analysis?.piIntensityThreshold).toBe(0);
+    expect(parse(json)).toEqual(json);
+    expect(
+      parse({ ...json, type: ASSAY_TYPE.KILLING_ENGAGEMENT }).analysis?.piIntensityThreshold,
+    ).toBeUndefined();
   });
 
   test("drops retired max onset from legacy transfection assays without changing channel settings", () => {
@@ -71,6 +95,7 @@ describe("app assay.json samples", () => {
     expect(parse(legacy)).toEqual({
       ...json,
       type: ASSAY_TYPE.TRANSFECTION,
+      analysis: { ...json.analysis, skipSegment: false },
     });
   });
 
@@ -117,7 +142,6 @@ describe("app assay.json samples", () => {
 
     const killing = build([row("a", "Control", "0", "1")]);
     expect(killing.analysis).toEqual({
-      skipSegment: false,
       channels: { segmentation: 0, signal: [1] },
     });
   });

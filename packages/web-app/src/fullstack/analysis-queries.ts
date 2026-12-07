@@ -58,6 +58,24 @@ export class ReadAnalysisManifest extends Query.Service<ReadAnalysisManifest>()(
   );
 }
 
+export class ReadExcludedRois extends Query.Service<ReadExcludedRois>()(
+  "fullstack/ReadExcludedRois",
+  {
+    args: { workspacePath: Schema.String },
+    success: Schema.Unknown,
+    error: Schema.Union([AnalysisUnavailable, NativeUnavailable]),
+    staleTime: "2 seconds",
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* FullstackApi;
+      return ({ workspacePath }: { readonly workspacePath: string }) =>
+        api.readExcludedRois(workspacePath);
+    }),
+  );
+}
+
 export class ReadTasks extends Query.Service<ReadTasks>()("fullstack/ReadTasks", {
   args: {},
   success: Schema.Array(Schema.Unknown),

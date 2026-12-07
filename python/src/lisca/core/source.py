@@ -32,11 +32,22 @@ def scan_folder_positions(source_root: Path) -> list[int]:
     return positions
 
 
+def _find_position_dir(source_root: Path, position: int) -> Path:
+    direct = source_root / f"Pos{position}"
+    if direct.is_dir():
+        return direct
+    for path in sorted(source_root.iterdir()):
+        if not path.is_dir() or not path.name.startswith("Pos"):
+            continue
+        suffix = path.name.removeprefix("Pos")
+        if suffix.isdigit() and int(suffix) == position:
+            return path
+    msg = f"source position directory not found: {source_root / f'Pos{position}'}"
+    raise FileNotFoundError(msg)
+
+
 def find_source_frame_path(source_root: Path, request: SourceFrameRequest) -> Path:
-    position_dir = source_root / f"Pos{request.position}"
-    if not position_dir.is_dir():
-        msg = f"source position directory not found: {position_dir}"
-        raise FileNotFoundError(msg)
+    position_dir = _find_position_dir(source_root, request.position)
 
     matches: list[Path] = []
     for path in position_dir.iterdir():

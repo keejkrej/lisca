@@ -86,11 +86,11 @@ export const BINDING_DEFAULT_MIN_GRADIENT = 50;
 export const BINDING_DEFAULT_BOX_SIZE = 7;
 
 /**
- * Whether the assay exposes skip-segmentation and the segmentation method.
- * Transfection and killing both segment a channel.
+ * Whether the assay exposes skip-segmentation.
+ * Only transfection builds a cell mask; death-reporter already measures the full crop.
  */
 export function assayUsesSkipSegment(assayId: AppAssayType | null): boolean {
-  return assayId === ASSAY_TYPE.TRANSFECTION || assayId === ASSAY_TYPE.KILLING_DEATH_REPORTER;
+  return assayId === ASSAY_TYPE.TRANSFECTION;
 }
 
 /** Whether the assay exposes Picasso spot-detection knobs (threshold, box size). */

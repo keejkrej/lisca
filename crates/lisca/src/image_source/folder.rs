@@ -187,10 +187,10 @@ impl SeriesDataset {
             .records
             .iter()
             .find(|record| {
-                record.position == position
-                    && record.time == time
-                    && record.channel == channel
-                    && record.z == z
+                series_values_are_compatible(&record.position, &position)
+                    && series_values_are_compatible(&record.time, &time)
+                    && series_values_are_compatible(&record.channel, &channel)
+                    && series_values_are_compatible(&record.z, &z)
             })
             .map(|record| record.path.clone())
             .ok_or_else(|| "requested image frame not found".to_string())?;
@@ -434,10 +434,34 @@ fn compare_series_value(left: &str, right: &str) -> std::cmp::Ordering {
     }
 }
 
+fn prefer_axis_label(existing: &str, candidate: &str) -> bool {
+    // Prefer the least-padded spelling when numeric identities collide.
+    candidate.len() < existing.len() || (candidate.len() == existing.len() && candidate < existing)
+}
+
 fn sorted_axis_values<'a>(values: impl IntoIterator<Item = &'a String>) -> Vec<String> {
-    let mut values = values
+    let raw = values.into_iter().cloned().collect::<Vec<_>>();
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    if raw.iter().all(|value| value.parse::<i64>().is_ok()) {
+        let mut by_number = std::collections::BTreeMap::<i64, String>::new();
+        for value in raw {
+            let number = value.parse::<i64>().expect("numeric axis value");
+            match by_number.get(&number) {
+                Some(existing) if prefer_axis_label(existing, &value) => {
+                    by_number.insert(number, value);
+                }
+                None => {
+                    by_number.insert(number, value);
+                }
+                Some(_) => {}
+            }
+        }
+        return by_number.into_values().collect();
+    }
+    let mut values = raw
         .into_iter()
-        .cloned()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
@@ -694,6 +718,32 @@ mod tests {
         assert_eq!(scan.positions, vec![0]);
         assert_eq!(scan.channels, vec![0]);
         assert_eq!(scan.channel_labels, vec!["DAPI"]);
+
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn collapses_padded_numeric_axis_identities() {
+        let root = temp_workspace("series-padded-axes");
+        let pos1 = root.join("Pos1");
+        let pos001 = root.join("Pos001");
+        fs::create_dir_all(&pos1).expect("pos1");
+        fs::create_dir_all(&pos001).expect("pos001");
+        fs::write(pos1.join("img_1_1_0.png"), []).expect("t1");
+        fs::write(pos001.join("img_001_1_0.png"), []).expect("t001");
+
+        let dataset = SeriesDataset::build(
+            root.to_str().expect("temp path"),
+            "Pos{p}",
+            "img_{t}_{c}_{z}",
+        )
+        .expect("dataset");
+        let scan = dataset.workspace_scan();
+        assert_eq!(scan.positions, vec![1]);
+        assert_eq!(scan.times, vec![1]);
+        assert_eq!(scan.position_labels, vec!["1"]);
+        assert_eq!(scan.time_labels, vec!["1"]);
+        assert_eq!(dataset.records.len(), 2);
 
         fs::remove_dir_all(root).expect("cleanup");
     }

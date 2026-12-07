@@ -2,15 +2,28 @@ import { Component, Subscription } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import {
   collectResultPlots,
+  EMPTY_EXCLUDED_ROIS,
   groupResultPlots,
+  inferResultAssayKind,
+  isRoiExcluded,
+  isSharedYPlot,
+  parseExcludedRois,
+  resultSectionInstruction,
   RESULT_PLOT_SECTIONS,
   resultGridColumns,
   resultSectionLabel,
+  sampleFolderFromResultPath,
+  UNCLIPPED_Y_NOTE,
   visibleResultPlotSections,
+  withRoiExcluded,
+  withRoiIncluded,
+  type ExcludedRoisDocument,
+  type ResultAssayKind,
   type ResultPlot,
   type ResultPlotSection,
 } from "@lisca/analysis";
 import { Button } from "@lisca/ui/button";
+import { Input } from "@lisca/ui/input";
 import { PanelSection, RailControlStack, RailSectionStack } from "@lisca/ui/patterns";
 import { AppShell, dockToolLabel, keyboardShortcutsSubscription } from "@lisca/ui/shell";
 import { analysisBarFraction, clampAnalysisPercent } from "@lisca/utils";
@@ -20,6 +33,7 @@ import { AsyncResult } from "effect/reactivity";
 import { AnalysisMessage } from "../analysis-messages";
 import {
   ExportResultsPdf,
+  SaveExcludedRois,
   StartAnalysis,
   TaskCommand,
   analysisFileUrl,
@@ -28,15 +42,18 @@ import {
   ReadAnalysisLatest,
   ReadAnalysisManifest,
   ReadAnalysisResults,
+  ReadExcludedRois,
   ReadTaskDetail,
   ReadTasks,
 } from "../analysis-queries";
+import { ReadRoiWorkspace } from "../annotate-queries";
 import { FullstackApi } from "../api";
 import { ProductShell } from "../components/product-shell";
 import {
   type AnalysisFile,
   type AnalysisManifest,
   type AnalysisProgress,
+  type RoiWorkspaceScan,
   type TaskSummary,
   type TaskDetail,
 } from "../types";
@@ -50,7 +67,17 @@ const AnalysisModelSchema = Schema.Struct({
   selectedTaskId: Schema.NullOr(Schema.String),
   resultSection: Schema.NullOr(Schema.Literals(RESULT_PLOT_SECTIONS)),
   exportingPdf: Schema.Boolean,
+  excludedRois: Schema.Unknown,
+  inspectorSample: Schema.String,
+  inspectorPos: Schema.Number,
+  inspectorRoi: Schema.Number,
+  unclippedY: Schema.Boolean,
 });
+
+const currentExcludedRois = (model: unknown, queried: unknown): ExcludedRoisDocument => {
+  const fromModel = parseExcludedRois(model);
+  return fromModel.excluded.length > 0 ? fromModel : parseExcludedRois(queried);
+};
 
 const isTerminal = (status: string) =>
   ["completed", "error", "cancelled", "dismissed"].includes(status);
@@ -81,15 +108,22 @@ function AnalysisPlotGallery<M>(
   workspacePath: string,
   section: ResultPlotSection,
   plots: ResultPlot[],
+  assay: ResultAssayKind,
+  onSelectSample?: ((sample: string) => M) | undefined,
 ) {
   const groups = groupResultPlots(plots);
+  const instruction = resultSectionInstruction(section, assay);
   return h.div
     .class("flex min-h-0 w-full flex-1 flex-col")
     .attr("data-testid", "analysis-gallery")
     .children(
       h.h2
-        .class("mb-6 text-2xl font-semibold leading-8 tracking-[-0.02em] text-foreground")
+        .class("mb-2 text-2xl font-semibold leading-8 tracking-[-0.02em] text-foreground")
         .children(resultSectionLabel(section)),
+      h.p
+        .class("mb-6 max-w-3xl text-sm leading-relaxed text-muted-foreground")
+        .attr("data-testid", "analysis-section-instruction")
+        .children(instruction),
       h.div.class("flex flex-col gap-10 pb-8").children(
         groups.map((group, groupIndex) =>
           h.section
@@ -119,6 +153,15 @@ function AnalysisPlotGallery<M>(
                             .attr("src", analysisFileUrl(workspacePath, plot.path))
                             .class("h-auto w-full bg-white object-contain"),
                         ),
+                        onSelectSample === undefined
+                          ? undefined
+                          : Button(h, {
+                              size: "sm",
+                              variant: "ghost",
+                              onPress: onSelectSample(sampleFolderFromResultPath(plot.path) ?? ""),
+                            })
+                              .attr("data-testid", "inspect-sample")
+                              .children("Inspect sample traces"),
                       ),
                   ),
                 ),
@@ -147,6 +190,14 @@ export const AnalysisPageNoDeps = Html.component({
       query: ReadAnalysisManifest,
       args: ({ props }) => ({ workspacePath: props.workspacePath }),
     },
+    excludedRois: {
+      query: ReadExcludedRois,
+      args: ({ props }) => ({ workspacePath: props.workspacePath }),
+    },
+    roiScan: {
+      query: ReadRoiWorkspace,
+      args: ({ props }) => ({ workspacePath: props.workspacePath }),
+    },
     tasks: {
       query: ReadTasks,
       args: () => ({}),
@@ -167,6 +218,11 @@ export const AnalysisPageNoDeps = Html.component({
     selectedTaskId: null,
     resultSection: null,
     exportingPdf: false,
+    excludedRois: EMPTY_EXCLUDED_ROIS,
+    inspectorSample: "",
+    inspectorPos: 0,
+    inspectorRoi: 0,
+    unclippedY: false,
   }),
   update: {
     StartRequested: ($) => {
@@ -228,6 +284,53 @@ export const AnalysisPageNoDeps = Html.component({
           );
     },
     ExportPdfFinished: ($, { notice }) => $.evolve({ exportingPdf: false, notice }),
+    ExcludedRoisLoaded: ($, { document }) =>
+      $.evolve({ excludedRois: parseExcludedRois(document), notice: "Excluded ROIs saved." }),
+    ExcludedRoisFailed: ($, { reason }) => $.evolve({ notice: reason }),
+    InspectorSampleSelected: ($, { sample }) => $.evolve({ inspectorSample: sample }),
+    InspectorPosChanged: ($, { pos }) =>
+      $.evolve({ inspectorPos: Number.isFinite(pos) ? Math.max(0, Math.trunc(pos)) : 0 }),
+    InspectorRoiChanged: ($, { roi }) =>
+      $.evolve({ inspectorRoi: Number.isFinite(roi) ? Math.max(0, Math.trunc(roi)) : 0 }),
+    ToggleInspectorRoiExclusion: ($) => {
+      const doc = currentExcludedRois(
+        $.model.excludedRois,
+        Option.getOrNull(AsyncResult.value($.queries.excludedRois)),
+      );
+      const fallbackSample =
+        [
+          ...availableFiles(
+            $.queries.manifest,
+            $.queries.results,
+            $.model.progress as AnalysisProgress | null,
+          ),
+        ]
+          .map((file) => sampleFolderFromResultPath(file.path))
+          .find((sample) => sample !== undefined) ?? "";
+      const entry = {
+        sample: $.model.inspectorSample === "" ? fallbackSample : $.model.inspectorSample,
+        pos: $.model.inspectorPos,
+        roi: $.model.inspectorRoi,
+      };
+      if (entry.sample === "") return $.evolve({ notice: "Pick a sample first." });
+      const next = isRoiExcluded(doc, entry)
+        ? withRoiIncluded(doc, entry)
+        : withRoiExcluded(doc, entry);
+      return $.evolve({ excludedRois: next }).run(
+        SaveExcludedRois.make({ workspacePath: $.props.workspacePath, document: next }),
+      );
+    },
+    IncludeRoiRequested: ($, { sample, pos, roi }) => {
+      const doc = currentExcludedRois(
+        $.model.excludedRois,
+        Option.getOrNull(AsyncResult.value($.queries.excludedRois)),
+      );
+      const next = withRoiIncluded(doc, { sample, pos, roi });
+      return $.evolve({ excludedRois: next }).run(
+        SaveExcludedRois.make({ workspacePath: $.props.workspacePath, document: next }),
+      );
+    },
+    UnclippedYToggled: ($) => $.evolve({ unclippedY: !$.model.unclippedY }),
     Notice: ($, { text }) => $.evolve({ notice: text }),
   },
   subscriptions: ($) => [
@@ -295,7 +398,40 @@ export const AnalysisPageNoDeps = Html.component({
         : queryTasks;
     const files = availableFiles(h.queries.manifest, h.queries.results, progress);
     const running = progress !== null && !isTerminal(progress.status);
-    const plots = collectResultPlots([...files]);
+    const fileRefs = [...files];
+    const assay = inferResultAssayKind(fileRefs);
+    const allPlots = collectResultPlots(fileRefs, assay);
+    const plots = model.unclippedY
+      ? allPlots.filter((plot) => !isSharedYPlot(plot.fileName))
+      : allPlots;
+    const queriedExcluded = AsyncResult.match(h.queries.excludedRois, {
+      onInitial: () => null as ExcludedRoisDocument | null,
+      onFailure: () => null as ExcludedRoisDocument | null,
+      onSuccess: ({ value }) => parseExcludedRois(value),
+    });
+    const excludedDoc = currentExcludedRois(model.excludedRois, queriedExcluded);
+    const samples = [
+      ...new Set(
+        fileRefs
+          .map((file) => sampleFolderFromResultPath(file.path))
+          .filter((sample): sample is string => sample !== undefined),
+      ),
+    ];
+    const inspectorSample =
+      model.inspectorSample === "" ? (samples[0] ?? "") : model.inspectorSample;
+    const scan = AsyncResult.match(h.queries.roiScan, {
+      onInitial: () => null as RoiWorkspaceScan | null,
+      onFailure: () => null as RoiWorkspaceScan | null,
+      onSuccess: ({ value }) => value as RoiWorkspaceScan,
+    });
+    const inspectorBox = scan?.positions
+      .find((position) => position.pos === model.inspectorPos)
+      ?.rois.find((box) => box.roi === model.inspectorRoi);
+    const inspectorExcluded = isRoiExcluded(excludedDoc, {
+      sample: inspectorSample,
+      pos: model.inspectorPos,
+      roi: model.inspectorRoi,
+    });
     const sections = visibleResultPlotSections(plots);
     const selectedSection =
       model.resultSection !== null && sections.includes(model.resultSection)
@@ -405,7 +541,100 @@ export const AnalysisPageNoDeps = Html.component({
                   h.props.workspacePath,
                   selectedSection,
                   plots.filter((plot) => plot.section === selectedSection),
+                  assay,
+                  (sample) => AnalysisMessage.InspectorSampleSelected({ sample }),
                 ),
+            selectedSection === undefined
+              ? undefined
+              : h.section
+                  .class("flex flex-col gap-3 rounded-lg border border-border bg-paper p-4 text-sm")
+                  .attr("data-testid", "traces-inspector")
+                  .children(
+                    h.h2.class("text-base font-semibold").children("Traces inspector"),
+                    h.p
+                      .class("text-xs text-muted-foreground")
+                      .children(
+                        "Pick a sample from a trace plot, enter its Position and ROI, check the crop in Annotate, then exclude it. Exclusions persist in analysis/excluded-rois.json and apply on the next analysis run.",
+                      ),
+                    h.div.class("flex flex-wrap items-end gap-2").children(
+                      samples.map((sample) =>
+                        Button(h, {
+                          size: "sm",
+                          variant: sample === inspectorSample ? "selected" : "outline",
+                          onPress: AnalysisMessage.InspectorSampleSelected({ sample }),
+                        })
+                          .key(sample)
+                          .children(sample),
+                      ),
+                      Input(h, {
+                        ariaLabel: "Position",
+                        value: String(model.inspectorPos),
+                        onInput: (value) =>
+                          AnalysisMessage.InspectorPosChanged({ pos: Number(value) || 0 }),
+                      }),
+                      Input(h, {
+                        ariaLabel: "ROI",
+                        value: String(model.inspectorRoi),
+                        onInput: (value) =>
+                          AnalysisMessage.InspectorRoiChanged({ roi: Number(value) || 0 }),
+                      }),
+                      Button(h, {
+                        size: "sm",
+                        variant: inspectorExcluded ? "outline" : "default",
+                        onPress: AnalysisMessage.ToggleInspectorRoiExclusion(),
+                      })
+                        .attr("data-testid", "toggle-roi-exclusion")
+                        .children(inspectorExcluded ? "Include ROI again" : "Exclude ROI"),
+                      Button(h, {
+                        size: "sm",
+                        variant: model.unclippedY ? "selected" : "outline",
+                        onPress: AnalysisMessage.UnclippedYToggled(),
+                      })
+                        .attr("data-testid", "unclipped-y-toggle")
+                        .children("Unclipped y"),
+                    ),
+                    h.p.class("text-xs text-muted-foreground").children(UNCLIPPED_Y_NOTE),
+                    inspectorBox === undefined
+                      ? h.p
+                          .class("text-xs text-muted-foreground")
+                          .children("No cropped ROI found for this Position/ROI yet.")
+                      : h.p
+                          .class("text-xs text-muted-foreground")
+                          .children(
+                            `ROI crop: ${inspectorBox.fileName} · box ${inspectorBox.x},${inspectorBox.y} ${inspectorBox.w}x${inspectorBox.h}`,
+                          ),
+                    h.a
+                      .attr(
+                        "href",
+                        `/annotate?workspace=${encodeURIComponent(h.props.workspacePath)}`,
+                      )
+                      .attr("data-testid", "open-annotate")
+                      .class("text-xs underline underline-offset-2")
+                      .children("Open ROI in Annotate"),
+                    excludedDoc.excluded.length === 0
+                      ? h.p.class("text-xs text-muted-foreground").children("No ROIs excluded.")
+                      : h.ul.class("flex flex-col gap-1").children(
+                          excludedDoc.excluded.map((entry) =>
+                            h.li
+                              .key(`${entry.sample}|${entry.pos}|${entry.roi}`)
+                              .class("flex items-center justify-between gap-2")
+                              .children(
+                                h.span
+                                  .class("text-xs")
+                                  .children(`${entry.sample} · Pos${entry.pos} · ROI ${entry.roi}`),
+                                Button(h, {
+                                  size: "sm",
+                                  variant: "ghost",
+                                  onPress: AnalysisMessage.IncludeRoiRequested({
+                                    sample: entry.sample,
+                                    pos: entry.pos,
+                                    roi: entry.roi,
+                                  }),
+                                }).children("Include"),
+                              ),
+                          ),
+                        ),
+                  ),
             selectedSection === undefined
               ? undefined
               : h.details
@@ -588,9 +817,12 @@ export const AnalysisPage = AnalysisPageNoDeps.pipe(
     ReadAnalysisLatest.layer,
     ReadAnalysisResults.layer,
     ReadAnalysisManifest.layer,
+    ReadExcludedRois.layer,
+    ReadRoiWorkspace.layer,
     ReadTasks.layer,
     ReadTaskDetail.layer,
     StartAnalysis.layer,
+    SaveExcludedRois.layer,
     TaskCommand.layer,
     ExportResultsPdf.layer,
   ]),

@@ -463,6 +463,54 @@ const analysisApi = (api: ApiShape) =>
       );
       yield* router.add(
         "GET",
+        `${API_PREFIX}/analysis/excluded-rois`,
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const params = workspaceParams(request);
+          if ("error" in params) return params.error;
+          return yield* api.readExcludedRois(params.workspacePath).pipe(
+            Effect.map((document) => json(document)),
+            Effect.catchTags({
+              AnalysisUnavailable: (error) =>
+                Effect.succeed(failure(422, error._tag, error.reason)),
+              NativeUnavailable: (error) => Effect.succeed(failure(503, error._tag, error.reason)),
+            }),
+          );
+        }),
+      );
+      yield* router.add(
+        "POST",
+        `${API_PREFIX}/analysis/excluded-rois`,
+        Effect.gen(function* () {
+          const body = (yield* HttpServerRequest.schemaBodyJson(Schema.Unknown)) as {
+            readonly workspacePath?: unknown;
+            readonly document?: unknown;
+          };
+          if (
+            typeof body.workspacePath !== "string" ||
+            typeof body.document !== "object" ||
+            body.document === null
+          ) {
+            return failure(400, "AnalysisUnavailable", "workspacePath and document are required.");
+          }
+          return yield* api
+            .saveExcludedRois(
+              body.workspacePath,
+              body.document as Parameters<ApiShape["saveExcludedRois"]>[1],
+            )
+            .pipe(
+              Effect.map((document) => json(document)),
+              Effect.catchTags({
+                AnalysisUnavailable: (error) =>
+                  Effect.succeed(failure(422, error._tag, error.reason)),
+                NativeUnavailable: (error) =>
+                  Effect.succeed(failure(503, error._tag, error.reason)),
+              }),
+            );
+        }),
+      );
+      yield* router.add(
+        "GET",
         `${API_PREFIX}/analysis/manifest`,
         Effect.gen(function* () {
           const request = yield* HttpServerRequest.HttpServerRequest;

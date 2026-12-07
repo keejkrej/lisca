@@ -144,7 +144,10 @@ pub(crate) fn selection_check(p: Paint) -> El {
     rune::icon(&icons::CHECK, 14.0).color(p.t.text).inert()
 }
 
-pub fn checkbox(p: Paint, key: &'static str, label: &'static str, checked: bool) -> El {
+pub fn checkbox(p: Paint, key: impl Into<String>, label: impl Into<String>, checked: bool) -> El {
+    let key = key.into();
+    let label = label.into();
+    let indicator = checkbox_indicator(p, format!("{key}-indicator"), checked);
     row()
         .key(key)
         .h(28.0)
@@ -165,10 +168,10 @@ pub fn checkbox(p: Paint, key: &'static str, label: &'static str, checked: bool)
         })
         .press_fill(p.t.selected_surface)
         .role("checkbox")
-        .label(label)
+        .label(label.clone())
         .focusable(true)
         .checked(checked)
-        .child(checkbox_indicator(p, format!("{key}-indicator"), checked))
+        .child(indicator)
         .child(text(label).font(CONTROL).color(p.t.text))
 }
 

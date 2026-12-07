@@ -93,6 +93,52 @@ export class ExportResultsPdf extends Command.Service<ExportResultsPdf>()(
   );
 }
 
+const ExcludedRoiArgSchema = Schema.Struct({
+  sample: Schema.String,
+  pos: Schema.Int,
+  roi: Schema.Int,
+  reason: Schema.optional(Schema.String),
+});
+
+export class SaveExcludedRois extends Command.Service<SaveExcludedRois>()(
+  "fullstack/SaveExcludedRois",
+  {
+    args: {
+      workspacePath: Schema.String,
+      document: Schema.Struct({
+        version: Schema.Literal(1),
+        excluded: Schema.Array(ExcludedRoiArgSchema),
+      }),
+    },
+    success: AnalysisMessage,
+    mode: "queue",
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* FullstackApi;
+      return (args: {
+        readonly workspacePath: string;
+        readonly document: {
+          readonly version: 1;
+          readonly excluded: ReadonlyArray<{
+            readonly sample: string;
+            readonly pos: number;
+            readonly roi: number;
+            readonly reason?: string | undefined;
+          }>;
+        };
+      }) =>
+        api.saveExcludedRois(args.workspacePath, args.document).pipe(
+          Effect.map((document) => AnalysisMessage.ExcludedRoisLoaded({ document })),
+          Effect.catch((error) =>
+            Effect.succeed(AnalysisMessage.ExcludedRoisFailed({ reason: error.reason })),
+          ),
+        );
+    }),
+  );
+}
+
 export class StartAnalysis extends Command.Service<StartAnalysis>()("fullstack/StartAnalysis", {
   args: { workspacePath: Schema.String, requestId: Schema.String },
   success: AnalysisMessage,

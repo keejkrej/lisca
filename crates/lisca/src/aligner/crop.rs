@@ -363,29 +363,56 @@ fn record_pages_written(progress: &mut CropRoiProgress, count: u32) {
         .min(progress.total_rois);
 }
 
-/// Flush and `sync_all` on drop so Windows can rename the staging directory.
-struct SyncedFile(File);
+/// Flush and `sync_all` on finish/drop so Windows can rename the staging directory.
+struct SyncedFile {
+    file: Option<File>,
+}
+
+impl SyncedFile {
+    fn new(file: File) -> Self {
+        Self { file: Some(file) }
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        let Some(mut file) = self.file.take() else {
+            return Ok(());
+        };
+        file.flush()?;
+        super::fs_retry::retry_io(|| file.sync_all())?;
+        Ok(())
+    }
+}
 
 impl Write for SyncedFile {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write(buf)
+        self.file
+            .as_mut()
+            .ok_or_else(|| io::Error::other("SyncedFile already finished"))?
+            .write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+        self.file
+            .as_mut()
+            .ok_or_else(|| io::Error::other("SyncedFile already finished"))?
+            .flush()
     }
 }
 
 impl Seek for SyncedFile {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        self.0.seek(pos)
+        self.file
+            .as_mut()
+            .ok_or_else(|| io::Error::other("SyncedFile already finished"))?
+            .seek(pos)
     }
 }
 
 impl Drop for SyncedFile {
     fn drop(&mut self) {
-        let _ = self.0.flush();
-        let _ = self.0.sync_all();
+        if let Err(error) = self.finish() {
+            tracing::warn!(%error, "failed to flush/sync crop TIFF before close");
+        }
     }
 }
 
@@ -397,7 +424,7 @@ struct RoiTiffWriter {
 impl RoiTiffWriter {
     fn create(output_dir: &Path, bbox: &RoiBbox) -> Result<Self, String> {
         let path = output_dir.join(format!("Roi{}.tif", bbox.roi));
-        let file = File::create(&path).map_err(|error| {
+        let file = super::fs_retry::retry_io(|| File::create(&path)).map_err(|error| {
             if is_too_many_open_files(&error) {
                 format!(
                     "too many open files creating {}: {error}. This crop keeps one TIFF writer open per ROI and cannot append after close",
@@ -407,7 +434,7 @@ impl RoiTiffWriter {
                 map_io_error(&format!("creating {}", path.display()), error)
             }
         })?;
-        let encoder = TiffEncoder::new(SyncedFile(file)).map_err(|error| error.to_string())?;
+        let encoder = TiffEncoder::new(SyncedFile::new(file)).map_err(|error| error.to_string())?;
         Ok(Self {
             bbox: bbox.clone(),
             encoder,
@@ -638,9 +665,10 @@ where
     let roi_dir = target_dir
         .parent()
         .ok_or_else(|| CropPositionError::Failed("crop output has no parent".to_string()))?;
-    fs::create_dir_all(roi_dir).map_err(|error| map_io_error("creating roi directory", error))?;
+    super::fs_retry::retry_io(|| fs::create_dir_all(roi_dir))
+        .map_err(|error| map_io_error("creating roi directory", error))?;
     let staging_dir = roi_dir.join(format!(".Pos{pos}.crop-{}", Uuid::new_v4()));
-    fs::create_dir(&staging_dir)
+    super::fs_retry::retry_io(|| fs::create_dir(&staging_dir))
         .map_err(|error| map_io_error(&format!("creating {}", staging_dir.display()), error))?;
     let mut staging = StagingDirectory::new(staging_dir.clone());
 
@@ -1050,8 +1078,9 @@ fn write_roi_index(
         rois: entries,
     };
     let bytes = serde_json::to_vec_pretty(&index).map_err(|error| error.to_string())?;
-    fs::write(output_dir.join(lisca_workspace::INDEX_JSON), bytes)
-        .map_err(|error| error.to_string())
+    let path = output_dir.join(lisca_workspace::INDEX_JSON);
+    super::fs_retry::retry_io(|| fs::write(&path, &bytes))
+        .map_err(|error| map_io_error(&format!("writing {}", path.display()), error))
 }
 
 #[cfg(test)]

@@ -62,10 +62,14 @@ export function analysisConfigForAssay(
 
   const channels = analysis?.channels;
   const sampleChannels = analysis?.sampleChannels;
+  const maxMaskArea = assayId === ASSAY_TYPE.TRANSFECTION ? analysis?.maxMaskArea : undefined;
+  const piIntensityThreshold =
+    assayId === ASSAY_TYPE.KILLING_DEATH_REPORTER ? analysis?.piIntensityThreshold : undefined;
 
   if (
     Object.keys(segment).length === 0 &&
     Object.keys(binding).length === 0 &&
+    piIntensityThreshold === undefined &&
     channels == null &&
     (sampleChannels == null || sampleChannels.length === 0)
   ) {
@@ -75,6 +79,8 @@ export function analysisConfigForAssay(
   return {
     ...segment,
     ...binding,
+    ...(maxMaskArea === undefined ? {} : { maxMaskArea }),
+    ...(piIntensityThreshold === undefined ? {} : { piIntensityThreshold }),
     ...(channels != null ? { channels } : {}),
     ...(sampleChannels != null && sampleChannels.length > 0 ? { sampleChannels } : {}),
   };

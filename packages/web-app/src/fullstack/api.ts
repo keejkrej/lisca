@@ -38,6 +38,7 @@ import type {
   TaskUnavailable,
   AnalysisProgress,
   AnalysisManifest,
+  ExcludedRoisDocument,
   TaskSummary,
   TaskDetail,
   StepDetail,
@@ -129,6 +130,13 @@ export class FullstackApi extends Context.Service<
     readonly analysisManifest: (
       workspacePath: string,
     ) => Effect.Effect<AnalysisManifest, AnalysisUnavailable | NativeUnavailable>;
+    readonly readExcludedRois: (
+      workspacePath: string,
+    ) => Effect.Effect<ExcludedRoisDocument, AnalysisUnavailable | NativeUnavailable>;
+    readonly saveExcludedRois: (
+      workspacePath: string,
+      document: ExcludedRoisDocument,
+    ) => Effect.Effect<ExcludedRoisDocument, AnalysisUnavailable | NativeUnavailable>;
     readonly listTasks: () => Effect.Effect<
       ReadonlyArray<TaskSummary>,
       TaskUnavailable | NativeUnavailable
