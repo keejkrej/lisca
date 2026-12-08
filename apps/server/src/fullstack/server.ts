@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { layerHttp } from "@effect/ui/html/HtmlServerHttp";
 import { Context, Effect, Layer, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -970,6 +972,56 @@ const clientApi = (options?: FullstackHandlerOptions) =>
     }),
   );
 
+const ONBOARDING_ASSET_FILES = [
+  "field-lnp-delivery.webp",
+  "field-cell-killing.webp",
+  "assay-transfection-microscopy.webp",
+  "assay-transfection-plot.webp",
+  "assay-lnp-binding-microscopy.webp",
+  "assay-lnp-binding-plot.webp",
+  "assay-killing-death-reporter-microscopy.webp",
+  "assay-killing-death-reporter-plot.webp",
+  "assay-killing-engagement-microscopy.webp",
+  "paper-workflow.webp",
+  "paper-pipeline.webp",
+] as const;
+
+const onboardingAssetCache = new Map<string, Promise<Uint8Array>>();
+
+const readOnboardingAsset = (filename: string): Promise<Uint8Array> => {
+  const cached = onboardingAssetCache.get(filename);
+  if (cached !== undefined) return cached;
+  const path = fileURLToPath(new URL(`../../../../assets/onboarding/${filename}`, import.meta.url));
+  const pending = readFile(path)
+    .then((buffer) => new Uint8Array(buffer))
+    .catch((cause) => {
+      onboardingAssetCache.delete(filename);
+      throw cause;
+    });
+  onboardingAssetCache.set(filename, pending);
+  return pending;
+};
+
+const onboardingAssetsApi = HttpRouter.use((router) =>
+  Effect.gen(function* () {
+    for (const filename of ONBOARDING_ASSET_FILES) {
+      yield* router.add(
+        "GET",
+        `/assets/onboarding/${filename}`,
+        Effect.tryPromise(() => readOnboardingAsset(filename)).pipe(
+          Effect.map((bytes) =>
+            HttpServerResponse.uint8Array(bytes, {
+              contentType: "image/webp",
+              headers: { "cache-control": "public, max-age=3600" },
+            }),
+          ),
+          Effect.catch(() => Effect.succeed(HttpServerResponse.empty({ status: 404 }))),
+        ),
+      );
+    }
+  }),
+);
+
 const webMcpCatalogApi = HttpRouter.use((router) =>
   router.add(
     "GET",
@@ -1028,6 +1080,7 @@ export const makeRoutes = (api: ApiShape, options?: FullstackHandlerOptions) => 
     filesApi(fsPolicy),
     frameApi(api),
     clientApi(options),
+    onboardingAssetsApi,
     webMcpCatalogApi,
     inferenceStatusApi(api),
     pages,

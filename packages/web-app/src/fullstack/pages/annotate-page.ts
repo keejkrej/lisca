@@ -15,7 +15,12 @@ import {
 } from "@lisca/instrument";
 import { ModalScrim, PanelSection, RailControlStack } from "@lisca/ui/patterns";
 import { StageCanvas, ViewportCard } from "@lisca/ui/shell";
-import { contrastForFrameChange, deriveAutoContrast, selectedIndex } from "@lisca/utils";
+import {
+  computeAutoContrast,
+  contrastForFrameChange,
+  deriveAutoContrast,
+  selectedIndex,
+} from "@lisca/utils";
 import { Effect, Option, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 
@@ -38,6 +43,7 @@ import {
   type AnnotationComparisonTile,
 } from "../annotation-comparison";
 import { FullstackApi } from "../api";
+import { IdleAnnotateRailHostView } from "../components/idle-stage-shell";
 import { ProductExpertMode, ProductShell } from "../components/product-shell";
 import { AnnotationCanvas } from "../instrument";
 import { decodeMaskPng } from "../mask-png";
@@ -95,18 +101,19 @@ const AnnotateModelSchema = Schema.Struct({
 
 type AnnotateModel = typeof AnnotateModelSchema.Type;
 
-const frameDisplay = (frame: LoadedFrame | null, contrast: AnnotateModel["contrast"] = null) =>
-  frame === null
-    ? null
-    : {
-        width: frame.width,
-        height: frame.height,
-        pixels: frame.pixels,
-        pixelType: "uint16" as const,
-        contrastDomain: { min: frame.contrastMin, max: frame.contrastMax },
-        suggestedContrast: { min: frame.contrastMin, max: frame.contrastMax },
-        ...(contrast === null ? {} : { appliedContrast: contrast }),
-      };
+const frameDisplay = (frame: LoadedFrame | null, contrast: AnnotateModel["contrast"] = null) => {
+  if (frame === null) return null;
+  const domain = { min: frame.contrastMin, max: frame.contrastMax };
+  return {
+    width: frame.width,
+    height: frame.height,
+    pixels: frame.pixels,
+    pixelType: "uint16" as const,
+    contrastDomain: domain,
+    suggestedContrast: computeAutoContrast(frame.pixels, domain),
+    appliedContrast: contrast ?? domain,
+  };
+};
 
 const emptyMask = (frame: LoadedFrame | null): Uint8Array =>
   new Uint8Array(frame === null ? 0 : frame.width * frame.height);
@@ -163,6 +170,8 @@ export const AnnotateWorkspaceNoDeps = Html.component({
     scan: Schema.Unknown,
     labels: Schema.Array(Schema.Unknown),
     initialMode: AnnotationModeSchema,
+    initialPos: Schema.optional(Schema.Number),
+    initialRoi: Schema.optional(Schema.Number),
   }),
   model: AnnotateModelSchema,
   message: AnnotateMessage,
@@ -170,8 +179,16 @@ export const AnnotateWorkspaceNoDeps = Html.component({
 }).make({
   init: ($) => {
     const scan = $.props.scan as RoiWorkspaceScan;
-    const first = scan.positions[0];
-    const firstRoi = first?.rois[0];
+    const matchedPos =
+      $.props.initialPos === undefined
+        ? undefined
+        : scan.positions.find((position) => position.pos === $.props.initialPos);
+    const first = matchedPos ?? scan.positions[0];
+    const matchedRoi =
+      $.props.initialRoi === undefined
+        ? undefined
+        : first?.rois.find((box) => box.roi === $.props.initialRoi);
+    const firstRoi = matchedRoi ?? first?.rois[0];
     const labels = $.props.labels as AnnotationLabel[];
     return {
       pos: first?.pos ?? 0,
@@ -209,7 +226,8 @@ export const AnnotateWorkspaceNoDeps = Html.component({
       smartPrompts: [],
       smartLoading: false,
       lastMaskSource: "none",
-      notice: labels.length === 0 ? "Create a label before painting." : "Loading ROI frame…",
+      notice:
+        labels.length === 0 ? "Create a label to classify or segment ROIs." : "Loading ROI frame…",
     };
   },
   update: {
@@ -847,7 +865,12 @@ export const AnnotateWorkspace = AnnotateWorkspaceNoDeps.pipe(
 
 const AnnotateSessionNoDeps = Html.component({
   name: "AnnotateSession",
-  props: Schema.Struct({ workspacePath: Schema.String, initialMode: AnnotationModeSchema }),
+  props: Schema.Struct({
+    workspacePath: Schema.String,
+    initialMode: AnnotationModeSchema,
+    initialPos: Schema.optional(Schema.Number),
+    initialRoi: Schema.optional(Schema.Number),
+  }),
   model: Schema.Struct({}),
   message: Schema.Never,
   queries: {
@@ -868,7 +891,9 @@ const AnnotateSessionNoDeps = Html.component({
       ProductShell(h, {
         active: "annotate",
         workspacePath: h.props.workspacePath,
+        showExpert: true,
         contentClass: "h-full items-center justify-center px-6 py-10",
+        right: IdleAnnotateRailHostView(h),
         children: h.p.class("text-sm text-muted-foreground").children(message),
       });
     const scan = AsyncResult.match(h.queries.scan, {
@@ -909,7 +934,11 @@ export const AnnotateSession = AnnotateSessionNoDeps.pipe(
 
 export const AnnotatePageNoDeps = Html.component({
   name: "AnnotatePage",
-  props: Schema.Struct({ workspacePath: Schema.String }),
+  props: Schema.Struct({
+    workspacePath: Schema.String,
+    initialPos: Schema.optional(Schema.Number),
+    initialRoi: Schema.optional(Schema.Number),
+  }),
   model: Schema.Struct({}),
   message: Schema.Never,
   queries: {
@@ -926,7 +955,9 @@ export const AnnotatePageNoDeps = Html.component({
       ProductShell(h, {
         active: "annotate",
         workspacePath: h.props.workspacePath,
+        showExpert: true,
         contentClass: "h-full items-center justify-center px-6 py-10",
+        right: IdleAnnotateRailHostView(h),
         children: h.p.class("text-sm text-muted-foreground").children(message),
       });
     return AsyncResult.match(h.queries.assay, {
@@ -940,11 +971,13 @@ export const AnnotatePageNoDeps = Html.component({
         ),
       onSuccess: ({ value }) =>
         AnnotateSession(h, {
-          key: `annotate-session-${h.props.workspacePath}`,
+          key: `annotate-session-${h.props.workspacePath}-${h.props.initialPos ?? ""}-${h.props.initialRoi ?? ""}`,
           props: {
             workspacePath: h.props.workspacePath,
             initialMode:
               value.summary?.analysis?.skipSegment === true ? "classification" : "segmentation",
+            ...(h.props.initialPos === undefined ? {} : { initialPos: h.props.initialPos }),
+            ...(h.props.initialRoi === undefined ? {} : { initialRoi: h.props.initialRoi }),
           },
         }),
     });

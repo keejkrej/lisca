@@ -139,6 +139,32 @@ describe("native fullstack SSR page", () => {
     expect(response.headers.get("location")).toBe("/assay");
   });
 
+  it("serves the onboarding inspect page", async () => {
+    const response = await server.fetch(new Request(pageUrl("/onboarding?preview=field")));
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain('data-testid="onboarding-page"');
+    expect(html).toContain("What biology are you imaging?");
+    expect(html).toContain("LNP delivery");
+    expect(html).toContain("Cell killing");
+    expect(html).toContain("Onboarding preview");
+    expect(html).toContain("/assets/onboarding/field-lnp-delivery.webp");
+  });
+
+  it("serves allowlisted onboarding figures as webp images", async () => {
+    const fieldAsset = await server.fetch(
+      new Request("http://localhost/assets/onboarding/field-lnp-delivery.webp"),
+    );
+    expect(fieldAsset.status).toBe(200);
+    expect(fieldAsset.headers.get("content-type")).toBe("image/webp");
+    expect((await fieldAsset.bytes()).byteLength).toBeGreaterThan(1000);
+
+    const missingAsset = await server.fetch(
+      new Request("http://localhost/assets/onboarding/../brand/favicon.ico"),
+    );
+    expect(missingAsset.status).toBe(404);
+  });
+
   it("serves the browser hydration bundle", async () => {
     const response = await server.fetch(new Request("http://localhost/client.js"));
     expect(response.status).toBe(200);

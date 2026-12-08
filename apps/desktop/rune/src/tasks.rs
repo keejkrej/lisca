@@ -192,13 +192,19 @@ fn view(s: &TaskCenterState, p: Paint, scope: TaskScope) -> El {
                 .checked(selected)
                 .label(task.task_id.clone())
                 .child(
+                    text(if selected { "▾" } else { "▸" })
+                        .font(type_::LABEL)
+                        .color(p.t.text_secondary)
+                        .w(12.0),
+                )
+                .child(
                     text(task.kind.clone())
                         .font(rune::TextStyle {
                             weight: if selected { 600.0 } else { type_::BODY.weight },
                             ..type_::BODY
                         })
                         .color(p.t.text)
-                        .w(230.0)
+                        .w(214.0)
                         .truncate(),
                 )
                 .child(
@@ -238,7 +244,7 @@ fn view(s: &TaskCenterState, p: Paint, scope: TaskScope) -> El {
 }
 
 fn detail_view(detail: &TaskDetailV1, p: Paint) -> El {
-    let section = ui::card(p, "tasks-detail")
+    let mut section = ui::card(p, "tasks-detail")
         .child(ui::heading(p, format!("Task · {}", detail.task.kind)))
         .child(ui::field_row(p, "Id", detail.task.task_id.clone()))
         .child(ui::field_row(p, "Status", detail.task.status.as_str()))
@@ -262,6 +268,15 @@ fn detail_view(detail: &TaskDetailV1, p: Paint) -> El {
                     |s, _| s.dismiss_selected_task(),
                 )),
         );
+    if detail.task.status == TaskStatusV1::PartiallyComplete && detail.task.progress.completed > 0 {
+        section = section.child(ui::dim(
+            p,
+            format!(
+                "{} of {} steps already finished and are saved. Retry failed steps below, or click Dismiss to continue with the completed results.",
+                detail.task.progress.completed, detail.task.progress.total
+            ),
+        ));
+    }
     let mut steps = col().w_full().gap(3.0);
     for step in &detail.steps {
         steps = steps.child(step_view(step, p));

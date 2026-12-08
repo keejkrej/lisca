@@ -95,6 +95,7 @@ COPY --from=js-deps /app/packages ./packages
 COPY --from=js-deps /app/apps/server ./apps/server
 COPY --from=js-deps /app/package.json /app/pnpm-workspace.yaml /app/pnpm-lock.yaml ./
 COPY --from=js-deps /app/assets/brand/favicon.ico ./assets/brand/favicon.ico
+COPY --from=js-deps /app/assets/onboarding ./assets/onboarding
 
 # The loader prefers `lisca_napi.<platform>-<arch>.node` and falls back to
 # `lisca_napi.node`. Link both Linux names to the one target-arch addon so the

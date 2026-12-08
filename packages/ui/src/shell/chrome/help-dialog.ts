@@ -1,6 +1,6 @@
-import { UiSchema } from "@effect/ui";
+import { Command, Subscription, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
-import { Schema } from "effect";
+import { Effect, Queue, Schema, Stream } from "effect";
 
 import { Button } from "../../components/ui/button";
 import { Icon } from "../../icons";
@@ -12,7 +12,6 @@ export const QuickGuideTopicIdSchema = Schema.Literals([
   "metadata",
   "align",
   "annotate",
-  "analysis",
   "analysis",
 ]);
 
@@ -29,16 +28,24 @@ type QuickGuideShortcut = {
   readonly label: string;
 };
 
+type QuickGuideFieldRef = {
+  readonly id: string;
+  readonly label: string;
+  readonly body: string;
+};
+
 type QuickGuideTopic = {
   readonly eyebrow: string;
   readonly title: string;
   readonly subtitle: string;
   readonly steps: readonly QuickGuideStep[];
+  readonly fields: readonly QuickGuideFieldRef[];
   readonly shortcuts: readonly QuickGuideShortcut[];
   readonly manualPath: string;
 };
 
 const MANUAL_BASE_URL = "https://keejkrej.github.io/lisca/";
+const OPEN_QUICK_GUIDE_EVENT = "lisca:open-quick-guide";
 
 export const QUICK_GUIDE_TOPICS: Record<QuickGuideTopicId, QuickGuideTopic> = {
   assay: {
@@ -63,6 +70,13 @@ export const QUICK_GUIDE_TOPICS: Record<QuickGuideTopicId, QuickGuideTopic> = {
         body: "LiSCA saves assay.json in the workspace root and advances to source, channel, and sample mapping.",
       },
     ],
+    fields: [
+      {
+        id: "workspace",
+        label: "Output folder (Workspace)",
+        body: "The folder where LiSCA writes assay.json, alignment state, cropped ROI stacks, annotations, and analysis figures. Raw microscopy files stay untouched in their original location.",
+      },
+    ],
     shortcuts: [
       { keys: "Ctrl/⌘ 1–5", label: "Jump between LiSCA steps" },
       { keys: "Ctrl/⌘ E", label: "Toggle Basic / Expert view" },
@@ -73,50 +87,99 @@ export const QUICK_GUIDE_TOPICS: Record<QuickGuideTopicId, QuickGuideTopic> = {
     eyebrow: "Step 02 · Metadata",
     title: "Link source & map conditions",
     subtitle:
-      "Read microscope metadata from ND2, CZI, or an image folder without duplicating raw movie bytes.",
+      "Read microscope metadata from ND2, CZI, or a templated image folder without duplicating raw movie bytes.",
     steps: [
       {
         number: "01",
         title: "Attach the raw acquisition",
-        body: "Select an ND2 file, CZI file, or templated TIFF folder. LiSCA scans positions, channels, timepoints, and Z planes.",
+        body: "Select an ND2, CZI, or image folder. For folders, use {p}/{t}/{c}/{z} tokens; digit length is flexible (Pos1 and Pos001 both match Pos{p}).",
       },
       {
         number: "02",
-        title: "Assign assay channels",
-        body: "Map brightfield, pattern, reporter, or spot channels and set frame interval and pixel size.",
+        title: "Assign channels & output folder",
+        body: "Set the Segmentation channel (phase contrast/brightfield for cell masks) and Signal channel (fluorescence/particles), plus frame interval and Output folder.",
       },
       {
         number: "03",
-        title: "Group positions into samples",
-        body: "Assign position ranges (for example 0-3, 4-7) to named experimental conditions before alignment.",
+        title: "Group positions & continue",
+        body: "Pick detected positions per sample using their actual NIS/ZEN or folder labels, then click Save & Continue to Align.",
+      },
+    ],
+    fields: [
+      {
+        id: "output-folder",
+        label: "Output folder",
+        body: "Destination folder (the workspace) where LiSCA saves assay.json, grid alignments, cropped ROI TIFFs, and analysis outputs. Use a local drive on Windows to avoid network-drive locks.",
+      },
+      {
+        id: "segmentation-channel",
+        label: "Segmentation channel",
+        body: "Brightfield or phase-contrast channel used for automatic Otsu cell masking inside each cropped ROI. It determines which pixels belong to the cell vs. local background (unless Skip segmentation is enabled).",
+      },
+      {
+        id: "signal-channel",
+        label: "Signal channel",
+        body: "Fluorescence reporter, PI death-reporter, T-cell engager, or LNP spot channel quantified on raw pixel intensities inside each ROI.",
+      },
+      {
+        id: "skip-segmentation",
+        label: "Skip segmentation",
+        body: "Off: masks the cell from phase contrast and subtracts median intensity outside the mask. On: sums the full ROI crop and subtracts the 10th-percentile crop intensity per frame. Use On when phase contrast masks are unreliable.",
+      },
+      {
+        id: "pi-threshold",
+        label: "PI intensity threshold",
+        body: "Optional cutoff in background-corrected PI fluorescence units. When set, Analysis adds frame-by-frame alive vs. dead counts and a dashed cutoff line on PI trace plots.",
+      },
+      {
+        id: "positions",
+        label: "Sample positions",
+        body: "Select detected positions by their actual NIS/ZEN or folder numbers. Each sample card maps a named condition (e.g. control vs. treatment) to its microscope positions.",
       },
     ],
     shortcuts: [
       { keys: "Ctrl/⌘ S", label: "Save metadata" },
       { keys: "Ctrl/⌘ 1–5", label: "Switch LiSCA step" },
     ],
-    manualPath: "",
+    manualPath: "workflow/#1-import-metadata",
   },
   align: {
     eyebrow: "Step 03 · Align & Crop",
     title: "Register the micropattern grid",
     subtitle:
-      "Fit the lattice to each position, exclude empty or debris islands, and crop single-cell ROI stacks.",
+      "Fit the lattice to each position, exclude empty or multi-cell islands, and crop single-cell ROI stacks.",
     steps: [
       {
         number: "01",
         title: "Auto-detect or refine the grid",
-        body: "Run Detect on the pattern channel, then fine-tune translation, angle, and spacing. In Expert mode, set a drift reference frame, Set keyframe on shifted times, and check that dx/dy interpolate between pins before Crop.",
+        body: "Run Detect on the pattern channel, then drag or adjust geometry. Expert mode (Ctrl/⌘ E) unlocks Z-plane navigation, numeric grid fields, and Drift keyframes (set Reference, then Set keyframe on shifted frames).",
       },
       {
         number: "02",
-        title: "Filter unusable islands",
-        body: "Use Edge exclude, Log-std exclude, or Edit mode clicks to drop empty, multi-cell, or debris islands. Two cells in one spot become one wrong trace.",
+        title: "Exclude empty & multi-cell spots",
+        body: "Use Edge exclude, Log-std exclude, or Edit mode clicks to exclude empty, debris, or multi-cell islands. Segmentation does not split two cells on one spot.",
       },
       {
         number: "03",
-        title: "Save & Crop ROIs",
-        body: "Lock display contrast across time if Auto jumps. Save per-position grids and run Crop to write analysis-ready ROI stacks into the output folder.",
+        title: "Contrast & Crop ROIs",
+        body: "Images load raw. Adjusting Contrast locks the display window across all frames and never affects fluorescence analysis. Save each position, then run Crop; if one position fails, finished positions are kept.",
+      },
+    ],
+    fields: [
+      {
+        id: "contrast",
+        label: "Display contrast",
+        body: "Visual-only brightness/contrast window. Frames load at raw bit depth; dragging Min/Max or clicking Auto locks the window across frames and positions without ever altering analysis pixels.",
+      },
+      {
+        id: "drift",
+        label: "Drift keyframes (Expert)",
+        body: "Set Reference on an anchor frame, move to a drifted timepoint, shift the grid or enter dx/dy, and click Set keyframe. Crop linearly interpolates stage motion between keyframes.",
+      },
+      {
+        id: "exclusions",
+        label: "Multi-cell & empty exclusions",
+        body: "Automatic segmentation measures total cell pixels per ROI and does not separate touching cells. Exclude empty or multi-cell islands in Edit mode before running Crop.",
       },
     ],
     shortcuts: [
@@ -125,28 +188,35 @@ export const QUICK_GUIDE_TOPICS: Record<QuickGuideTopicId, QuickGuideTopic> = {
       { keys: "Ctrl/⌘ ←/→", label: "Previous / next position" },
       { keys: "Ctrl/⌘ S", label: "Save current position" },
     ],
-    manualPath: "",
+    manualPath: "workflow/#2-align-and-crop",
   },
   annotate: {
     eyebrow: "Step 04 · Annotate",
-    title: "Label phenotypes, masks & references",
+    title: "Inspect crops & optional labels",
     subtitle:
-      "Annotate is optional for transfection, PI death reporter, T-cell engagement, and LNP binding. To exclude unusable cells from Analysis, switch off their patterns in Align before Crop.",
+      "Annotate is optional for fluorescence assays—you do not need to label cells before Analysis, and it is separate from Metadata's automatic Otsu cell segmentation.",
     steps: [
       {
         number: "01",
-        title: "Classification",
-        body: "Click a label in the right rail to record a state such as alive or dead for the current ROI frame.",
+        title: "Classification (whole ROI)",
+        body: "Click a label button in the right rail to tag the whole ROI frame—no drawing on the image is needed. Use Compare cells (4×4 or 5×5) to scan many ROIs at once.",
       },
       {
         number: "02",
-        title: "Segmentation",
-        body: "Use a mask to mark which pixels belong to the cell. Paint with Brush (1), outline with Lasso (2), or place Smart (3) points to generate the mask.",
+        title: "Segmentation (cell pixels)",
+        body: "Switch to Segmentation mode to paint only the cell pixels with Brush (1), Lasso (2), or Smart (3) points. This creates manual ground-truth masks.",
       },
       {
         number: "03",
-        title: "Save annotations",
-        body: "Save stores labels and masks for the current ROI frame. The Label-free panel can use labeled examples to classify unannotated ROIs.",
+        title: "Save or skip to Analysis",
+        body: "Save stores labels and masks for the current ROI frame. To drop unwanted spots from Analysis, exclude them in Align before Crop or via the Analysis Traces inspector.",
+      },
+    ],
+    fields: [
+      {
+        id: "classification-vs-segmentation",
+        label: "Classification vs. Segmentation",
+        body: "Classification tags the entire ROI with one click (no painting on the image). Segmentation paints only the pixels belonging to the cell to create manual masks.",
       },
     ],
     shortcuts: [
@@ -155,41 +225,112 @@ export const QUICK_GUIDE_TOPICS: Record<QuickGuideTopicId, QuickGuideTopic> = {
       { keys: "Shift 1–9", label: "Select or toggle label" },
       { keys: "Ctrl/⌘ S", label: "Save current ROI" },
     ],
-    manualPath: "",
+    manualPath: "workflow/#3-annotate",
   },
   analysis: {
     eyebrow: "Step 05 · Analysis",
     title: "Quantify traces & export figures",
     subtitle:
-      "Run assay pipelines on cropped ROIs to produce per-cell kinetics, survival curves, CSVs, and publication plots.",
+      "Run assay pipelines on raw cropped ROIs to produce per-cell kinetics, survival curves, CSV/XLSX tables, and plots.",
     steps: [
       {
         number: "01",
-        title: "Run the assay pipeline",
-        body: "Start Analysis to extract background-corrected traces, spot counts, onset kinetics, or death-reporter survival curves.",
+        title: "Raw-data quantification",
+        body: "Analysis always uses raw pixel intensities (viewer contrast never affects numbers). Background is the median outside the Otsu cell mask, or the 10th percentile of the crop for Skip segmentation and PI death reporter.",
       },
       {
         number: "02",
-        title: "Compare conditions & shared axes",
-        body: "Browse per-sample trace grids, summary curves, survival curves, and onset/death-time distributions.",
+        title: "Read summaries & inspect outliers",
+        body: "Summary plots show the 25th–75th percentile IQR as a shaded band, solid median, and dashed mean. Use Traces inspector to open a suspicious ROI in Annotate or exclude it and rerun.",
       },
       {
         number: "03",
-        title: "Inspect workspace outputs",
-        body: "Every plot and table is written directly under analysis/ and results/ as standard CSV, XLSX, and PNG files.",
+        title: "Export tables & raw crops",
+        body: "All figures, CSV/XLSX workbooks, and per-ROI TIFF stacks are saved under roi/, analysis/, and results/ in your output folder for custom plotting.",
+      },
+    ],
+    fields: [
+      {
+        id: "background",
+        label: "Background subtraction",
+        body: "Transfection (mask on) subtracts the per-frame median intensity outside the Otsu cell mask. Skip segmentation and PI death reporter subtract the per-frame 10th percentile of the crop.",
+      },
+      {
+        id: "mask-area",
+        label: "Mask area",
+        body: "Total segmented cell pixels inside each ROI from automatic Otsu phase-contrast segmentation—not the full crop area. Unusually large areas often indicate double cells.",
+      },
+      {
+        id: "summary-iqr",
+        label: "IQR, median & mean",
+        body: "The shaded translucent band spans the 25th–75th percentile (IQR), the solid line is the median, and the dashed line is the mean.",
       },
     ],
     shortcuts: [
       { keys: "Ctrl/⌘ K", label: "Open task center" },
-      { keys: "Ctrl/⌘ E", label: "Toggle Basic / Expert view" },
+      { keys: "1–9", label: "Switch result plot section" },
       { keys: "Ctrl/⌘ 1–5", label: "Switch LiSCA step" },
     ],
-    manualPath: "",
+    manualPath: "workflow/#4-analyze",
   },
 };
 
+const OpenFieldHelpCommand = Command.make(
+  "LiscaOpenFieldHelp",
+  { args: { topic: QuickGuideTopicIdSchema, fieldId: Schema.String } },
+  ({ topic, fieldId }) =>
+    Effect.sync(() => {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent(OPEN_QUICK_GUIDE_EVENT, { detail: { topic, fieldId } }),
+        );
+      }
+    }),
+);
+
+const FieldHelpMessage = UiSchema.TaggedEnum({
+  Clicked: {},
+});
+
+/**
+ * Compact `(i)` trigger placed beside key form labels that jumps straight to
+ * the centralized Quick Guide entry for that field.
+ */
+export const FieldHelpButton = Html.component({
+  name: "LiscaFieldHelpButton",
+  props: Schema.Struct({
+    topic: QuickGuideTopicIdSchema,
+    fieldId: Schema.String,
+    label: Schema.String,
+  }),
+  model: Schema.Struct({}),
+  message: FieldHelpMessage,
+}).make({
+  init: () => ({}),
+  update: {
+    Clicked: ($) =>
+      $.run(
+        OpenFieldHelpCommand.make({
+          topic: $.props.topic,
+          fieldId: $.props.fieldId,
+        }).pipe(Command.asNoop),
+      ),
+  },
+  view: (h) =>
+    Button(h, {
+      ariaLabel: `Help: ${h.props.label}`,
+      class: "size-5 rounded-full text-muted-foreground hover:text-foreground",
+      size: "icon-sm",
+      title: `Explain ${h.props.label}`,
+      type: "button",
+      variant: "ghost",
+      onPress: FieldHelpMessage.Clicked(),
+    }).children(Icon(h, "info", { class: "size-3.5" })),
+});
+
 const HelpDialogMessage = UiSchema.TaggedEnum({
-  Opened: {},
+  Opened: { fieldId: Schema.NullOr(Schema.String) },
+  SelectedField: { fieldId: Schema.String },
   Closed: {},
 });
 
@@ -201,17 +342,40 @@ export const ShellHelpDialog = Html.component({
   }),
   model: Schema.Struct({
     open: Schema.Boolean,
+    selectedFieldId: Schema.NullOr(Schema.String),
   }),
   message: HelpDialogMessage,
 }).make({
-  init: () => ({ open: false }),
+  init: () => ({ open: false, selectedFieldId: null }),
   update: {
-    Opened: ($) => $.evolve({ open: true }),
+    Opened: ($, { fieldId }) => $.evolve({ open: true, selectedFieldId: fieldId }),
+    SelectedField: ($, { fieldId }) => $.evolve({ selectedFieldId: fieldId }),
     Closed: ($) => $.evolve({ open: false }),
   },
+  subscriptions: ({ props }) => [
+    Subscription.make(
+      `quick-guide-field-listener:${props.topic}`,
+      Stream.callback<typeof HelpDialogMessage.Type>((queue) => {
+        if (typeof window === "undefined") return Effect.void;
+        const handler = (event: Event) => {
+          const detail = (event as CustomEvent<{ topic?: string; fieldId?: string }>).detail;
+          if (!detail || (detail.topic && detail.topic !== props.topic)) return;
+          Queue.offerUnsafe(queue, HelpDialogMessage.Opened({ fieldId: detail.fieldId ?? null }));
+        };
+        window.addEventListener(OPEN_QUICK_GUIDE_EVENT, handler);
+        return Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            window.removeEventListener(OPEN_QUICK_GUIDE_EVENT, handler);
+          }),
+        );
+      }),
+    ),
+  ],
   view: (h, model) => {
     const topic = QUICK_GUIDE_TOPICS[h.props.topic];
     const manualUrl = `${MANUAL_BASE_URL}${topic.manualPath}`;
+    const activeField =
+      topic.fields.find((entry) => entry.id === model.selectedFieldId) ?? topic.fields[0] ?? null;
 
     return h.span.class("inline-flex").children(
       Button(h, {
@@ -221,11 +385,11 @@ export const ShellHelpDialog = Html.component({
         title: "Quick guide",
         type: "button",
         variant: "outline",
-        onPress: HelpDialogMessage.Opened(),
+        onPress: HelpDialogMessage.Opened({ fieldId: null }),
       }).children(Icon(h, "info", { class: "size-4" })),
       model.open
         ? ModalScrim(h, {
-            maxWidth: "lg",
+            maxWidth: "xl",
             surfaceClass: "gap-0 overflow-hidden p-0",
             ariaLabelledby: "lisca-quick-guide-title",
             onDismiss: () => HelpDialogMessage.Closed(),
@@ -255,8 +419,49 @@ export const ShellHelpDialog = Html.component({
                     onPress: HelpDialogMessage.Closed(),
                   }).children(Icon(h, "x")),
                 ),
-              h.div.class("flex flex-col gap-5 p-5").children(
-                h.ol.class("flex flex-col gap-3").children(
+              h.div.class("flex max-h-[70vh] flex-col gap-5 overflow-y-auto p-5").children(
+                topic.fields.length > 0 && activeField !== null
+                  ? h.div.class("space-y-2").children(
+                      h.p
+                        .class(
+                          "font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground",
+                        )
+                        .children("Field & concept reference"),
+                      h.div
+                        .class(
+                          "grid grid-cols-1 gap-3 border border-border bg-card p-3 sm:grid-cols-[11rem_minmax(0,1fr)]",
+                        )
+                        .children(
+                          h.div.class("flex flex-col gap-1").children(
+                            ...topic.fields.map((entry) =>
+                              Button(h, {
+                                class:
+                                  "h-auto justify-start whitespace-normal px-2.5 py-1.5 text-left text-xs",
+                                size: "sm",
+                                type: "button",
+                                variant: entry.id === activeField.id ? "selected" : "ghost",
+                                onPress: HelpDialogMessage.SelectedField({ fieldId: entry.id }),
+                              })
+                                .key(entry.id)
+                                .children(entry.label),
+                            ),
+                          ),
+                          h.div
+                            .class(
+                              "flex flex-col gap-1.5 border-t border-border pt-2.5 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-3",
+                            )
+                            .children(
+                              h.p
+                                .class("text-sm font-semibold text-foreground")
+                                .children(activeField.label),
+                              h.p
+                                .class("text-xs leading-relaxed text-muted-foreground")
+                                .children(activeField.body),
+                            ),
+                        ),
+                    )
+                  : undefined,
+                h.ol.class("flex flex-col gap-2.5").children(
                   ...topic.steps.map((step) =>
                     h.li
                       .key(step.number)
@@ -314,17 +519,30 @@ export const ShellHelpDialog = Html.component({
                   "flex items-center justify-between gap-3 border-t border-border bg-muted/20 px-5 py-3",
                 )
                 .children(
-                  h.a
-                    .class(
-                      "inline-flex items-center gap-1.5 text-xs font-medium text-foreground underline-offset-4 hover:underline",
-                    )
-                    .attr("href", manualUrl)
-                    .attr("rel", "noreferrer")
-                    .attr("target", "_blank")
-                    .children(
-                      h.span.children("Open full manual"),
-                      Icon(h, "arrow-square-out", { class: "size-3.5" }),
-                    ),
+                  h.div.class("flex items-center gap-4").children(
+                    h.a
+                      .class(
+                        "inline-flex items-center gap-1.5 text-xs font-medium text-foreground underline-offset-4 hover:underline",
+                      )
+                      .attr("href", manualUrl)
+                      .attr("rel", "noreferrer")
+                      .attr("target", "_blank")
+                      .children(
+                        h.span.children("Open full manual"),
+                        Icon(h, "arrow-square-out", { class: "size-3.5" }),
+                      ),
+                    h.a
+                      .class(
+                        "inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline",
+                      )
+                      .attr("href", `${MANUAL_BASE_URL}troubleshooting/`)
+                      .attr("rel", "noreferrer")
+                      .attr("target", "_blank")
+                      .children(
+                        h.span.children("Troubleshooting"),
+                        Icon(h, "arrow-square-out", { class: "size-3.5" }),
+                      ),
+                  ),
                   Button(h, {
                     size: "sm",
                     type: "button",

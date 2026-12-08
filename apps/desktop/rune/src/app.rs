@@ -564,6 +564,15 @@ impl Desktop {
         );
     }
 
+    pub fn continue_metadata_to_align(&mut self) {
+        if self.metadata.dirty {
+            self.metadata.continue_after_save = true;
+            self.save_metadata();
+        } else {
+            self.select_workflow_step(Route::Align);
+        }
+    }
+
     pub fn inspect_metadata_source(&mut self) {
         let Some(source) = self.metadata.source_to_inspect() else {
             return;
@@ -1328,22 +1337,7 @@ impl Desktop {
     }
 
     fn ensure_settings(&mut self) -> bool {
-        let workspace = self.workspace_path();
-        let mut changed = self.control.refresh(workspace.as_deref());
-        if !self.inference_settings.loaded
-            && self.inference_settings.health_error.is_none()
-            && !self.inference_settings.saving
-        {
-            self.check_inference_health();
-            changed = true;
-        } else if workspace.is_some()
-            && self.inference_settings.references_token == 0
-            && self.inference_settings.references_error.is_none()
-        {
-            self.load_reference_sets();
-            changed = true;
-        }
-        changed
+        self.control.refresh(self.workspace_path().as_deref())
     }
 
     fn refresh_analysis_task(&mut self) -> bool {
@@ -1507,10 +1501,17 @@ impl Desktop {
                         self.shell.crop_prompt = None;
                         self.refresh_workspace();
                         self.complete_leave_save(token, !self.metadata.dirty);
+                        if self.metadata.continue_after_save {
+                            self.metadata.continue_after_save = false;
+                            if !self.metadata.dirty {
+                                self.select_route(Route::Align);
+                            }
+                        }
                     }
                     accepted
                 }
                 Err(error) => {
+                    self.metadata.continue_after_save = false;
                     self.complete_leave_save(token, false);
                     self.metadata.accept_save_error(token, error.to_string())
                 }
@@ -2100,7 +2101,6 @@ fn stage_view(s: &Desktop, p: Paint) -> ui::Stage {
         Route::Tasks => ui::Stage::document(crate::tasks::page(&s.tasks, p)),
         Route::Settings => ui::Stage::document(crate::settings::page(
             &s.control,
-            &s.inference_settings,
             &s.updates,
             p,
             s.workspace_path().as_deref(),
@@ -2218,12 +2218,11 @@ fn shell_dialog(s: &Desktop, p: Paint, dialog: ShellDialog) -> El {
         ShellDialog::Guide => return modal_scrim("shell-dialog-scrim", quick_guide::panel(s, p)),
         ShellDialog::Settings(tab) => (
             "Settings",
-            "Startup updates, label-free inference, and local agent access.",
+            "Startup updates and local agent access.",
             374.0,
             crate::settings::tabs(
                 tab,
                 &s.control,
-                &s.inference_settings,
                 &s.updates,
                 p,
                 s.workspace_path().as_deref(),

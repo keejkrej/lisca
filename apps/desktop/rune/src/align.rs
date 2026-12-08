@@ -382,11 +382,12 @@ impl AlignState {
         }
         self.display_min = min;
         self.display_max = max;
+        self.contrast_locked = true;
         self.repaint();
     }
 
     pub fn toggle_contrast_lock(&mut self) {
-        // Lock pins the current display_min/max. Unlock restores this frame's Auto range.
+        // Lock pins the current display_min/max. Unlock restores this frame's raw domain.
         if self.contrast_locked {
             if let Some(frame) = &self.frame {
                 self.display_min = frame.contrast.min;
@@ -398,9 +399,15 @@ impl AlignState {
     }
 
     pub fn reset_contrast(&mut self) {
-        // Auto fits this frame and keeps Lock on so the window survives time changes.
-        self.display_min = self.contrast.min;
-        self.display_max = self.contrast.max;
+        // Auto fits this frame's pixel distribution (falling back to raw domain if uniform)
+        // and keeps Lock on so the window survives frame and position changes.
+        let fitted = self
+            .frame
+            .as_ref()
+            .map(suggested_auto_contrast)
+            .unwrap_or(self.contrast);
+        self.display_min = fitted.min;
+        self.display_max = fitted.max;
         self.contrast_locked = true;
         self.repaint();
     }
@@ -496,6 +503,7 @@ impl AlignState {
         } else {
             self.display_max = value.max(self.display_min + 1);
         }
+        self.contrast_locked = true;
         self.repaint();
     }
 
@@ -643,21 +651,24 @@ pub fn stage(
     expert: bool,
 ) -> ui::Stage {
     let s = &desktop.align;
-    if workspace.is_none() {
-        return ui::Stage::document(
-            col().key("align-page").w_full().h_full().center().child(
-                ui::card(p, "align-empty")
-                    .max_w(420.0)
-                    .child(ui::heading(p, "Align"))
-                    .child(ui::dim(p, "Open a workspace to align its acquisition."))
-                    .child(
-                        ui::button(p, "align-open-assay", "Go to Assay", true, true).on_press(
-                            |s: &mut crate::Desktop| s.select_workflow_step(crate::Route::Assay),
-                        ),
+    let owned = workspace.is_some();
+    let center = if owned {
+        frame_view(s, p)
+    } else {
+        col().key("align-page").w_full().h_full().center().child(
+            col()
+                .max_w(420.0)
+                .gap(12.0)
+                .center()
+                .child(ui::heading(p, "Align"))
+                .child(ui::dim(p, "Open a workspace to align its acquisition."))
+                .child(
+                    ui::button(p, "align-open-assay", "Go to Assay", true, true).on_press(
+                        |s: &mut crate::Desktop| s.select_workflow_step(crate::Route::Assay),
                     ),
-            ),
-        );
-    }
+                ),
+        )
+    };
 
     let mut rail = ui::right_rail_content()
         .child(frame_navigation(s, p, expert))
@@ -673,7 +684,7 @@ pub fn stage(
     if expert || s.frame.is_none() {
         rail = rail.child(source_view(desktop, p, stage, expert));
     }
-    ui::Stage::instrument(frame_view(s, p), rail)
+    ui::Stage::instrument(center, rail)
 }
 
 fn source_view(desktop: &crate::Desktop, p: Paint, stage: Option<&str>, expert: bool) -> El {
@@ -1094,6 +1105,35 @@ pub(crate) fn axis_track(
         })
 }
 
+fn suggested_auto_contrast(frame: &FrameV1) -> ContrastRangeV1 {
+    let domain = frame.contrast;
+    if frame.pixels.is_empty() {
+        return domain;
+    }
+    const SAMPLE_SIZE: usize = 2048;
+    let mut sample: Vec<u16> = if frame.pixels.len() <= SAMPLE_SIZE {
+        frame.pixels.clone()
+    } else {
+        let step = frame.pixels.len() as f64 / SAMPLE_SIZE as f64;
+        (0..SAMPLE_SIZE)
+            .map(|index| {
+                let pos = ((index as f64) * step).floor() as usize;
+                frame.pixels[pos.min(frame.pixels.len() - 1)]
+            })
+            .collect()
+    };
+    sample.sort_unstable();
+    let last = sample.len().saturating_sub(1) as f64;
+    let raw_min = u32::from(sample[(0.001 * last).floor() as usize]);
+    let raw_max = u32::from(sample[(0.999 * last).floor() as usize]);
+    if raw_max <= raw_min {
+        return domain;
+    }
+    let min = raw_min.clamp(domain.min, domain.max.saturating_sub(1));
+    let max = raw_max.clamp(min.saturating_add(1), domain.max.max(min.saturating_add(1)));
+    ContrastRangeV1 { min, max }
+}
+
 fn contrast_view(s: &AlignState, p: Paint) -> El {
     let controls = row()
         .w_full()
@@ -1464,5 +1504,19 @@ mod tests {
         align.accept_frame(0, frame());
         align.adjust_contrast(true, 1000);
         assert!(align.display_min < align.display_max);
+    }
+
+    #[test]
+    fn manual_contrast_edit_locks_across_subsequent_frames() {
+        let mut align = AlignState::default();
+        assert!(align.accept_frame(0, frame()));
+        assert!(!align.contrast_locked);
+        align.seek_contrast(false, 50.0, 100.0);
+        assert!(align.contrast_locked);
+        let edited_max = align.display_max;
+        let next = FrameV1::new(8, 8, vec![150; 64], ContrastRangeV1 { min: 10, max: 400 });
+        align.frame_token = 1;
+        assert!(align.accept_frame(1, next));
+        assert_eq!(align.display_max, edited_max);
     }
 }

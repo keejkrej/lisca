@@ -63,11 +63,11 @@ fn topic(route: Route) -> Topic {
         Route::Metadata => Topic {
             eyebrow: "Step 02 · Metadata",
             title: "Link source & map conditions",
-            lead: "Read microscope metadata from ND2, CZI, or an image folder without duplicating raw movie bytes.",
+            lead: "Read microscope metadata from ND2, CZI, or a templated image folder without duplicating raw movie bytes.",
             steps: &[
-                ("Attach the raw acquisition", "Select an ND2, CZI, or templated TIFF folder. LiSCA scans positions, channels, timepoints, and Z planes."),
-                ("Assign assay channels", "Map the brightfield, pattern, and assay channels. Check the frame interval and pixel size."),
-                ("Group positions into samples", "Assign position ranges (for example 0–3 and 4–7) to named experimental conditions before alignment."),
+                ("Attach the raw acquisition", "Select an ND2, CZI, or image folder. For folders, {p}/{t}/{c}/{z} tokens accept any digit length (Pos1 and Pos001 both match Pos{p})."),
+                ("Assign channels & output folder", "Set the Segmentation channel (phase contrast/brightfield for cell masks) and Signal channel (fluorescence/particles), plus interval and Output folder."),
+                ("Group positions & continue", "Pick detected positions per sample using their actual NIS/ZEN or folder labels, then click Save & Continue to Align."),
             ],
             shortcuts: &[
                 ("Save metadata", Command("S")),
@@ -79,11 +79,11 @@ fn topic(route: Route) -> Topic {
         Route::Align => Topic {
             eyebrow: "Step 03 · Align & Crop",
             title: "Register the micropattern grid",
-            lead: "Fit the lattice to each position, exclude empty or debris islands, and crop single-cell ROI stacks.",
+            lead: "Fit the lattice to each position, exclude empty or multi-cell islands, and crop single-cell ROI stacks.",
             steps: &[
-                ("Auto-detect the grid", "Choose the pattern geometry and run Auto-detect on the pattern channel. Step through frames to inspect registration."),
-                ("Filter unusable islands", "Click individual patterns to exclude islands that are empty or contain debris or multiple cells."),
-                ("Save & crop ROIs", "Save the current position’s grid and run Crop to write single-cell image stacks into the workspace."),
+                ("Auto-detect or refine the grid", "Run Auto-detect on the pattern channel. Expert mode (Ctrl/⌘ E) unlocks Z-plane navigation, numeric grid geometry, and Drift keyframes (set Reference, then Set keyframe on shifted frames)."),
+                ("Exclude empty & multi-cell spots", "Use Edge exclude, Log-std exclude, or Edit clicks to drop empty, debris, or multi-cell islands. Segmentation does not split two cells on one spot."),
+                ("Contrast & crop ROIs", "Images load raw. Adjusting Contrast locks it across frames and never affects fluorescence calculations. Save each position, then run Crop; finished positions are kept if one fails."),
             ],
             shortcuts: &[
                 FRAME,
@@ -98,12 +98,12 @@ fn topic(route: Route) -> Topic {
         },
         Route::Annotate => Topic {
             eyebrow: "Step 04 · Annotate",
-            title: "Label phenotypes & masks",
-            lead: "Annotate is optional for transfection, PI death reporter, T-cell engagement, and LNP binding. To exclude unusable cells from Analysis, switch off their patterns in Align before Crop.",
+            title: "Inspect crops & optional labels",
+            lead: "Annotate is optional for fluorescence assays—you do not need to label cells before Analysis, and it is separate from Metadata's automatic Otsu cell segmentation.",
             steps: &[
-                ("Classification", "Click a label in the Annotate controls to record a state such as alive or dead for the current ROI frame."),
-                ("Segmentation", "Use a mask to mark which pixels belong to the cell. Paint with Brush or place Smart points and click Segment mask."),
-                ("Save annotations", "Save stores labels and masks for the current ROI frame."),
+                ("Classification (whole ROI)", "Click a label button to tag the entire ROI frame—no painting on the image is required."),
+                ("Segmentation (cell pixels)", "Switch to Segmentation mode to paint only the cell pixels with Brush or Smart points for manual ground-truth masks."),
+                ("Save or skip to Analysis", "Save stores labels and masks for the current ROI frame. To exclude unusable spots from Analysis, switch them off in Align before Crop."),
             ],
             shortcuts: &[
                 FRAME,
@@ -119,25 +119,25 @@ fn topic(route: Route) -> Topic {
         Route::Analysis => Topic {
             eyebrow: "Step 05 · Analysis",
             title: "Quantify traces & inspect figures",
-            lead: "Run assay pipelines on cropped ROIs to produce per-cell kinetics, survival curves, CSVs, and publication plots.",
+            lead: "Run assay pipelines on raw cropped ROIs to produce per-cell kinetics, survival curves, CSV/XLSX tables, and plots.",
             steps: &[
-                ("Run the assay pipeline", "Start Analysis to extract background-corrected traces, spot counts, onset kinetics, or death-reporter survival curves."),
-                ("Compare conditions in the result views", "Browse per-sample trace grids, summary curves, survival curves, and onset or death-time distributions."),
-                ("Inspect workspace outputs", "Open the workspace to find the CSV, XLSX, and PNG results written by your assay under analysis/ and results/."),
+                ("Raw-data quantification", "Analysis always uses raw pixel intensities (viewer contrast never affects numbers). Background is the median outside the Otsu cell mask, or 10th-percentile crop for Skip segmentation and PI death reporter."),
+                ("Read summaries & inspect outliers", "Summary plots show the 25th–75th percentile IQR as a shaded band, solid median, and dashed mean. Compare conditions across result tabs."),
+                ("Inspect workspace outputs", "All figures, CSV/XLSX workbooks, and raw per-ROI TIFF stacks are written under roi/, analysis/, and results/ in your output folder."),
             ],
-            shortcuts: &[TASKS, EXPERT, SWITCH, ("Select result view", Plain("1–9"))],
+            shortcuts: &[TASKS, SWITCH, ("Select result view", Plain("1–9"))],
         },
         Route::Tasks => Topic {
             eyebrow: "Task Center",
             title: "Track background work",
-            lead: "Inspect progress, cancel work, and dismiss completed tasks.",
+            lead: "Click a task to expand its per-position steps, retry failed positions, or dismiss finished and partially completed tasks.",
             steps: &[],
             shortcuts: &[SWITCH],
         },
         Route::Settings => Topic {
             eyebrow: "Settings",
             title: "Configure LiSCA",
-            lead: "Configure workspace control, MCP, inference, and updates.",
+            lead: "Configure startup updates and local agent access.",
             steps: &[],
             shortcuts: &[SWITCH],
         },

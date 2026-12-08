@@ -2,6 +2,7 @@ import { defaultContrastDomain, type FrameResult } from "../src/frame";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  computeAutoContrast,
   contrastForFrameChange,
   deriveAutoContrast,
   deriveContrastControlState,
@@ -91,5 +92,14 @@ describe("contrast helpers", () => {
   it("contrastForFrameChange locks the outgoing frame's window when none is pinned", () => {
     expect(contrastForFrameChange(null, true, frame)).toEqual({ min: 200, max: 30000 });
     expect(contrastForFrameChange(null, true, null)).toEqual({ min: 0, max: 65535 });
+  });
+
+  it("computeAutoContrast fits pixel distribution and falls back to domain when uniform", () => {
+    const domain = { min: 0, max: 65535 };
+    const varying = new Uint16Array([100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]);
+    expect(computeAutoContrast(varying, domain)).toEqual({ min: 100, max: 900 });
+
+    const uniform = new Uint16Array(64).fill(150);
+    expect(computeAutoContrast(uniform, { min: 10, max: 400 })).toEqual({ min: 10, max: 400 });
   });
 });

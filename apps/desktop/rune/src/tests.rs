@@ -257,23 +257,17 @@ fn assay_tile_selection_follows_keyboard_activation() {
     rt.frame(0.0);
     let transfection = "workspace-assay-transfection";
     let binding = "workspace-assay-lnp-binding";
-    assert_eq!(
-        &bounds(&rt, "workspace-assay-transfection-indicator")[2..],
-        &[14.0, 14.0]
-    );
-    assert!(rt.find("workspace-assay-lnp-binding-indicator").is_none());
+    assert_eq!(rt.state.workspace.assay_choice.id(), "transfection");
 
     rt.update(|_, tx| tx.focus(transfection, true));
     rt.frame(0.1);
     rt.key(rune::Key::Tab.into());
     rt.frame(0.1);
     assert_eq!(rt.presented_focus_key(), Some(binding));
-    assert!(rt.find("workspace-assay-transfection-indicator").is_some());
+    assert_eq!(rt.state.workspace.assay_choice.id(), "transfection");
     rt.key(rune::Key::Enter.into());
     rt.frame(0.1);
     assert_eq!(rt.state.workspace.assay_choice.id(), "lnp-binding");
-    assert!(rt.find("workspace-assay-transfection-indicator").is_none());
-    assert!(rt.find("workspace-assay-lnp-binding-indicator").is_some());
 }
 
 #[test]
@@ -1657,10 +1651,11 @@ fn shell_presents_pages_drawers_and_dialogs_on_the_first_frame() {
             .into_iter()
             .find(|el| el.key.as_deref() == Some(key))
     };
-    let start_y = element(&rt, "nav-align").unwrap().rect[1];
-    let center_y = element(&rt, "nav-assay").unwrap().rect[1];
+    let assay_y = element(&rt, "nav-assay").unwrap().rect[1];
+    let align_y = element(&rt, "nav-align").unwrap().rect[1];
     let selection = element(&rt, "workflow-selection-window").unwrap();
-    assert_eq!(selection.rect[1], center_y);
+    assert_eq!(selection.rect[1], assay_y);
+    assert!(align_y > assay_y);
     rt.key(rune::KeyEvent {
         key: rune::Key::Command('3'),
         mods: command_mods(),
@@ -1671,20 +1666,15 @@ fn shell_presents_pages_drawers_and_dialogs_on_the_first_frame() {
     assert_eq!(align.rect, align.target);
     assert!(element(&rt, "assay-page").is_none());
 
-    // The existing workflow track is the only shell geometry that moves on a stage switch.
+    // The fixed workflow list stays put; only the selection window follows the active step.
     for _ in 0..8 {
         rt.frame(0.016);
     }
-    let moving_y = element(&rt, "nav-align").unwrap().rect[1];
-    assert!(moving_y > center_y && moving_y < start_y);
+    assert_eq!(element(&rt, "nav-assay").unwrap().rect[1], assay_y);
+    assert_eq!(element(&rt, "nav-align").unwrap().rect[1], align_y);
     let moving_selection = element(&rt, "workflow-selection-window").unwrap();
-    assert_eq!(moving_selection.rect, selection.rect);
+    assert_eq!(moving_selection.rect[1], align_y);
     assert_eq!(moving_selection.fill, selection.fill);
-    for _ in 0..13 {
-        rt.frame(0.016);
-    }
-    let settled_y = element(&rt, "nav-align").unwrap().rect[1];
-    assert!((settled_y - center_y).abs() < 0.1);
 
     tap(&mut rt, "header-help");
     assert_eq!(element(&rt, "quick-guide").unwrap().opacity, 1.0);
@@ -1709,7 +1699,11 @@ fn shell_presents_pages_drawers_and_dialogs_on_the_first_frame() {
     rt.frame(0.016);
     rt.frame(0.016);
     command_key(&mut rt, rune::Key::Command('1'));
-    assert_eq!(element(&rt, "nav-assay").unwrap().rect[1], center_y);
+    assert_eq!(element(&rt, "nav-assay").unwrap().rect[1], assay_y);
+    assert_eq!(
+        element(&rt, "workflow-selection-window").unwrap().rect[1],
+        assay_y
+    );
 }
 
 #[test]
@@ -1724,7 +1718,10 @@ fn quick_guide_matches_studio_layout_and_restores_keyboard_focus() {
 
     let [x, y, width, height] = bounds(&rt, "quick-guide");
     assert_eq!((x, width), (460.0, 520.0));
-    assert!((y - 138.0).abs() <= 2.0 && (height - 624.0).abs() <= 4.0);
+    assert!(
+        (500.0..=760.0).contains(&height) && (y - (900.0 - height) / 2.0).abs() <= 2.0,
+        "unexpected quick-guide bounds: y={y}, height={height}"
+    );
     let first = bounds(&rt, "guide-shortcut-0");
     let second = bounds(&rt, "guide-shortcut-1");
     assert_eq!(first[1], second[1]);
@@ -1866,7 +1863,7 @@ fn bind_settings_screen_has_no_secret(desktop: Desktop, secret: &str) {
     runtime.frame(0.0);
     assert!(runtime.find("settings-page").is_some());
     assert!(runtime.find("control-card").is_some());
-    assert!(runtime.find("inference-card").is_some());
+    assert!(runtime.find("inference-card").is_none());
     assert!(runtime.find("update-card").is_some());
     assert!(runtime.find("mcp-card").is_some());
     let visible = runtime
@@ -1890,14 +1887,9 @@ fn settings_screen_renders_with_control_and_inference_sections() {
     runtime.frame(0.0);
     assert!(runtime.find("settings-page").is_some());
     assert!(runtime.find("control-card").is_some());
-    assert!(runtime.find("inference-card").is_some());
+    assert!(runtime.find("inference-card").is_none());
     assert!(runtime.find("update-card").is_some());
     assert!(runtime.find("mcp-card").is_some());
-    pump_until(
-        &mut runtime,
-        |s| s.inference_settings.health.is_some(),
-        "settings health",
-    );
 }
 
 #[test]
@@ -1905,7 +1897,7 @@ fn settings_scroll_brings_the_mcp_copy_button_into_view() {
     let mut desktop = Desktop::with_core(core());
     desktop.select_route(Route::Settings);
     let mut runtime = runtime(desktop);
-    let height = 560.0;
+    let height = 420.0;
     runtime.set_viewport((crate::WINDOW_SIZE.0, height), 2.0);
     runtime.frame(0.0);
     runtime.frame(0.05);

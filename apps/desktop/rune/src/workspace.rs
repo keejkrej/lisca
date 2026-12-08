@@ -265,7 +265,7 @@ fn assay_selector(s: &WorkspaceState, p: Paint) -> El {
     );
     for assay in s.assay_choice.choices() {
         let selected = s.assay_choice == assay;
-        let mut tile = row()
+        let tile = row()
             .key(format!("workspace-assay-{}", assay.id()))
             .w_full()
             .min_h(80.0)
@@ -314,18 +314,6 @@ fn assay_selector(s: &WorkspaceState, p: Paint) -> El {
                     .font(ui::CAPTION)
                     .color(p.t.text_secondary),
             );
-        if selected {
-            tile = tile.child(
-                el().w(14.0)
-                    .center()
-                    .pin(None, Some(0.0), Some(4.0), Some(0.0))
-                    .inert()
-                    .child(
-                        ui::selection_check(p)
-                            .key(format!("workspace-assay-{}-indicator", assay.id())),
-                    ),
-            );
-        }
         assays = assays.child(
             tile.on_press(move |state: &mut crate::Desktop| state.workspace.assay_choice = assay),
         );

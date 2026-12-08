@@ -1,8 +1,9 @@
 # Troubleshooting
 
-- **Crop fails on one position with "access denied" (OS error 5).** This usually happens on network drives, which briefly lock files. Write the output folder to a local disk, then copy the results.
+- **Crop fails on one position with "access denied" (OS error 5).** This usually happens on Windows when antivirus, Explorer preview, cloud sync, or a network drive briefly locks a file while finalizing a position folder. Write the output folder to a local disk and retry the failed position from **Tasks**. Positions that already finished are already saved and ready for Annotate and Analysis—you can click **Dismiss** on a partially completed crop task and proceed without recropping the finished positions.
 - **Positions don't match.** In LiSCA, pick positions from the detected list. The labels are NIS/ZEN names or folder numbers. The notebooks use the positions saved in `assay.json` and do not ask for the list again. [LiSCA, then the notebooks](paths.md).
 - **The notebook trace does not match LiSCA.** Both follow Skip segmentation in `assay.json`. Off is the Otsu mask. On is the full crop and a 10th-percentile background. Save Metadata before running `analyze.ipynb`.
-- **The pattern isn't recognised.** Check the file-name tokens in [Import](workflow.md#1-import-metadata).
+- **The pattern isn't recognised.** Check the file-name tokens in [Import](workflow.md#1-import-metadata). Digit length is flexible (`Pos1` and `Pos001` both match `Pos{p}`).
 - **Auto-detect misses the pattern.** Set _Detect shape_ to Square or Hex and try again, or place the grid by dragging. Detection uses island contrast on the current frame, so empty or crowded frames need a manual grid.
-- **Contrast resets between frames.** Use _Lock_. Contrast never affects results.
+- **Multiple cells sit on one spot.** Automatic cell segmentation measures total cell area and does not separate touching cells. Exclude multi-cell spots manually in **Align** (Edit mode) before Crop, or filter large masks with `maxMaskArea` / exclude outliers from the Analysis **Traces inspector**.
+- **Contrast resets between frames, or looks stretched.** Frames load at their raw intensity domain. Adjusting the Min/Max sliders or clicking **Auto** automatically locks that display window across frames and positions; uncheck **Lock** to return to raw. Display contrast is visual only and never affects fluorescence analysis.

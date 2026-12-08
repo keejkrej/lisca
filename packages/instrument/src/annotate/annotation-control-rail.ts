@@ -285,6 +285,10 @@ export function AnnotationControlRail<M, R = never>(
       key: `${keyPrefix}mode`,
       appearance: options.sectionAppearance,
       title: "Mode",
+      description:
+        options.mode === "classification"
+          ? "Optional for fluorescence assays. Classification assigns a label to the whole ROI—no painting needed."
+          : "Optional for fluorescence assays. Segmentation paints only the cell pixels for manual ground-truth masks.",
       children: isRail ? RailControlStack(h).children(renderModeControl()) : renderModeControl(),
     }),
     ...(Array.isArray(options.insertAfterMode)
@@ -295,6 +299,10 @@ export function AnnotationControlRail<M, R = never>(
       appearance: options.sectionAppearance,
       contentClassName: isRail ? undefined : "grid grid-cols-2 gap-2",
       title: "Labels",
+      description:
+        options.mode === "classification"
+          ? "Click a label to tag the entire current ROI frame."
+          : "Choose a label, then paint only the cell region on the canvas.",
       children: isRail
         ? RailControlStack(h).children(renderLabelControls())
         : renderLabelControls(),

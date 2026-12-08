@@ -755,16 +755,29 @@ const TaskCenterComponent = Html.component({
                                           )
                                           .children(Spinner(h), " Loading task details…")
                                       : detail
-                                        ? h.ul.class("space-y-0.5").children(
-                                            ...detail.steps.map((step) =>
-                                              StepRow(h, {
-                                                busy: model.busyAction === `step:${step.stepId}`,
-                                                step,
-                                                onRetry: TaskCenterMessage.RetryStep({
-                                                  taskId: task.taskId,
-                                                  stepId: step.stepId,
+                                        ? h.div.class("space-y-1.5").children(
+                                            task.status === "partially-complete" &&
+                                              task.progress.completed > 0
+                                              ? h.p
+                                                  .attr("data-testid", "task-partial-guidance")
+                                                  .class(
+                                                    "rounded-md border border-border bg-muted/40 px-3 py-2 text-muted-foreground text-xs leading-relaxed",
+                                                  )
+                                                  .children(
+                                                    `${task.progress.completed} of ${task.progress.total} ${taskProgressNoun(task.kind).toLowerCase()} already finished and are saved. Retry failed items below, or click Dismiss to continue with the completed results.`,
+                                                  )
+                                              : undefined,
+                                            h.ul.class("space-y-0.5").children(
+                                              ...detail.steps.map((step) =>
+                                                StepRow(h, {
+                                                  busy: model.busyAction === `step:${step.stepId}`,
+                                                  step,
+                                                  onRetry: TaskCenterMessage.RetryStep({
+                                                    taskId: task.taskId,
+                                                    stepId: step.stepId,
+                                                  }),
                                                 }),
-                                              }),
+                                              ),
                                             ),
                                           )
                                         : h.p

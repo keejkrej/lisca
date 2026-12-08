@@ -38,6 +38,7 @@ export const MetadataMessage = UiSchema.TaggedEnum({
   },
 
   RequestedSave: {},
+  ContinueToAlignRequested: {},
   OverwriteRequired: { workspacePath: Schema.String, json: Schema.String },
   ConfirmedOverwrite: {},
   CancelledOverwrite: {},

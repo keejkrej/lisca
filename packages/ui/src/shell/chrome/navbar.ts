@@ -48,11 +48,10 @@ const ShellNavbarComponent = Html.component({
     showToolsMenu: Schema.Boolean,
     hasPickWorkspaceOverride: Schema.Boolean,
     hasPickSourceOverride: Schema.Boolean,
-    hasInferenceSlot: Schema.Boolean,
     helpTopic: Schema.optional(QuickGuideTopicSchema),
     agentActiveOverride: Schema.optional(Schema.Boolean),
   }),
-  slots: ["workspaceTrailing", "endLeading", "inference"],
+  slots: ["workspaceTrailing", "endLeading"],
   model: Schema.Struct({
     agentActive: Schema.Boolean,
   }),
@@ -142,7 +141,6 @@ const ShellNavbarComponent = Html.component({
                       : undefined,
                     ShellSettingsDialog(h, {
                       key: "settings-dialog",
-                      inferenceSlot: h.props.hasInferenceSlot ? h.slots.inference : undefined,
                       productName: h.props.title,
                     }),
                     ShellThemeToggle(h, { key: "theme-toggle", props: {} }),
@@ -190,8 +188,6 @@ export type ShellNavbarOptions<M, R = never> = {
   readonly endLeading?: View.Input<M, R> | undefined;
   /** Optional quick-guide topic shown via an info button in the header. */
   readonly helpTopic?: QuickGuideTopicId | undefined;
-  /** Optional Inference tab content in Settings (for LiSCA). */
-  readonly inferenceSlot?: View.Input<M, R> | undefined;
   /** Called whenever active MCP workspace control sessions change. */
   readonly onAgentSessionsChange?:
     | ((sessions: readonly ShellWorkspaceControlSession[]) => M | undefined)
@@ -210,11 +206,9 @@ function ShellNavbarRoot<M, R = never>(h: Html.H<M>, options: ShellNavbarOptions
   const slots: {
     workspaceTrailing?: View.Input<M, R>;
     endLeading?: View.Input<M, R>;
-    inference?: View.Input<M, R>;
   } = {};
   if (options.workspaceTrailing !== undefined) slots.workspaceTrailing = options.workspaceTrailing;
   if (options.endLeading !== undefined) slots.endLeading = options.endLeading;
-  if (options.inferenceSlot !== undefined) slots.inference = options.inferenceSlot;
 
   return ShellNavbarComponent(h, {
     ...(options.key !== undefined ? { key: options.key } : {}),
@@ -226,7 +220,6 @@ function ShellNavbarRoot<M, R = never>(h: Html.H<M>, options: ShellNavbarOptions
       showToolsMenu: options.showToolsMenu !== false,
       hasPickWorkspaceOverride: options.onPickWorkspace !== undefined,
       hasPickSourceOverride: options.onPickSource !== undefined,
-      hasInferenceSlot: options.inferenceSlot !== undefined,
       ...(options.helpTopic !== undefined ? { helpTopic: options.helpTopic } : {}),
       ...(options.agentActive !== undefined ? { agentActiveOverride: options.agentActive } : {}),
     },

@@ -113,11 +113,6 @@ interface WebCapture {
     readonly border: string;
     readonly text: string;
   }[];
-  readonly selectedCheck: {
-    readonly width: number;
-    readonly height: number;
-    readonly color: string;
-  };
   readonly cardFocus?: FocusPaint;
   readonly stageFocus?: FocusPaint;
 }
@@ -258,15 +253,12 @@ function captureWeb(
     const styles = getComputedStyle(find(web, text));
     return { fill: styles.backgroundColor, border: styles.borderTopColor, text: styles.color };
   });
-  const check = find('[data-slot="assay-selected-check"]');
-  const { width, height } = check.getBoundingClientRect();
   return {
     viewport: [innerWidth, innerHeight],
     scale: devicePixelRatio,
     dark: document.documentElement.classList.contains("dark"),
     controls,
     swatches,
-    selectedCheck: { width, height, color: getComputedStyle(check).color },
   } satisfies WebCapture;
 }
 
@@ -582,13 +574,6 @@ function compare(rune: RuneCapture, web: WebCapture, theme: Theme): void {
       equal(`${control.name} Rune resting border`, desktop?.borderColor, palette.border);
     }
   }
-  const check = rune.elements.find((node) => node.key === "workspace-assay-transfection-indicator");
-  equal("web selected check width", web.selectedCheck.width, 14);
-  equal("web selected check height", web.selectedCheck.height, 14);
-  equal("web selected check ink", web.selectedCheck.color, cssRgb(palette.text));
-  equal("Rune selected check width", check?.rect[2], 14);
-  equal("Rune selected check height", check?.rect[3], 14);
-  equal("Rune selected check ink", check?.color, `${palette.text}ff`);
   equal("web selected card keyboard focus color", web.cardFocus?.color, cssRgb(palette.focus));
   equal("web selected card keyboard focus style", web.cardFocus?.style, "solid");
   equal("web selected card keyboard focus width", web.cardFocus?.width, "1px");

@@ -25,6 +25,7 @@ export {
 } from "./chrome/agent-activity";
 export { ConnectionStatus, type ConnectionState } from "./chrome/connection-status";
 export {
+  FieldHelpButton,
   QUICK_GUIDE_TOPICS,
   QuickGuideTopicIdSchema,
   ShellHelpDialog,
