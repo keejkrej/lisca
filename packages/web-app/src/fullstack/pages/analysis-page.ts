@@ -470,7 +470,7 @@ export const AnalysisPageNoDeps = Html.component({
     return ProductShell(h, {
       active: "analysis",
       workspacePath: h.props.workspacePath,
-      showExpert: true,
+      showExpert: false,
       right: RailSectionStack(h).children(
         sections.length > 0
           ? PanelSection(h, {
@@ -606,11 +606,13 @@ export const AnalysisPageNoDeps = Html.component({
                     h.a
                       .attr(
                         "href",
-                        `/annotate?workspace=${encodeURIComponent(h.props.workspacePath)}`,
+                        `/annotate?workspace=${encodeURIComponent(h.props.workspacePath)}&pos=${model.inspectorPos}&roi=${model.inspectorRoi}`,
                       )
                       .attr("data-testid", "open-annotate")
                       .class("text-xs underline underline-offset-2")
-                      .children("Open ROI in Annotate"),
+                      .children(
+                        `Open Pos${model.inspectorPos} · ROI ${model.inspectorRoi} in Annotate`,
+                      ),
                     excludedDoc.excluded.length === 0
                       ? h.p.class("text-xs text-muted-foreground").children("No ROIs excluded.")
                       : h.ul.class("flex flex-col gap-1").children(

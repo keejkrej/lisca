@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-const ATTEMPTS: u32 = 8;
+const ATTEMPTS: u32 = 10;
 const INITIAL_DELAY: Duration = Duration::from_millis(15);
 const MAX_DELAY: Duration = Duration::from_millis(250);
 

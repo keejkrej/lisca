@@ -1,25 +1,22 @@
-//! Settings: human/agent control, stdio MCP, and label-free provider
-//! configuration over the one shared native host.
+//! Settings: human/agent control, stdio MCP, and startup updates over the
+//! shared native host.
 
 use rune::tok::space;
 use rune::{col, row, Align, El, ScrollSpec};
 
 use crate::control::ControlState;
-use crate::inference_settings::InferenceSettingsState;
 use crate::ui::{self, Paint};
 use crate::updater::UpdateState;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Updates,
-    Inference,
     Agents,
 }
 
 pub fn tabs(
     selected: Tab,
     control: &ControlState,
-    inference: &InferenceSettingsState,
     updates: &UpdateState,
     p: Paint,
     workspace: Option<&str>,
@@ -32,7 +29,6 @@ pub fn tabs(
         .border_sides([0.0, 1.0, 0.0, 0.0], p.t.separator);
     for (tab, key, label) in [
         (Tab::Updates, "settings-updates-tab", "Updates"),
-        (Tab::Inference, "settings-inference-tab", "Inference"),
         (Tab::Agents, "settings-agents-tab", "Agents"),
     ] {
         rail = rail.child(
@@ -64,7 +60,6 @@ pub fn tabs(
         .scroll(ScrollSpec::default());
     content = match selected {
         Tab::Updates => content.child(crate::updater::card(updates, p)),
-        Tab::Inference => content.child(crate::inference_settings::card(inference, p, workspace)),
         Tab::Agents => content
             .child(crate::control::control_card(control, p, workspace))
             .child(crate::control::mcp_card(&control.mcp, p)),
@@ -79,7 +74,6 @@ pub fn tabs(
 
 pub fn page(
     control: &ControlState,
-    inference: &InferenceSettingsState,
     updates: &UpdateState,
     p: Paint,
     workspace: Option<&str>,
@@ -92,7 +86,6 @@ pub fn page(
         .gap(space::S3)
         .scroll(ScrollSpec::default())
         .child(crate::control::control_card(control, p, workspace))
-        .child(crate::inference_settings::card(inference, p, workspace))
         .child(crate::updater::card(updates, p))
         .child(crate::control::mcp_card(&control.mcp, p))
 }

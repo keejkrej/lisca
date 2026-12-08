@@ -616,6 +616,7 @@ impl AnnotateState {
             contrast.max = value.max(contrast.min + 1);
         }
         self.contrast = Some(contrast);
+        self.contrast_locked = true;
         self.repaint();
     }
 
@@ -1789,6 +1790,20 @@ mod tests {
         state.reset_contrast();
         assert_eq!(state.display_contrast().unwrap().max, 400);
         assert!(state.contrast_locked);
+    }
+
+    #[test]
+    fn manual_contrast_slider_locks_across_frames() {
+        let mut state = AnnotateState::default();
+        assert!(state.accept_frame(0, frame()));
+        assert!(!state.contrast_locked);
+        state.set_contrast(false, 25.0, 100.0);
+        assert!(state.contrast_locked);
+        let pinned = state.display_contrast().unwrap();
+        let next = FrameV1::new(8, 8, vec![150; 64], ContrastRangeV1 { min: 10, max: 400 });
+        state.frame_token = 1;
+        assert!(state.accept_frame(1, next));
+        assert_eq!(state.display_contrast(), Some(pinned));
     }
 
     #[test]

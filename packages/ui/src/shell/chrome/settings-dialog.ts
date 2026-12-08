@@ -1,4 +1,4 @@
-import { Command, Component, UiSchema, type View } from "@effect/ui";
+import { Command, Component, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Effect, Schema } from "effect";
 
@@ -53,8 +53,8 @@ const AgentSettingsMessage = UiSchema.TaggedEnum({
     status: Schema.NullOr(DesktopMcpStatusSchema),
     error: Schema.NullOr(Schema.String),
   },
-  CopyClicked: { command: Schema.String },
-  Copied: {},
+  CopyClicked: { key: Schema.String, command: Schema.String },
+  Copied: { key: Schema.String },
   ResetCopied: {},
   CopyFailed: {},
 });
@@ -97,13 +97,13 @@ const SetMcpEnabledCommand = Command.make(
 
 const CopyMcpCommand = Command.make(
   "LiscaCopyMcpCommand",
-  { args: { command: Schema.String } },
-  ({ command }) =>
+  { args: { key: Schema.String, command: Schema.String } },
+  ({ key, command }) =>
     Effect.tryPromise({
       try: () => navigator.clipboard.writeText(command),
       catch: () => undefined,
     }).pipe(
-      Effect.as(AgentSettingsMessage.Copied()),
+      Effect.as(AgentSettingsMessage.Copied({ key })),
       Effect.catch(() => Effect.succeed(AgentSettingsMessage.CopyFailed())),
     ),
 );
@@ -120,13 +120,13 @@ const AgentSettingsPanel = Html.component({
   model: Schema.Struct({
     status: Schema.NullOr(DesktopMcpStatusSchema),
     busy: Schema.Boolean,
-    copied: Schema.Boolean,
+    copiedKey: Schema.NullOr(Schema.String),
     message: Schema.NullOr(Schema.String),
   }),
   message: AgentSettingsMessage,
 }).make({
   init: ($) =>
-    $.set({ status: null, busy: false, copied: false, message: null }).run(
+    $.set({ status: null, busy: false, copiedKey: null, message: null }).run(
       LoadMcpStatusCommand.make(),
     ),
   update: {
@@ -144,21 +144,103 @@ const AgentSettingsPanel = Html.component({
         status: status ?? $.model.status,
         message: error,
       }),
-    CopyClicked: ($, { command }) => $.run(CopyMcpCommand.make({ command })),
-    Copied: ($) => $.evolve({ copied: true }).run(ResetMcpCopiedCommand.make()),
-    ResetCopied: ($) => $.evolve({ copied: false }),
-    CopyFailed: ($) => $.evolve({ message: "Could not copy command to clipboard." }),
+    CopyClicked: ($, { key, command }) => $.run(CopyMcpCommand.make({ key, command })),
+    Copied: ($, { key }) => $.evolve({ copiedKey: key }).run(ResetMcpCopiedCommand.make()),
+    ResetCopied: ($) => $.evolve({ copiedKey: null }),
+    CopyFailed: ($) => $.evolve({ message: "Could not copy prompt to clipboard." }),
   },
   view: (h, model) => {
+    const promptBox = (key: string, text: string, ariaLabel: string) => {
+      const isCopied = model.copiedKey === key;
+      return h.div
+        .class(
+          "flex items-start justify-between gap-2 rounded-md border border-border bg-muted/60 px-3 py-2.5",
+        )
+        .children(
+          h.code
+            .class(
+              "min-w-0 flex-1 whitespace-pre-wrap break-words font-mono text-xs leading-5 text-foreground",
+            )
+            .children(text),
+          Button(h, {
+            ariaLabel: isCopied ? "Copied" : ariaLabel,
+            class: "size-6 shrink-0 text-muted-foreground hover:text-foreground",
+            size: "icon-sm",
+            type: "button",
+            variant: "ghost",
+            onPress: AgentSettingsMessage.CopyClicked({ key, command: text }),
+          }).children(Icon(h, isCopied ? "check" : "copy", { class: "size-3.5" })),
+        );
+    };
+
     const bridge = desktopMcpBridge();
     if (!bridge?.mcpStatus) {
+      const connectPrompt = `Connect to ${h.props.productName} in this browser tab using WebMCP and inspect the open workspace.`;
+      const tryPrompt = `Check which positions are aligned in this workspace, crop any remaining positions, and summarize the analysis results.`;
       return h.div
-        .class("flex flex-col gap-4")
+        .class("flex flex-col gap-5")
         .children(
-          h.p
-            .class("text-sm text-muted-foreground")
+          h.div
+            .class("space-y-1")
             .children(
-              `The packaged ${h.props.productName} desktop app can expose MCP to local agents. Hosted ${h.props.productName} does not open a local agent listener.`,
+              h.h3.class("text-sm font-semibold text-foreground").children("Connect your agent"),
+              h.p
+                .class("text-xs text-muted-foreground")
+                .children(
+                  `Use WebMCP in Chromium-based browsers so your agent can drive this ${h.props.productName} session directly.`,
+                ),
+            ),
+          h.ol
+            .class("relative flex flex-col gap-5")
+            .children(
+              h.li
+                .class("grid grid-cols-[1.5rem_minmax(0,1fr)] items-start gap-3")
+                .children(
+                  h.span
+                    .class(
+                      "flex size-6 items-center justify-center rounded-full border border-border bg-muted/50 font-mono text-[11px] font-medium text-muted-foreground",
+                    )
+                    .children("1"),
+                  h.div
+                    .class("flex min-w-0 flex-col gap-2")
+                    .children(
+                      h.p
+                        .class("text-sm font-medium leading-6 text-foreground")
+                        .children("Paste this into your agent"),
+                      h.p
+                        .class("text-xs leading-relaxed text-muted-foreground")
+                        .children(
+                          "OpenCode, Claude Code, Codex, Cursor, or any agent with browser WebMCP access.",
+                        ),
+                      promptBox("webmcp-connect", connectPrompt, "Copy connect prompt"),
+                    ),
+                ),
+              h.li
+                .class("grid grid-cols-[1.5rem_minmax(0,1fr)] items-start gap-3")
+                .children(
+                  h.span
+                    .class(
+                      "flex size-6 items-center justify-center rounded-full border border-border bg-muted/50 font-mono text-[11px] font-medium text-muted-foreground",
+                    )
+                    .children("2"),
+                  h.div
+                    .class("flex min-w-0 flex-col gap-2")
+                    .children(
+                      h.p.class("text-sm font-medium leading-6 text-foreground").children("Try it"),
+                      h.p
+                        .class("text-xs leading-relaxed text-muted-foreground")
+                        .children("Ask your agent something like:"),
+                      promptBox("webmcp-try", tryPrompt, "Copy example prompt"),
+                    ),
+                ),
+            ),
+          model.message
+            ? h.p.attr("role", "alert").class("text-xs text-destructive").children(model.message)
+            : undefined,
+          h.p
+            .class("border-t border-border pt-3 text-xs text-muted-foreground")
+            .children(
+              `Using the desktop app? Open desktop Settings → Agents to enable the local MCP server.`,
             ),
         );
     }
@@ -196,17 +278,16 @@ const AgentSettingsPanel = Html.component({
                       size: "sm",
                       type: "button",
                       variant: "outline",
-                      onPress: AgentSettingsMessage.CopyClicked({ command: current.claudeCommand }),
-                    }).children(model.copied ? "Copied" : "Copy command"),
+                      onPress: AgentSettingsMessage.CopyClicked({
+                        key: "desktop-mcp",
+                        command: current.claudeCommand,
+                      }),
+                    }).children(model.copiedKey === "desktop-mcp" ? "Copied" : "Copy command"),
                   ),
                   h.p
                     .class("text-sm text-muted-foreground")
                     .children("Run this command once in a terminal, then ask Claude to use LiSCA:"),
-                  h.code
-                    .class(
-                      "block overflow-x-auto whitespace-pre-wrap break-all bg-muted p-3 text-xs text-foreground",
-                    )
-                    .children(current.claudeCommand),
+                  promptBox("desktop-mcp", current.claudeCommand, "Copy command"),
                 )
               : undefined,
             current.error
@@ -221,7 +302,7 @@ const AgentSettingsPanel = Html.component({
   },
 });
 
-const SettingsSectionSchema = Schema.Literals(["updates", "inference", "agents"]);
+const SettingsSectionSchema = Schema.Literals(["updates", "agents"]);
 
 const SettingsDialogMessage = UiSchema.TaggedEnum({
   Opened: {},
@@ -233,10 +314,8 @@ const ShellSettingsDialogComponent = Html.component({
   name: "LiscaSettingsDialog",
   props: Schema.Struct({
     productName: Schema.String,
-    hasInference: Schema.Boolean,
     triggerVariant: Schema.Literals(["ghost", "outline"]),
   }),
-  slots: ["inference"],
   model: Schema.Struct({
     open: Schema.Boolean,
     section: SettingsSectionSchema,
@@ -250,13 +329,8 @@ const ShellSettingsDialogComponent = Html.component({
     Closed: ($) => $.evolve({ open: false }),
     SelectedSection: ($, { section }) => $.evolve({ section }),
   },
-  view: (h, model) => {
-    const hasInference = h.props.hasInference;
-    const subtitle = hasInference
-      ? "Startup updates, label-free inference, and local agent access."
-      : "Startup updates and local agent access.";
-
-    return h.span.class("inline-flex").children(
+  view: (h, model) =>
+    h.span.class("inline-flex").children(
       Button(h, {
         ariaLabel: "Settings",
         class: "size-7",
@@ -282,7 +356,9 @@ const ShellSettingsDialogComponent = Html.component({
                         .attr("id", "shell-settings-title")
                         .class("font-semibold text-foreground text-lg")
                         .children("Settings"),
-                      h.p.class("text-muted-foreground text-sm").children(subtitle),
+                      h.p
+                        .class("text-muted-foreground text-sm")
+                        .children("Startup updates and local agent access."),
                     ),
                   Button(h, {
                     ariaLabel: "Close Settings",
@@ -316,24 +392,6 @@ const ShellSettingsDialogComponent = Html.component({
                                   )
                                   .children("Updates"),
                               ),
-                              hasInference
-                                ? SidebarMenuItem(h).children(
-                                    SidebarMenuButton(h, {
-                                      isActive: model.section === "inference",
-                                    })
-                                      .attr(
-                                        "aria-current",
-                                        model.section === "inference" ? "page" : undefined,
-                                      )
-                                      .on(
-                                        "click",
-                                        SettingsDialogMessage.SelectedSection({
-                                          section: "inference",
-                                        }),
-                                      )
-                                      .children("Inference"),
-                                  )
-                                : undefined,
                               SidebarMenuItem(h).children(
                                 SidebarMenuButton(h, {
                                   isActive: model.section === "agents",
@@ -356,50 +414,39 @@ const ShellSettingsDialogComponent = Html.component({
                   SidebarInset(h, { class: "min-w-0 p-5" }).children(
                     model.section === "updates"
                       ? StartupUpdateCheck(h, { key: "updates", props: {} })
-                      : model.section === "inference" && hasInference
-                        ? h.slots.inference
-                        : AgentSettingsPanel(h, {
-                            key: "agents",
-                            props: { productName: h.props.productName },
-                          }),
+                      : AgentSettingsPanel(h, {
+                          key: "agents",
+                          props: { productName: h.props.productName },
+                        }),
                   ),
                 ),
             ],
           })
         : undefined,
-    );
-  },
+    ),
 });
 
-export type ShellSettingsDialogOptions<M, R = never> = {
+export type ShellSettingsDialogOptions<M> = {
   readonly key?: string | undefined;
   readonly productName?: string | undefined;
-  readonly inferenceSlot?: View.Input<M, R> | undefined;
   readonly triggerVariant?: "ghost" | "outline" | undefined;
 };
 
-export type ShellSettingsDialogProps<M = never, R = never> = ShellSettingsDialogOptions<M, R>;
+export type ShellSettingsDialogProps<M = never> = ShellSettingsDialogOptions<M>;
 
 /**
- * Shared Settings modal for LiSCA:
- * startup update check, optional label-free inference, and local MCP agent access.
+ * Shared Settings modal for LiSCA: startup update check and local MCP agent access.
  */
-export function ShellSettingsDialog<M, R = never>(
-  h: Html.H<M>,
-  options: ShellSettingsDialogOptions<M, R> = {},
-) {
+export function ShellSettingsDialog<M>(h: Html.H<M>, options: ShellSettingsDialogOptions<M> = {}) {
   const bridge = desktopMcpBridge();
   const resolvedProduct = options.productName ?? PRODUCT_LABEL[bridge?.product ?? ""] ?? "LiSCA";
-  const hasInference = options.inferenceSlot !== undefined;
 
   return ShellSettingsDialogComponent(h, {
     ...(options.key !== undefined ? { key: options.key } : {}),
     props: {
       productName: resolvedProduct,
-      hasInference,
       triggerVariant: options.triggerVariant ?? "ghost",
     },
-    ...(options.inferenceSlot !== undefined ? { slots: { inference: options.inferenceSlot } } : {}),
   });
 }
 

@@ -14,7 +14,6 @@ import { Effect, Queue, Schema, Stream } from "effect";
 
 import type { FullstackApi } from "../api";
 import { FullstackRoute } from "../routes";
-import { HostedInferenceStatus } from "./inference-status";
 
 const SectionSchema = Schema.Literals(["workspace", "metadata", "align", "annotate", "analysis"]);
 export type ProductSection = typeof SectionSchema.Type;
@@ -102,7 +101,6 @@ const ProductNavigation = Html.component({
     ),
   ],
   view: (h, model) => {
-    const activeStep = stages.findIndex((stage) => stage.section === h.props.active);
     const search = h.props.workspacePath === undefined ? {} : { workspace: h.props.workspacePath };
     const mac =
       typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
@@ -125,53 +123,43 @@ const ProductNavigation = Html.component({
           .class("ml-rail-inset flex max-h-full w-rail-content min-h-0 min-w-0 flex-col gap-1")
           .children(
             h.div.class("flex h-3 shrink-0 pr-3").children(hint("↑")),
-            h.div.class("relative h-[22.25rem] min-h-9 shrink overflow-hidden").children(
-              h.div
-                .attr("aria-hidden", "true")
-                .attr("data-slot", "app-step-window")
-                .class(
-                  "pointer-events-none absolute inset-x-0 top-1/2 h-9 -translate-y-1/2 bg-selected",
-                ),
-              h.div
-                .attr("data-slot", "app-step-track")
-                .class(
-                  "absolute inset-x-0 top-1/2 -mt-4.5 flex flex-col gap-1 transition-transform duration-300 ease-in-out motion-reduce:transition-none",
-                )
-                .style({ transform: `translateY(${-activeStep * 2.5}rem)` })
-                .children(
-                  stages.map((step, index) => {
-                    const active = step.section === h.props.active;
-                    const link = h.a
-                      .key(step.section)
-                      .attr("href", FullstackRoute.print(step.route({ search })))
-                      .attr("aria-current", active ? "page" : undefined)
-                      .attr("aria-keyshortcuts", `${mac ? "Meta" : "Control"}+${index + 1}`)
-                      .attr("data-section", step.section)
-                      .attr("data-active", active ? "true" : undefined)
-                      .class(
-                        `group flex h-9 w-full min-w-0 shrink-0 items-center gap-3 bg-transparent pr-3 pl-8 text-left text-foreground outline-none transition-colors focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring ${active ? "" : "hover:bg-secondary"}`,
-                      );
-                    return (
-                      h.props.controlled
-                        ? link.on("click", NavigationMessage.StageRequested({ index }), {
-                            preventDefault: true,
-                          })
-                        : link
-                    ).children(
-                      h.span
-                        .attr("aria-hidden", "true")
-                        .class("w-7 shrink-0 text-left text-[11px] leading-[14px] tabular-nums")
-                        .children(step.number),
-                      h.span
-                        .class(
-                          `min-w-0 truncate text-sm leading-[18px] ${active ? "font-semibold" : "font-medium"}`,
-                        )
-                        .children(step.label),
-                      hint(String(index + 1)),
+            h.div
+              .attr("data-slot", "app-step-track")
+              .class("flex min-h-0 flex-col gap-1")
+              .children(
+                stages.map((step, index) => {
+                  const active = step.section === h.props.active;
+                  const link = h.a
+                    .key(step.section)
+                    .attr("href", FullstackRoute.print(step.route({ search })))
+                    .attr("aria-current", active ? "page" : undefined)
+                    .attr("aria-keyshortcuts", `${mac ? "Meta" : "Control"}+${index + 1}`)
+                    .attr("data-section", step.section)
+                    .attr("data-active", active ? "true" : undefined)
+                    .attr("data-slot", active ? "app-step-window" : undefined)
+                    .class(
+                      `group flex h-9 w-full min-w-0 shrink-0 items-center gap-3 pr-3 pl-8 text-left text-foreground outline-none transition-colors focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring ${active ? "bg-selected" : "bg-transparent hover:bg-secondary"}`,
                     );
-                  }),
-                ),
-            ),
+                  return (
+                    h.props.controlled
+                      ? link.on("click", NavigationMessage.StageRequested({ index }), {
+                          preventDefault: true,
+                        })
+                      : link
+                  ).children(
+                    h.span
+                      .attr("aria-hidden", "true")
+                      .class("w-7 shrink-0 text-left text-[11px] leading-[14px] tabular-nums")
+                      .children(step.number),
+                    h.span
+                      .class(
+                        `min-w-0 truncate text-sm leading-[18px] ${active ? "font-semibold" : "font-medium"}`,
+                      )
+                      .children(step.label),
+                    hint(String(index + 1)),
+                  );
+                }),
+              ),
             h.div.class("flex h-3 shrink-0 pr-3").children(hint("↓")),
           ),
       );
@@ -287,7 +275,6 @@ export function ProductShell<M, R = never>(
           }),
           ShellSettingsDialog(h, {
             key: "settings",
-            inferenceSlot: HostedInferenceStatus(h, { key: "host-inference", props: {} }),
             productName: "LiSCA",
             triggerVariant: "outline",
           }),

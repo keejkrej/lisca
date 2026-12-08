@@ -116,6 +116,8 @@ export function AlignSelectionRail<M>(h: Html.H<M>, options: AlignSelectionRailO
     class: options.sectionClassName,
     contentClassName: options.sectionContentClassName,
     title: "Selection",
+    description:
+      "Exclude empty, edge, or multi-cell spots before Crop. Turn on Edit to toggle spots directly on the image.",
     children:
       options.sectionAppearance === "rail"
         ? h.div

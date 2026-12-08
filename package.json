@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "bun scripts/dev.ts",
     "dev:mock": "bun scripts/dev-mock.ts",
+    "dev:onboarding": "bun scripts/dev-onboarding.ts",
     "dev:desktop": "pnpm run --filter @lisca/desktop dev",
     "dev:fullstack": "bun apps/server/src/fullstack/main.ts",
     "native:build": "pnpm run --filter @lisca/native build:native",
@@ -23,7 +24,7 @@
     "test:fullstack": "pnpm run --filter @lisca/server test:fullstack",
     "test:ui-parity": "bun apps/server/test-fullstack/ui-parity.ts",
     "test:rust": "cargo test --workspace",
-    "test:scripts": "vp test run scripts/check-native-interface.test.ts scripts/check-release-version.test.ts scripts/lisca-product.test.ts scripts/package-lisca.test.ts scripts/check-rune-pins.test.ts scripts/updater-manifest.test.ts scripts/lisca-dev.test.ts scripts/dev-mock.test.ts scripts/lint-boundaries.test.ts scripts/node-run.test.ts scripts/get-lisca.test.ts --exclude '.deploy/**'",
+    "test:scripts": "vp test run scripts/check-native-interface.test.ts scripts/check-release-version.test.ts scripts/lisca-product.test.ts scripts/package-lisca.test.ts scripts/check-rune-pins.test.ts scripts/updater-manifest.test.ts scripts/lisca-dev.test.ts scripts/dev-mock.test.ts scripts/dev-onboarding.test.ts scripts/lint-boundaries.test.ts scripts/node-run.test.ts scripts/get-lisca.test.ts --exclude '.deploy/**'",
     "typecheck": "pnpm run -r typecheck",
     "typecheck:fullstack": "pnpm run --filter @lisca/server typecheck:fullstack",
     "dist:dry": "node --experimental-strip-types scripts/package-lisca.ts --dry-run"

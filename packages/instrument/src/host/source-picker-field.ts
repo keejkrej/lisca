@@ -155,7 +155,12 @@ const SourcePickerFieldComponent = Html.component({
                   .children(
                     menu
                       .popup(h.div)
-                      .class(cn(DROPDOWN_MENU_CONTENT_CLASS, "w-max min-w-44 max-w-80"))
+                      .class(
+                        cn(
+                          DROPDOWN_MENU_CONTENT_CLASS,
+                          "w-max min-w-44 max-w-80 border-border bg-popover p-1 shadow-md",
+                        ),
+                      )
                       .children(
                         menu.group({ element: h.div, group: "formats" }).children(
                           ...SOURCE_FORMATS.map((format) =>
@@ -164,7 +169,7 @@ const SourcePickerFieldComponent = Html.component({
                                 element: h.div.key(format.key),
                                 value: format.key,
                               })
-                              .class(cn(DROPDOWN_MENU_ITEM_CLASS, "text-[13px]"))
+                              .class(cn(DROPDOWN_MENU_ITEM_CLASS, "gap-3 text-[13px]"))
                               .children(
                                 h.span.class("flex-1 font-medium").children(format.label),
                                 h.span.class("text-muted-foreground text-xs").children(format.hint),

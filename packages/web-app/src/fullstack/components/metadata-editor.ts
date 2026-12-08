@@ -19,11 +19,11 @@ import {
   SourcePickerField,
 } from "@lisca/instrument";
 import { ModalScrim, PanelSection, RailControlStack } from "@lisca/ui/patterns";
+import { FieldHelpButton } from "@lisca/ui/shell";
 import {
   Button,
   Field,
   FieldLabel,
-  FieldTitle,
   Input,
   InputGroup,
   InputGroupAddon,
@@ -289,6 +289,57 @@ export const MetadataEditorNoDeps = Html.component({
         }),
       );
     },
+    ContinueToAlignRequested: ($) => {
+      if ($.model.status === "saving") return $.model;
+      const dirty =
+        invalidPiIntensityThreshold($.model.form) ||
+        formToJson($.model.form) !== $.model.savedJson ||
+        $.model.savedWorkspacePath.trim().length === 0;
+      if (!dirty) {
+        return $.run(
+          Router.push(
+            FullstackRoute,
+            FullstackRoute.Align({ search: { workspace: $.model.savedWorkspacePath } }),
+          ).pipe(Command.asNoop),
+        );
+      }
+      const original = $.model.form;
+      const catalog = inspectedCatalog($.queries.source);
+      const errors: string[] = [];
+      const samples = original.samples.map((sample, index) => {
+        const projected = samplePositionIndices(
+          sample.positions,
+          original.positionIndexVersion,
+          catalog,
+        );
+        if (projected.error !== null) errors.push(`Sample ${index + 1}: ${projected.error}`);
+        return { ...sample, positions: projected.positions };
+      });
+      const form = { ...original, positionIndexVersion: POSITION_INDEX_VERSION, samples };
+      errors.push(...validateForm(form));
+      if (errors.length > 0) {
+        return $.evolve({
+          leaveRoute: null,
+          status: "error",
+          notice: "Metadata needs attention.",
+          errors,
+        });
+      }
+
+      return $.evolve({
+        form,
+        leaveRoute: FullstackRoute.Align({ search: { workspace: form.workspacePath } }),
+        status: "saving",
+        notice: "Saving assay.json…",
+        errors: [],
+      }).run(
+        SaveAssay.make({
+          workspacePath: form.workspacePath,
+          json: formToJson(form),
+          checkDestination: form.workspacePath !== $.model.savedWorkspacePath,
+        }),
+      );
+    },
     OverwriteRequired: ($, { workspacePath, json }) =>
       $.evolve({ status: "idle", notice: "", overwrite: { workspacePath, json } }),
     ConfirmedOverwrite: ($) => {
@@ -312,7 +363,11 @@ export const MetadataEditorNoDeps = Html.component({
 
       if (dirty) return update;
       const leaveRoute = $.model.leaveRoute;
-      if (leaveRoute !== null && leaveRoute._tag !== "NotFound") {
+      if (
+        leaveRoute !== null &&
+        leaveRoute._tag !== "NotFound" &&
+        leaveRoute._tag !== "Onboarding"
+      ) {
         return update.evolve({ leaveRoute: null }).run(
           Router.push(FullstackRoute, {
             ...leaveRoute,
@@ -401,9 +456,23 @@ export const MetadataEditorNoDeps = Html.component({
       catalog === null
         ? `${form.samples.length} sample rows.`
         : formatResolvedPreview(collectAssayPositions({ samples }), catalog);
-    const inputLabel = (label: string, id: string) =>
-      FieldLabel(h, { class: labelClass, for: id }).children(label);
+    const inputLabel = (label: string, id: string, helpFieldId?: string) =>
+      helpFieldId === undefined
+        ? FieldLabel(h, { class: labelClass, for: id }).children(label)
+        : h.div.class("flex items-center gap-1").children(
+            FieldLabel(h, { class: labelClass, for: id }).children(label),
+            FieldHelpButton(h, {
+              key: `help-${helpFieldId}`,
+              props: { topic: "metadata", fieldId: helpFieldId, label },
+            }),
+          );
     const workspacePath = model.savedWorkspacePath || undefined;
+    const skipSegment = form.analysis?.skipSegment ?? false;
+    const dirty =
+      invalidPiIntensityThreshold(form) ||
+      formToJson(form) !== model.savedJson ||
+      model.savedWorkspacePath.trim().length === 0;
+    const continueLabel = dirty ? "Save & Continue to Align" : "Next: Align";
 
     return h.div.class("contents").children(
       ProductShell(h, {
@@ -422,8 +491,18 @@ export const MetadataEditorNoDeps = Html.component({
               disabled: model.status === "saving" || !form.workspacePath.trim(),
               size: "sm",
               type: "button",
+              variant: dirty ? "default" : "outline",
               onPress: MetadataMessage.RequestedSave(),
             }).children(model.status === "saving" ? "Saving…" : "Save"),
+            Button(h, {
+              ariaLabel: continueLabel,
+              class: "relative w-full justify-center",
+              disabled: model.status === "saving" || !form.workspacePath.trim(),
+              size: "sm",
+              type: "button",
+              variant: dirty ? "outline" : "default",
+              onPress: MetadataMessage.ContinueToAlignRequested(),
+            }).children(continueLabel),
             model.notice
               ? h.p
                   .class(model.status === "error" ? "text-destructive" : "text-muted-foreground")
@@ -563,7 +642,11 @@ export const MetadataEditorNoDeps = Html.component({
                   : undefined,
                 form.assayId === ASSAY_TYPE.KILLING_DEATH_REPORTER
                   ? Field(h, { class: fieldClass }).children(
-                      inputLabel("PI intensity threshold", "app-pi-intensity-threshold"),
+                      inputLabel(
+                        "PI intensity threshold",
+                        "app-pi-intensity-threshold",
+                        "pi-threshold",
+                      ),
                       Input(h, {
                         class: inputClass,
                         id: "app-pi-intensity-threshold",
@@ -576,27 +659,50 @@ export const MetadataEditorNoDeps = Html.component({
                   : undefined,
                 assayUsesSkipSegment(form.assayId)
                   ? Field(h, { class: fieldClass }).children(
-                      FieldTitle(h, { class: labelClass }).children("Misc"),
                       h.label
                         .class(
-                          "flex cursor-pointer items-center gap-2.5 text-[13px] leading-[18px]",
+                          "flex cursor-pointer items-start gap-3 border border-border bg-card px-4 py-3",
                         )
+                        .attr("for", "app-skip-segment")
                         .children(
                           h.input
                             .id("app-skip-segment")
                             .attr("name", "skip-segmentation")
                             .attr("type", "checkbox")
-                            .class("size-4 shrink-0")
-                            .checked(form.analysis?.skipSegment ?? false)
+                            .class("mt-0.5 size-4 shrink-0")
+                            .checked(skipSegment)
                             .on("change", ({ checked }) =>
                               MetadataMessage.ChangedSkipSegment({ checked }),
                             ),
-                          h.span.children("Skip segmentation"),
-                        ),
-                      h.p
-                        .class(hintClass)
-                        .children(
-                          "Off (default): segment phase contrast with a local standard-deviation filter and Otsu threshold, then sum fluorescence only inside the cell mask and take background as the median of pixels outside the mask. On: skip the mask, sum the whole crop, and take background as the 10th percentile of the crop. Use this when the mask is unreliable. Double cells are not split—exclude them in Align. Contrast on Align and Annotate is display-only.",
+                          h.span.class("flex min-w-0 flex-1 flex-col gap-1").children(
+                            h.span
+                              .class(
+                                "flex items-center gap-1 text-[13px] font-medium leading-[18px] text-foreground",
+                              )
+                              .children(
+                                "Skip segmentation",
+                                FieldHelpButton(h, {
+                                  key: "help-skip-segmentation",
+                                  props: {
+                                    topic: "metadata",
+                                    fieldId: "skip-segmentation",
+                                    label: "Skip segmentation",
+                                  },
+                                }),
+                              ),
+                            h.span
+                              .class(hintClass)
+                              .children(
+                                skipSegment
+                                  ? "Sums the whole crop and takes background as the 10th percentile. Use when the cell mask is unreliable."
+                                  : "Masks cells from phase contrast, sums fluorescence inside the mask, and takes background as the median outside.",
+                              ),
+                            h.span
+                              .class(hintClass)
+                              .children(
+                                "Double cells aren't split—exclude them in Align. Contrast on Align and Annotate is display-only.",
+                              ),
+                          ),
                         ),
                     )
                   : undefined,
@@ -626,7 +732,7 @@ export const MetadataEditorNoDeps = Html.component({
                   ),
                 h.div.class("grid grid-cols-2 gap-3").children(
                   Field(h, { class: fieldClass }).children(
-                    inputLabel("Segmentation channel", "app-segmentation"),
+                    inputLabel("Segmentation channel", "app-segmentation", "segmentation-channel"),
                     Input(h, {
                       class: inputClass,
                       id: "app-segmentation",
@@ -637,7 +743,7 @@ export const MetadataEditorNoDeps = Html.component({
                     }),
                   ),
                   Field(h, { class: fieldClass }).children(
-                    inputLabel("Signal channel", "app-signal"),
+                    inputLabel("Signal channel", "app-signal", "signal-channel"),
                     Input(h, {
                       class: inputClass,
                       id: "app-signal",
@@ -669,13 +775,21 @@ export const MetadataEditorNoDeps = Html.component({
                     },
                   }),
                 ),
-                Button(h, {
-                  variant: "outline",
-                  size: "sm",
-                  ariaLabel: "Add sample",
-                  class: "self-start",
-                  onPress: MetadataMessage.AddedSample(),
-                }).children("Add sample"),
+                h.div.class("flex flex-wrap items-center justify-between gap-3 pt-2").children(
+                  Button(h, {
+                    variant: "outline",
+                    size: "sm",
+                    ariaLabel: "Add sample",
+                    onPress: MetadataMessage.AddedSample(),
+                  }).children("Add sample"),
+                  Button(h, {
+                    variant: "default",
+                    size: "sm",
+                    ariaLabel: continueLabel,
+                    disabled: model.status === "saving" || !form.workspacePath.trim(),
+                    onPress: MetadataMessage.ContinueToAlignRequested(),
+                  }).children(continueLabel),
+                ),
               ),
           ),
       }),

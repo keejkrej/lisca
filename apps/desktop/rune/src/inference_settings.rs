@@ -200,6 +200,8 @@ impl ProviderName for InferenceHealthV1 {
     }
 }
 
+/// Kept for when label-free settings return to the product surface.
+#[allow(dead_code)]
 pub fn card(s: &InferenceSettingsState, p: Paint, workspace: Option<&str>) -> El {
     let mut card = ui::card(p, "inference-card")
         .child(ui::heading(p, "Label-free inference"))
@@ -298,6 +300,7 @@ pub fn card(s: &InferenceSettingsState, p: Paint, workspace: Option<&str>) -> El
     card
 }
 
+#[allow(dead_code)]
 fn reference_view(s: &InferenceSettingsState, p: Paint, workspace: Option<&str>) -> El {
     let mut section = col().w_full().gap(space::S2)
         .child(ui::section_title(p, "Reference sets"))

@@ -4,10 +4,7 @@
 //! or a pure state transition. There is no second controller here.
 
 use rune::tok::space;
-use rune::{
-    col, el, oklch, row, text, Align, Color, Curve, Easing, El, ScrollSpec, TextStyle, Transition,
-    Tx,
-};
+use rune::{col, el, oklch, row, text, Align, Color, El, ScrollSpec, TextStyle, Transition, Tx};
 
 use crate::{Desktop, Route};
 
@@ -140,10 +137,6 @@ pub fn checkbox_indicator(p: Paint, key: impl Into<String>, checked: bool) -> El
     mark
 }
 
-pub(crate) fn selection_check(p: Paint) -> El {
-    rune::icon(&icons::CHECK, 14.0).color(p.t.text).inert()
-}
-
 pub fn checkbox(p: Paint, key: impl Into<String>, label: impl Into<String>, checked: bool) -> El {
     let key = key.into();
     let label = label.into();
@@ -245,14 +238,12 @@ pub(crate) fn command_hint(key: impl std::fmt::Display) -> String {
     format!("{modifier}{key}")
 }
 
-/// The released stage navigator keeps the current step on the rail's center line.
+/// Stage navigator: fixed list, vertically centered in the rail as one block.
 pub fn navigation(p: Paint, current: Route, modifier_held: bool) -> El {
-    const VIEW_HEIGHT: f32 = 356.0;
     const ROW_HEIGHT: f32 = 36.0;
     const GAP: f32 = 4.0;
-    const CENTERED_ROW: f32 = (VIEW_HEIGHT - ROW_HEIGHT) / 2.0;
-    let step = Route::WORKFLOW.iter().position(|route| *route == current);
     let mut items = col()
+        .key("workflow-track")
         .w_full()
         .gap(GAP)
         .instant_changes()
@@ -281,16 +272,24 @@ pub fn navigation(p: Paint, current: Route, modifier_held: bool) -> El {
             .focusable(true)
             .press_on_return()
             .label(route.title())
-            .shortcut_hint(hint.clone())
+            .shortcut_hint(hint.clone());
+        if selected {
+            item = item.current(rune::Current::Step).child(
+                el().key("workflow-selection-window")
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .fill(p.t.selected_surface)
+                    .inert(),
+            );
+        }
+        item = item
             .child(text(number).font(CONTROL).color(p.t.text).w(40.0))
             .child(
                 text(route.title())
                     .font(TextStyle::new(14.0, if selected { 600.0 } else { 500.0 }).lh(18.0))
                     .color(p.t.text),
             );
-        if selected {
-            item = item.current(rune::Current::Step);
-        }
         if modifier_held {
             item = item.child(el().grow(1.0)).child(
                 text(hint)
@@ -311,33 +310,7 @@ pub fn navigation(p: Paint, current: Route, modifier_held: bool) -> El {
         .justify_center()
         .role("navigation")
         .label("Primary")
-        .child(
-            el().w(RAIL_CONTENT)
-                .h(VIEW_HEIGHT)
-                .child(
-                    el().key("workflow-selection-window")
-                        .w_full()
-                        .h(ROW_HEIGHT)
-                        .absolute(0.0, CENTERED_ROW)
-                        .fill(if step.is_some() {
-                            p.t.selected_surface
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .inert(),
-                )
-                .child(
-                    el().key("workflow-track")
-                        .w_full()
-                        .absolute(0.0, CENTERED_ROW)
-                        .animated_changes()
-                        .transition(Transition::none())
-                        .offset(0.0, -(ROW_HEIGHT + GAP) * step.unwrap_or(0) as f32)
-                        // The web track uses Tailwind's 300 ms ease-in-out.
-                        .offset_motion(Curve::tween(0.3, Easing::cubic(0.4, 0.0, 0.2, 1.0)))
-                        .child(items),
-                ),
-        )
+        .child(el().w(RAIL_CONTENT).child(items))
 }
 
 pub fn rail_section(p: Paint, key: &'static str, title: &'static str) -> El {

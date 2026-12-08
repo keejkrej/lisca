@@ -1,16 +1,18 @@
-import { Command, Component, Router, UiSchema } from "@effect/ui";
+import { Command, Component, Router, Subscription, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { ASSAY_TYPE } from "@lisca/client/app/assay-document";
 import { HostFilePickerDialog } from "@lisca/instrument";
-import { PanelSection, RailControlStack } from "@lisca/ui/patterns";
+import { PanelSection, RailControlStack, RailSectionStack } from "@lisca/ui/patterns";
 import { Button } from "@lisca/ui/primitives";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 
 import { FullstackApi } from "../api";
 import { ChooseAssay } from "../components/choose-assay";
 import { ProductShell } from "../components/product-shell";
+import { UsageGuideDialog } from "../components/usage-guide-dialog";
 import { parentPathOf } from "../metadata";
+import { readOnboardingCompleted } from "../onboarding";
 import { ReadWorkspaceOverview } from "../queries";
 import { FullstackRoute, SelectableAssay } from "../routes";
 
@@ -21,6 +23,8 @@ const WorkspaceMessage = UiSchema.TaggedEnum({
   OpenedAssay: { workspacePath: Schema.String },
   OpenFailed: { reason: Schema.String },
   NewAssay: { assayId: SelectableAssay },
+  OpenOnboarding: {},
+  UsageGuideChanged: { open: Schema.Boolean },
 });
 
 class OpenAssay extends Command.Service<OpenAssay>()("OpenFullstackAssay", {
@@ -57,6 +61,7 @@ export const WorkspacePageNoDeps = Html.component({
   model: Schema.Struct({
     selectedAssay: Schema.NullOr(SelectableAssay),
     pickerOpen: Schema.Boolean,
+    usageGuideOpen: Schema.Boolean,
     opening: Schema.Boolean,
     error: Schema.NullOr(Schema.String),
   }),
@@ -69,7 +74,26 @@ export const WorkspacePageNoDeps = Html.component({
     },
   },
 }).make({
-  init: () => ({ selectedAssay: null, pickerOpen: false, opening: false, error: null }),
+  init: () => ({
+    selectedAssay: null,
+    pickerOpen: false,
+    usageGuideOpen: false,
+    opening: false,
+    error: null,
+  }),
+  subscriptions: ({ props }) => [
+    ...(props.workspacePath === null
+      ? [
+          Subscription.make("workspace-first-launch-onboarding", "check", () =>
+            typeof window !== "undefined" &&
+            window.location.pathname === "/assay" &&
+            !readOnboardingCompleted()
+              ? Stream.make(WorkspaceMessage.OpenOnboarding())
+              : Stream.empty,
+          ),
+        ]
+      : []),
+  ],
   update: {
     AssaySelected: ($, { assayId }) => $.evolve({ selectedAssay: assayId }),
     PickerChanged: ($, { open }) => $.evolve({ pickerOpen: open }),
@@ -89,6 +113,11 @@ export const WorkspacePageNoDeps = Html.component({
           Command.asNoop,
         ),
       ),
+    OpenOnboarding: ($) =>
+      $.evolve({ usageGuideOpen: false }).run(
+        Router.push(FullstackRoute, FullstackRoute.Onboarding({ search: {} })).pipe(Command.asNoop),
+      ),
+    UsageGuideChanged: ($, { open }) => $.evolve({ usageGuideOpen: open }),
   },
   view: (h, model) => {
     const currentAssay = AsyncResult.match(h.queries.report, {
@@ -131,30 +160,76 @@ export const WorkspacePageNoDeps = Html.component({
         active: "workspace",
         workspacePath: h.props.workspacePath ?? undefined,
         contentClass: "max-w-[52rem] items-center justify-center px-4 py-6 md:px-12 md:py-10",
-        right: PanelSection(h, {
-          key: "assay-actions",
-          appearance: "rail",
-          title: "Action",
-          children: RailControlStack(h).children(
-            Button(h, {
-              ariaLabel: "Open existing assay",
-              class: "relative w-full justify-center",
-              disabled: model.opening || model.pickerOpen,
-              size: "sm",
-              type: "button",
-              variant: "outline",
-              onPress: WorkspaceMessage.PickerChanged({ open: true }),
-            }).children(model.opening ? "Opening…" : "Open"),
-            Button(h, {
-              class: "relative w-full justify-center",
-              disabled: model.opening,
-              size: "sm",
-              type: "button",
-              onPress: WorkspaceMessage.NewAssay({ assayId: selected }),
-            }).children("New"),
-            workspaceStatus,
-          ),
-        }),
+        right: RailSectionStack(h).children(
+          PanelSection(h, {
+            key: "assay-actions",
+            appearance: "rail",
+            title: "Action",
+            children: RailControlStack(h).children(
+              Button(h, {
+                ariaLabel: "Open existing assay",
+                class: "relative w-full justify-center",
+                disabled: model.opening || model.pickerOpen,
+                size: "sm",
+                type: "button",
+                variant: "outline",
+                onPress: WorkspaceMessage.PickerChanged({ open: true }),
+              }).children(model.opening ? "Opening…" : "Open"),
+              Button(h, {
+                class: "relative w-full justify-center",
+                disabled: model.opening,
+                size: "sm",
+                type: "button",
+                onPress: WorkspaceMessage.NewAssay({ assayId: selected }),
+              }).children("New"),
+              workspaceStatus,
+            ),
+          }),
+          PanelSection(h, {
+            key: "assay-resources",
+            appearance: "rail",
+            title: "Resources",
+            description: "Need another single-cell readout or experimental workflow?",
+            children: RailControlStack(h).children(
+              Button(h, {
+                class: "relative w-full justify-center",
+                disabled: model.opening,
+                size: "sm",
+                type: "button",
+                variant: "outline",
+                onPress: WorkspaceMessage.OpenOnboarding(),
+              })
+                .attr("data-testid", "assay-getting-started")
+                .children("Getting started"),
+              Button(h, {
+                class: "relative w-full justify-center",
+                disabled: model.opening,
+                size: "sm",
+                type: "button",
+                variant: "outline",
+                onPress: WorkspaceMessage.UsageGuideChanged({ open: true }),
+              })
+                .attr("data-testid", "assay-usage-guide")
+                .children("Usage guide"),
+              h.a
+                .class(
+                  "flex h-8 w-full items-center justify-center rounded-none border border-border px-2.5 text-xs font-medium text-foreground hover:bg-muted",
+                )
+                .attr("href", "https://keejkrej.github.io/lisca/")
+                .attr("target", "_blank")
+                .attr("rel", "noopener noreferrer")
+                .children("Full documentation"),
+              h.a
+                .class(
+                  "flex h-8 w-full items-center justify-center rounded-none border border-border px-2.5 text-xs font-medium text-foreground hover:bg-muted",
+                )
+                .attr("href", "https://github.com/keejkrej/lisca/issues/new")
+                .attr("target", "_blank")
+                .attr("rel", "noopener noreferrer")
+                .children("Help us improve LiSCA"),
+            ),
+          }),
+        ),
         children: [
           model.error === null
             ? undefined
@@ -168,6 +243,11 @@ export const WorkspacePageNoDeps = Html.component({
             onEmit: { Selected: (selection) => WorkspaceMessage.AssaySelected(selection) },
           }),
         ],
+      }),
+      UsageGuideDialog(h, {
+        open: model.usageGuideOpen,
+        onClose: WorkspaceMessage.UsageGuideChanged({ open: false }),
+        onStartOnboarding: WorkspaceMessage.OpenOnboarding(),
       }),
       HostFilePickerDialog(h, {
         key: "assay-file-picker",

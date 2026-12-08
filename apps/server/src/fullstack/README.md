@@ -11,6 +11,7 @@ same `@lisca/web-app` root and `FullstackApi` port.
 | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
 | `/`                                                                                | Redirects to the workspace/assay stage                           |
 | `/assay?workspace=<path>`                                                          | Workspace overview and stage entry                               |
+| `/onboarding` / `/onboarding?preview=<step>`                                       | Capability tour (field → assays → explain → workflow → paper)    |
 | `/metadata?workspace=<path>`                                                       | Hydrated Metadata editor                                         |
 | `/align?workspace=<path>`                                                          | Align stage                                                      |
 | `/annotate?workspace=<path>`                                                       | Annotate stage                                                   |

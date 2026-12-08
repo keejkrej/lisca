@@ -25,6 +25,7 @@ import {
   setAlignDriftDelta,
   upsertAlignDriftKeyframe,
   contrastForFrameChange,
+  computeAutoContrast,
   type FrameResult,
 } from "@lisca/utils";
 import { ASSAY_TYPE } from "@lisca/client/app/assay-document";
@@ -63,6 +64,7 @@ import {
   FrameNavigation,
 } from "../instrument";
 import { ReadAssayDocument, ReadSourceInspection } from "../queries";
+import { IdleAlignRailHostView } from "../components/idle-stage-shell";
 import { ProductExpertMode, ProductShell } from "../components/product-shell";
 import { FullstackRoute } from "../routes";
 import { guardUnsavedEdits } from "../unsaved-edits";
@@ -83,11 +85,15 @@ import {
   type SourceInspection,
 } from "../types";
 
+const ContrastWindowSchema = Schema.Struct({ min: Schema.Number, max: Schema.Number });
+
 const AlignModelSchema = Schema.Struct({
   pos: Schema.Number,
   channel: Schema.Number,
   time: Schema.Number,
   z: Schema.Number,
+  contrastLocked: Schema.Boolean,
+  contrast: Schema.NullOr(ContrastWindowSchema),
 });
 
 const AlignmentSnapshotSchema = Schema.Struct({
@@ -107,6 +113,10 @@ const AlignNavigationEvents = UiSchema.TaggedEnum({
   ChannelChanged: { channel: Schema.Number },
   TimeChanged: { time: Schema.Number },
   ZChanged: { z: Schema.Number },
+  ContrastPersisted: {
+    contrast: Schema.NullOr(ContrastWindowSchema),
+    locked: Schema.Boolean,
+  },
 });
 
 const StageModelSchema = Schema.Struct({
@@ -238,18 +248,19 @@ const sourceFromDocument = (
 const frameDisplay = (
   frame: LoadedFrame | null,
   contrast: { min: number; max: number } | null,
-): FrameResult | null =>
-  frame === null
-    ? null
-    : {
-        width: frame.width,
-        height: frame.height,
-        pixels: frame.pixels,
-        pixelType: "uint16",
-        contrastDomain: { min: frame.contrastMin, max: frame.contrastMax },
-        suggestedContrast: { min: frame.contrastMin, max: frame.contrastMax },
-        ...(contrast === null ? {} : { appliedContrast: contrast }),
-      };
+): FrameResult | null => {
+  if (frame === null) return null;
+  const domain = { min: frame.contrastMin, max: frame.contrastMax };
+  return {
+    width: frame.width,
+    height: frame.height,
+    pixels: frame.pixels,
+    pixelType: "uint16",
+    contrastDomain: domain,
+    suggestedContrast: computeAutoContrast(frame.pixels, domain),
+    appliedContrast: contrast ?? domain,
+  };
+};
 
 const sameCoord = (left: AlignPatternCoord, right: AlignPatternCoord) =>
   left.i === right.i && left.j === right.j;
@@ -296,6 +307,8 @@ export const AlignStageNoDeps = Html.component({
     savedInitially: Schema.Boolean,
     cropScopeError: Schema.NullOr(Schema.String),
     cropLatest: Schema.NullOr(CropProgressSchema),
+    initialContrastLocked: Schema.optional(Schema.Boolean),
+    initialContrast: Schema.optional(Schema.NullOr(ContrastWindowSchema)),
   }),
   model: StageModelSchema,
   message: AlignMessage,
@@ -331,8 +344,8 @@ export const AlignStageNoDeps = Html.component({
       spacingZoomLocked: true,
       patternZoomLocked: true,
       manualExclusionEnabled: false,
-      contrastLocked: false,
-      contrast: null,
+      contrastLocked: $.props.initialContrastLocked ?? false,
+      contrast: $.props.initialContrast ?? null,
       cropInspecting: false,
       cropInspectionKey: null,
       cropUnaligned: null,
@@ -368,25 +381,29 @@ export const AlignStageNoDeps = Html.component({
     },
     FrameLoaded: ($, { frame }) => $.evolve({ frame, status: "Frame loaded." }),
     FrameFailed: ($, { reason }) => $.evolve({ status: reason }),
-    ContrastChanged: ($, { contrast }) =>
-      $.evolve({
+    ContrastChanged: ($, { contrast }) => {
+      const locked = contrast !== null;
+      return $.evolve({
         contrast,
-        contrastLocked: contrast !== null,
-        status: "Display contrast changed.",
-      }),
-    ContrastLocked: ($, { locked }) =>
-      $.evolve({
         contrastLocked: locked,
-        // Lock pins the on-screen window; unlock returns to per-frame Auto.
-        contrast: contrastForFrameChange(
-          $.model.contrast,
-          locked,
-          frameDisplay($.model.frame as LoadedFrame | null, $.model.contrast),
-        ),
+        status: "Display contrast changed.",
+      }).emit(AlignNavigationEvents.ContrastPersisted({ contrast, locked }));
+    },
+    ContrastLocked: ($, { locked }) => {
+      const nextContrast = contrastForFrameChange(
+        $.model.contrast,
+        locked,
+        frameDisplay($.model.frame as LoadedFrame | null, $.model.contrast),
+      );
+      return $.evolve({
+        contrastLocked: locked,
+        // Lock pins the on-screen window; unlock returns to each frame's raw domain.
+        contrast: nextContrast,
         status: locked
           ? "Display contrast locked across frames."
           : "Display contrast follows each frame.",
-      }),
+      }).emit(AlignNavigationEvents.ContrastPersisted({ contrast: nextContrast, locked }));
+    },
     GridChanged: ($, { grid }) =>
       $.evolve({ grid: normalizeAlignGridState(grid as AlignGridState) }),
     DetectRequested: ($, { shape }) =>
@@ -1257,6 +1274,8 @@ const AlignWorkspaceNoDeps = Html.component({
       channel: scan.channels[0] ?? 0,
       time: $.props.defaultTime,
       z: scan.zSlices[0] ?? 0,
+      contrastLocked: false,
+      contrast: null,
     };
   },
   update: {
@@ -1266,8 +1285,9 @@ const AlignWorkspaceNoDeps = Html.component({
     SkipSaveRequested: ($) => $.model,
     FrameLoaded: ($) => $.model,
     FrameFailed: ($) => $.model,
-    ContrastChanged: ($) => $.model,
-    ContrastLocked: ($) => $.model,
+    ContrastChanged: ($, { contrast }) => $.evolve({ contrast, contrastLocked: contrast !== null }),
+    ContrastLocked: ($, { locked }) =>
+      $.evolve({ contrastLocked: locked, ...(locked ? {} : { contrast: null }) }),
     GridChanged: ($) => $.model,
     DetectRequested: ($) => $.model,
     Detected: ($) => $.model,
@@ -1345,6 +1365,7 @@ const AlignWorkspaceNoDeps = Html.component({
         active: "align",
         workspacePath: h.props.workspacePath,
         showExpert: true,
+        right: IdleAlignRailHostView(h),
         children:
           states.error === null
             ? h.p.class("p-4 text-sm text-muted-foreground").children("Reading alignment…")
@@ -1367,12 +1388,18 @@ const AlignWorkspaceNoDeps = Html.component({
         savedInitially: savedPositions.includes(model.pos),
         cropScopeError: h.props.cropScopeError,
         cropLatest,
+        initialContrastLocked: model.contrastLocked,
+        initialContrast: model.contrast,
       },
       onEmit: {
         PositionChanged: ({ pos }) => AlignMessage.PositionChanged({ pos }),
         ChannelChanged: ({ channel }) => AlignMessage.ChannelChanged({ channel }),
         TimeChanged: ({ time }) => AlignMessage.TimeChanged({ time }),
         ZChanged: ({ z }) => AlignMessage.ZChanged({ z }),
+        ContrastPersisted: ({ contrast, locked }) =>
+          locked
+            ? AlignMessage.ContrastChanged({ contrast })
+            : AlignMessage.ContrastLocked({ locked: false }),
       },
     });
   },
@@ -1386,6 +1413,8 @@ const AlignStatus = (h: Html.H<never>, workspacePath: string, text: string, erro
   ProductShell(h, {
     active: "align",
     workspacePath,
+    showExpert: true,
+    right: IdleAlignRailHostView(h),
     children: h.p
       .class(error ? "p-4 text-sm text-destructive" : "p-4 text-sm text-muted-foreground")
       .children(text),

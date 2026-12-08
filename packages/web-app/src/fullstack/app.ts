@@ -1,15 +1,16 @@
 import { Command, Component, Head, Router, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
-import { Button } from "@lisca/ui/button";
 import { ShellServerProvider, ShellThemeProvider } from "@lisca/ui/shell";
 import { Schema } from "effect";
 
-import { ProductExpertMode, ProductShell, type ProductSection } from "./components/product-shell";
+import { IdleStageShell } from "./components/idle-stage-shell";
+import { ProductExpertMode, type ProductSection } from "./components/product-shell";
 import { hostControls } from "./host-controls";
 import { AlignPage } from "./pages/align-page";
 import { AnnotatePage } from "./pages/annotate-page";
 import { AnalysisPage } from "./pages/analysis-page";
 import { MetadataPage } from "./pages/metadata-page";
+import { OnboardingPage } from "./pages/onboarding-page";
 import { WorkspacePage } from "./pages/workspace-page";
 import { FullstackRoute } from "./routes";
 
@@ -45,20 +46,14 @@ const FullstackAppRoot = Html.component({
   ],
   head: () => [Head.title("LiSCA")],
   view: (h, { route }) => {
-    const emptyStage = (stage: ProductSection, title: string) =>
-      ProductShell(h, {
+    const emptyStage = (
+      stage: Extract<ProductSection, "align" | "annotate" | "analysis">,
+      title: string,
+    ) =>
+      IdleStageShell(h, {
         active: stage,
-        workspacePath: undefined,
-        contentClass: "h-full items-center justify-center px-6 py-10",
-        children: h.div
-          .class("flex max-w-sm flex-col items-center gap-3 text-center")
-          .children(
-            h.p.class("font-medium text-foreground").children(title),
-            h.p.class("text-sm text-muted-foreground").children("Open an assay to continue."),
-            Button(h, { variant: "outline", size: "sm", onPress: AppMessage.OpenAssay() }).children(
-              "Go to Assay",
-            ),
-          ),
+        title,
+        openAssay: AppMessage.OpenAssay(),
       });
 
     const page = () =>
@@ -85,13 +80,26 @@ const FullstackAppRoot = Html.component({
                 key: `align:${alignRoute.search.workspace}`,
                 props: { workspacePath: alignRoute.search.workspace },
               }),
-        Annotate: (annotateRoute) =>
-          annotateRoute.search.workspace === undefined
-            ? emptyStage("annotate", "No cropped workspace selected")
-            : AnnotatePage(h, {
-                key: `annotate:${annotateRoute.search.workspace}`,
-                props: { workspacePath: annotateRoute.search.workspace },
-              }),
+        Annotate: (annotateRoute) => {
+          if (annotateRoute.search.workspace === undefined) {
+            return emptyStage("annotate", "No cropped workspace selected");
+          }
+          const parseOptionalIndex = (raw: string | undefined): number | undefined => {
+            if (raw === undefined || !/^\d+$/.test(raw.trim())) return undefined;
+            const value = Number(raw.trim());
+            return Number.isSafeInteger(value) ? value : undefined;
+          };
+          const initialPos = parseOptionalIndex(annotateRoute.search.pos);
+          const initialRoi = parseOptionalIndex(annotateRoute.search.roi);
+          return AnnotatePage(h, {
+            key: `annotate:${annotateRoute.search.workspace}:${initialPos ?? ""}:${initialRoi ?? ""}`,
+            props: {
+              workspacePath: annotateRoute.search.workspace,
+              ...(initialPos === undefined ? {} : { initialPos }),
+              ...(initialRoi === undefined ? {} : { initialRoi }),
+            },
+          });
+        },
         Analysis: (analysisRoute) =>
           analysisRoute.search.workspace === undefined
             ? emptyStage("analysis", "No workspace selected for analysis")
@@ -99,6 +107,14 @@ const FullstackAppRoot = Html.component({
                 key: `analysis:${analysisRoute.search.workspace}`,
                 props: { workspacePath: analysisRoute.search.workspace },
               }),
+        Onboarding: (onboardingRoute) =>
+          OnboardingPage(h, {
+            key: `onboarding:${onboardingRoute.search.preview ?? "tour"}`,
+            props:
+              onboardingRoute.search.preview === undefined
+                ? {}
+                : { preview: onboardingRoute.search.preview },
+          }),
         NotFound: () => h.main.class("mx-auto max-w-[52rem] p-8").children(h.h1("Page not found")),
       });
 

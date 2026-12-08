@@ -15,7 +15,10 @@ export const PRODUCT_ROUTES = {
   align: "/align",
   annotate: "/annotate",
   analysis: "/analysis",
+  onboarding: "/onboarding",
 } as const;
+
+const onboardingPreview = Schema.Literals(["field", "assays", "paper"]);
 
 /** Every browser transport endpoint lives below this one prefix. */
 export const API_PREFIX = "/api";
@@ -34,8 +37,17 @@ export const FullstackRoute = Route.union(
       search: { ...search, assay: Schema.optional(SelectableAssay) },
     }),
     Align: Route.make(PRODUCT_ROUTES.align, { search }),
-    Annotate: Route.make(PRODUCT_ROUTES.annotate, { search }),
+    Annotate: Route.make(PRODUCT_ROUTES.annotate, {
+      search: {
+        ...search,
+        pos: Schema.optional(Schema.String),
+        roi: Schema.optional(Schema.String),
+      },
+    }),
     Analysis: Route.make(PRODUCT_ROUTES.analysis, { search }),
+    Onboarding: Route.make(PRODUCT_ROUTES.onboarding, {
+      search: { preview: Schema.optional(onboardingPreview) },
+    }),
     NotFound: Route.make("/*"),
   },
   Route.redirect("/", () => ({ _tag: "Workspace", params: {}, search: {} })),

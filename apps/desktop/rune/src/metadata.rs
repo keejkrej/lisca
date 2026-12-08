@@ -392,6 +392,7 @@ pub struct MetadataState {
     pub saving: bool,
     pub error: Option<String>,
     pub saved: Option<SaveAssayResultV2>,
+    pub continue_after_save: bool,
     pub load_token: u64,
     pub save_token: u64,
     /// Monotonic edit counter and the revision/text captured when the current
@@ -1024,9 +1025,19 @@ fn structured(s: &MetadataState, form: &MetadataForm, p: Paint) -> El {
         let skip = form.document["analysis"]["skipSegment"]
             .as_bool()
             .unwrap_or(false);
+        let skip_summary = if skip {
+            "Sums the whole crop and takes background as the 10th percentile. Use when the cell mask is unreliable."
+        } else {
+            "Masks cells from phase contrast, sums fluorescence inside the mask, and takes background as the median outside."
+        };
         contents.child(
-            col().w_full().gap(space::S2)
-                .child(ui::body(p, "Misc"))
+            col()
+                .key("metadata-skip-segment-card")
+                .w_full()
+                .gap(space::S2)
+                .padding(12.0)
+                .border(1.0, p.t.card_border)
+                .fill(p.t.layer)
                 .child(ui::press_if(
                     true,
                     row().key("metadata-skip-segment").w_full().gap(10.0).center_y()
@@ -1038,7 +1049,11 @@ fn structured(s: &MetadataState, form: &MetadataForm, p: Paint) -> El {
                         .child(ui::body(p, "Skip segmentation")),
                     |s, _| s.metadata.toggle_skip_segment(),
                 ))
-                .child(ui::dim(p, "Off: Otsu cell mask from phase contrast; fluorescence summed inside the mask; background is the median outside the mask. On: full crop and 10th-percentile background. Double cells are not split—exclude them in Align. Contrast is display-only.")),
+                .child(ui::dim(p, skip_summary))
+                .child(ui::dim(
+                    p,
+                    "Double cells aren't split—exclude them in Align. Contrast on Align and Annotate is display-only.",
+                )),
         )
     } else {
         contents
@@ -1053,7 +1068,15 @@ fn structured(s: &MetadataState, form: &MetadataForm, p: Paint) -> El {
             "Group positions into Samples and select the channels used for analysis.",
         ))
         .child(input(form, Field::Segmentation, p))
-        .child(input(form, Field::Signal, p));
+        .child(ui::dim(
+            p,
+            "Brightfield or phase-contrast channel used to locate the cell mask.",
+        ))
+        .child(input(form, Field::Signal, p))
+        .child(ui::dim(
+            p,
+            "Fluorescence reporter or particle channel quantified inside each ROI.",
+        ));
     let inspection = s.position_inspection();
     let catalog = inspection
         .and_then(|scan| scan.result.as_ref())
@@ -1194,14 +1217,27 @@ fn view(s: &MetadataState, p: Paint, workspace: bool) -> El {
 }
 
 fn actions(s: &MetadataState, p: Paint, workspace: bool) -> El {
-    ui::rail_section(p, "metadata-actions-section", "Action").child(ui::press_if(
-        s.can_save(workspace),
-        ui::button(p, "metadata-save", "Save", !s.saving, true)
-            .w_full()
-            .shortcut_hint(ui::command_hint("S"))
-            .center(),
-        |s, _| s.save_metadata(),
-    ))
+    let continue_label = if s.dirty {
+        "Save & Continue to Align"
+    } else {
+        "Next: Align"
+    };
+    ui::rail_section(p, "metadata-actions-section", "Action")
+        .child(ui::press_if(
+            s.can_save(workspace),
+            ui::button(p, "metadata-save", "Save", !s.saving, true)
+                .w_full()
+                .shortcut_hint(ui::command_hint("S"))
+                .center(),
+            |s, _| s.save_metadata(),
+        ))
+        .child(ui::press_if(
+            workspace && !s.saving && (!s.dirty || s.can_save(workspace)),
+            ui::button(p, "metadata-continue", continue_label, !s.saving, !s.dirty)
+                .w_full()
+                .center(),
+            |s, _| s.continue_metadata_to_align(),
+        ))
 }
 
 fn editor_controls(s: &MetadataState, p: Paint) -> El {

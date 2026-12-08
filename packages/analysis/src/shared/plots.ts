@@ -112,31 +112,31 @@ export function resultSectionInstruction(
 ): string {
   if (section === "traces") {
     if (assay === "lnp-binding") {
-      return "Spot count and spot intensity for each cell. Shared y uses one scale across samples. Background is the fitted spot offset; intensity is the amplitude sum from Picasso (not a full-field polynomial).";
+      return "Spot count and spot intensity for each cell from raw pixel data (viewer contrast never affects results). Background is the fitted spot offset; intensity is the amplitude sum from Picasso. Shared y uses one scale across samples.";
     }
     if (assay === "killing-engagement") {
-      return "Integer engager counts per cell (Otsu tumour mask, median+8σ T-cell threshold, watershed split, 7–13 px size filter). Shared y uses one scale across samples; summary means may be fractional.";
+      return "Integer engager counts per cell (T-cells inside each ROI square; Otsu tumour mask, median+8σ T-cell threshold, watershed split, 7–13 px size filter; measures exposure, not contact points). Shared y uses one scale across samples.";
     }
     return assay === "killing-death-reporter"
-      ? "Background-corrected PI fluorescence for each cell (10th percentile of the crop per frame). Shared y uses one scale across samples."
-      : "Background-corrected intensity for each cell (mask median outside the cell, or 10th-percentile crop when Skip segmentation is on). Shared y uses one scale across samples.";
+      ? "Background-corrected PI fluorescence per cell from raw pixels (viewer contrast never affects results; per-frame 10th-percentile crop background is subtracted). Shared y uses one scale across samples."
+      : "Background-corrected intensity per cell from raw pixels (viewer contrast never affects results; subtracts median intensity outside the Otsu cell mask, or 10th-percentile crop when Skip segmentation is on). Shared y uses one scale across samples.";
   }
   if (section === "traces-summary") {
     if (assay === "lnp-binding") {
-      return "Mean, median, and interquartile range of spot counts and spot intensity for each sample.";
+      return "Shaded band = interquartile range (IQR, 25th–75th percentile), solid line = median, dashed line = mean of spot counts and spot intensity per sample.";
     }
     if (assay === "killing-engagement") {
-      return "Mean, median, and interquartile range of engager counts for each sample. Per-cell counts are integers; means can be fractional.";
+      return "Shaded band = IQR (25th–75th percentile), solid line = median, dashed line = mean. Because each cell's count is an integer (0, 1, 2…), the median is often 0 or 1 while the mean is fractional.";
     }
     return assay === "killing-death-reporter"
-      ? "Mean, median, and interquartile range of fluorescence for each sample."
-      : "Mean, median, and interquartile range of intensity for each sample.";
+      ? "Shaded band = interquartile range (IQR, 25th–75th percentile), solid line = median, dashed line = mean of corrected PI fluorescence per sample."
+      : "Shaded band = interquartile range (IQR, 25th–75th percentile), solid line = median, dashed line = mean of corrected intensity per sample.";
   }
   if (section === "viability") {
-    return "Automatic step-detector survival curve, viable counts, and death times. Set a PI intensity threshold in Metadata and rerun Analysis for frame-by-frame dead and alive counts.";
+    return "Automatic step-detector survival curve, viable counts, and death times from raw PI traces. Set a PI intensity threshold in Metadata and rerun Analysis for frame-by-frame dead and alive counts.";
   }
   if (section === "area") {
-    return "Mask area (cell pixels) for each cell. Shared y uses one scale across samples. Large area often means double cells—exclude those ROIs in Align before Crop.";
+    return "Total segmented cell area (pixels) inside each ROI from automatic Otsu phase-contrast segmentation—not the full crop area. Segmentation does not separate touching cells; exclude multi-cell spots in Align before Crop or set Max mask area in Metadata.";
   }
   if (section === "traces-fit") {
     return "Simple translation–degradation overview (Müller 2024 Eq. 3 with β=0, no maturation). For another ODE, fit the corrected column in results/<sample>/traces.xlsx yourself. Shared y uses one scale across samples.";
