@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   ONBOARDING_STORAGE_KEY,
@@ -20,6 +20,8 @@ import { ASSAY_TYPE } from "@lisca/client/app/assay-document";
 
 describe("onboarding helpers", () => {
   afterEach(() => {
+    vi.restoreAllMocks();
+    writeOnboardingCompleted(false);
     localStorage.removeItem(ONBOARDING_STORAGE_KEY);
   });
 
@@ -45,6 +47,15 @@ describe("onboarding helpers", () => {
     expect(readOnboardingCompleted()).toBe(true);
     writeOnboardingCompleted(false);
     expect(readOnboardingCompleted()).toBe(false);
+  });
+
+  it("remembers completion in memory when localStorage writes throw", () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    expect(readOnboardingCompleted()).toBe(false);
+    writeOnboardingCompleted(true);
+    expect(readOnboardingCompleted()).toBe(true);
   });
 });
 

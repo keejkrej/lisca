@@ -42,22 +42,28 @@ export function isOnboardingStep(value: string | undefined | null): value is Onb
   return ONBOARDING_STEPS.some((step) => step === value);
 }
 
+let sessionFallbackCompleted = false;
+
 export function readOnboardingCompleted(): boolean {
-  if (typeof localStorage === "undefined") return false;
-  try {
-    return localStorage.getItem(ONBOARDING_STORAGE_KEY) === "1";
-  } catch {
-    return false;
+  if (typeof localStorage !== "undefined") {
+    try {
+      if (localStorage.getItem(ONBOARDING_STORAGE_KEY) === "1") return true;
+    } catch {
+      return sessionFallbackCompleted;
+    }
   }
+  return sessionFallbackCompleted;
 }
 
 export function writeOnboardingCompleted(completed = true): void {
+  sessionFallbackCompleted = completed;
   if (typeof localStorage === "undefined") return;
   try {
     if (completed) localStorage.setItem(ONBOARDING_STORAGE_KEY, "1");
     else localStorage.removeItem(ONBOARDING_STORAGE_KEY);
+    sessionFallbackCompleted = false;
   } catch {
-    // private mode / blocked storage — tour still works for this session
+    // private mode / blocked storage — keep in-memory completion for this session
   }
 }
 

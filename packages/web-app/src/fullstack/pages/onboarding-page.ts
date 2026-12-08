@@ -356,7 +356,7 @@ export const OnboardingPage = Html.component({
       .attr("data-onboarding-step", model.step)
       .attr("data-onboarding-field", field.id)
       .attr("data-onboarding-assay", activeAssayId)
-      .class("flex min-h-full w-full flex-col bg-stage text-foreground")
+      .class("flex h-full w-full flex-col overflow-hidden bg-stage text-foreground")
       .children(
         h.header
           .class(
@@ -410,62 +410,60 @@ export const OnboardingPage = Html.component({
               }).children(preview ? "Exit preview" : "Skip"),
             ),
           ),
-        h.main
-          .class("flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-10")
-          .children(
-            h.div.class("flex w-full max-w-[760px] flex-col gap-7").children(
-              h.div
-                .class("flex flex-col gap-2 text-center")
-                .children(
-                  h.p
-                    .class(
-                      "font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground",
-                    )
-                    .children(copy.eyebrow),
-                  h.h1
-                    .class("text-3xl font-semibold leading-9 tracking-[-0.02em] text-foreground")
-                    .children(copy.title),
-                  h.p
-                    .class("mx-auto max-w-xl text-sm leading-6 text-muted-foreground")
-                    .children(copy.lead),
-                ),
-              renderStepContent(),
-              h.div
-                .class(
-                  "flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5",
-                )
-                .children(
-                  Button(h, {
-                    disabled: !canBack,
-                    size: "sm",
-                    type: "button",
-                    variant: "outline",
-                    onPress: OnboardingMessage.Backed(),
-                  }).children("Back"),
-                  h.div.class("flex flex-wrap items-center gap-2").children(
-                    isLast
-                      ? [
-                          Button(h, {
-                            size: "sm",
-                            type: "button",
-                            variant: "outline",
-                            onPress: OnboardingMessage.Finished(),
-                          }).children(copy.action),
-                          Button(h, {
-                            size: "sm",
-                            type: "button",
-                            onPress: OnboardingMessage.UseAssay(),
-                          }).children(`Start ${assayGuide.title}`),
-                        ]
-                      : Button(h, {
+        h.main.class("flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-10").children(
+          h.div.class("mx-auto my-auto flex w-full max-w-[760px] flex-col gap-7").children(
+            h.div
+              .class("flex flex-col gap-2 text-center")
+              .children(
+                h.p
+                  .class(
+                    "font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground",
+                  )
+                  .children(copy.eyebrow),
+                h.h1
+                  .class("text-3xl font-semibold leading-9 tracking-[-0.02em] text-foreground")
+                  .children(copy.title),
+                h.p
+                  .class("mx-auto max-w-xl text-sm leading-6 text-muted-foreground")
+                  .children(copy.lead),
+              ),
+            renderStepContent(),
+            h.div
+              .class(
+                "flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5",
+              )
+              .children(
+                Button(h, {
+                  disabled: !canBack,
+                  size: "sm",
+                  type: "button",
+                  variant: "outline",
+                  onPress: OnboardingMessage.Backed(),
+                }).children("Back"),
+                h.div.class("flex flex-wrap items-center gap-2").children(
+                  isLast
+                    ? [
+                        Button(h, {
                           size: "sm",
                           type: "button",
-                          onPress: primaryAction,
+                          variant: "outline",
+                          onPress: OnboardingMessage.Finished(),
                         }).children(copy.action),
-                  ),
+                        Button(h, {
+                          size: "sm",
+                          type: "button",
+                          onPress: OnboardingMessage.UseAssay(),
+                        }).children(`Start ${assayGuide.title}`),
+                      ]
+                    : Button(h, {
+                        size: "sm",
+                        type: "button",
+                        onPress: primaryAction,
+                      }).children(copy.action),
                 ),
-            ),
+              ),
           ),
+        ),
       );
   },
 });
