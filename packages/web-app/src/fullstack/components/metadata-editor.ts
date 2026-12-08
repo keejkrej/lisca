@@ -74,6 +74,7 @@ const EditorModel = Schema.Struct({
   overwrite: Schema.NullOr(Schema.Struct({ workspacePath: Schema.String, json: Schema.String })),
   leaveRoute: Schema.NullOr(FullstackRoute),
   leaveApproved: Schema.Boolean,
+  continueToAlign: Schema.Boolean,
   nextSample: Schema.Number,
 });
 
@@ -153,6 +154,7 @@ export const MetadataEditorNoDeps = Html.component({
       overwrite: null,
       leaveRoute: null,
       leaveApproved: false,
+      continueToAlign: false,
       nextSample: form.samples.length,
     };
   },
@@ -278,10 +280,21 @@ export const MetadataEditorNoDeps = Html.component({
       const form = { ...original, positionIndexVersion: POSITION_INDEX_VERSION, samples };
       errors.push(...validateForm(form));
       if (errors.length > 0) {
-        return $.evolve({ status: "error", notice: "Metadata needs attention.", errors });
+        return $.evolve({
+          continueToAlign: false,
+          status: "error",
+          notice: "Metadata needs attention.",
+          errors,
+        });
       }
 
-      return $.evolve({ form, status: "saving", notice: "Saving assay.json…", errors: [] }).run(
+      return $.evolve({
+        form,
+        continueToAlign: false,
+        status: "saving",
+        notice: "Saving assay.json…",
+        errors: [],
+      }).run(
         SaveAssay.make({
           workspacePath: form.workspacePath,
           json: formToJson(form),
@@ -319,7 +332,7 @@ export const MetadataEditorNoDeps = Html.component({
       errors.push(...validateForm(form));
       if (errors.length > 0) {
         return $.evolve({
-          leaveRoute: null,
+          continueToAlign: false,
           status: "error",
           notice: "Metadata needs attention.",
           errors,
@@ -328,7 +341,7 @@ export const MetadataEditorNoDeps = Html.component({
 
       return $.evolve({
         form,
-        leaveRoute: FullstackRoute.Align({ search: { workspace: form.workspacePath } }),
+        continueToAlign: true,
         status: "saving",
         notice: "Saving assay.json…",
         errors: [],
@@ -350,18 +363,27 @@ export const MetadataEditorNoDeps = Html.component({
             SaveAssay.make({ ...overwrite, checkDestination: false }),
           );
     },
-    CancelledOverwrite: ($) => $.evolve({ overwrite: null }),
+    CancelledOverwrite: ($) => $.evolve({ overwrite: null, continueToAlign: false }),
     SavedAssay: ($, { document: { path, json } }) => {
       const dirty = invalidPiIntensityThreshold($.model.form) || formToJson($.model.form) !== json;
+      const shouldContinueToAlign = $.model.continueToAlign;
       const update = $.evolve({
         status: "saved",
         notice: dirty ? "Saved assay.json. There are newer unsaved edits." : "Saved assay.json.",
         savedJson: json,
         savedWorkspacePath: path,
+        continueToAlign: false,
         errors: [],
       });
 
       if (dirty) return update;
+      if (shouldContinueToAlign) {
+        return update.run(
+          Router.push(FullstackRoute, FullstackRoute.Align({ search: { workspace: path } })).pipe(
+            Command.asNoop,
+          ),
+        );
+      }
       const leaveRoute = $.model.leaveRoute;
       if (
         leaveRoute !== null &&
@@ -385,7 +407,8 @@ export const MetadataEditorNoDeps = Html.component({
             ).pipe(Command.asNoop),
           );
     },
-    FailedSave: ($, { reason }) => $.evolve({ status: "error", notice: reason, errors: [] }),
+    FailedSave: ($, { reason }) =>
+      $.evolve({ status: "error", notice: reason, errors: [], continueToAlign: false }),
     LeaveRequested: ($, { route }) =>
       !invalidPiIntensityThreshold($.model.form) &&
       formToJson($.model.form) === $.model.savedJson &&

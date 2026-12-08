@@ -355,7 +355,7 @@ export const ShellHelpDialog = Html.component({
   subscriptions: ({ props }) => [
     Subscription.make(
       `quick-guide-field-listener:${props.topic}`,
-      Stream.callback<typeof HelpDialogMessage.Type, never, never>((queue) => {
+      Stream.callback<typeof HelpDialogMessage.Type>((queue) => {
         if (typeof window === "undefined") return Effect.void;
         const handler = (event: Event) => {
           const detail = (event as CustomEvent<{ topic?: string; fieldId?: string }>).detail;
@@ -363,9 +363,11 @@ export const ShellHelpDialog = Html.component({
           Queue.offerUnsafe(queue, HelpDialogMessage.Opened({ fieldId: detail.fieldId ?? null }));
         };
         window.addEventListener(OPEN_QUICK_GUIDE_EVENT, handler);
-        return Effect.sync(() => {
-          window.removeEventListener(OPEN_QUICK_GUIDE_EVENT, handler);
-        });
+        return Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            window.removeEventListener(OPEN_QUICK_GUIDE_EVENT, handler);
+          }),
+        );
       }),
     ),
   ],
