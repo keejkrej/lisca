@@ -1,7 +1,7 @@
 import { UiSchema } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { Html as HtmlRuntime } from "@effect/ui/html";
-import { buildAnnotationToolActions } from "@lisca/instrument";
+import { RoiFrameNavigation } from "@lisca/instrument";
 import { createDefaultAlignGrid } from "@lisca/utils";
 import { Button } from "@lisca/ui/button";
 import { PanelSection, RailControlStack, RailSectionStack } from "@lisca/ui/patterns";
@@ -13,16 +13,16 @@ import {
   AlignSelectionRail,
   AlignToolSection,
   AnnotationControlRail,
-  AnnotationToolGrid,
   ContrastControl,
   FrameNavigation,
 } from "../instrument";
-import { ProductShell, type ProductSection } from "./product-shell";
+import { ProductExpertMode, ProductShell } from "./product-shell";
+import { noAssay, StageMessage } from "./stage-message";
 
 const idleGrid = createDefaultAlignGrid();
 
 /** Full Align instrument rail with every control present but inactive. */
-export function idleAlignRail<M>(h: Html.H<M>, noop: M) {
+export function idleAlignRail<M>(h: Html.H<M>, noop: M, expert = false) {
   const ignore = (_?: unknown) => noop;
   return RailSectionStack(h, {
     class:
@@ -30,6 +30,31 @@ export function idleAlignRail<M>(h: Html.H<M>, noop: M) {
   }).children(
     FrameNavigation(h, {
       key: "align-navigation",
+      position: expert
+        ? {
+            value: 0,
+            options: [],
+            disabled: true,
+            onChange: ignore,
+            onPrevious: noop,
+            onNext: noop,
+            previousDisabled: true,
+            nextDisabled: true,
+          }
+        : undefined,
+      zPlane: expert
+        ? {
+            value: 0,
+            min: 0,
+            max: 0,
+            step: 1,
+            disabled: true,
+            onPrevious: noop,
+            onNext: noop,
+            previousDisabled: true,
+            nextDisabled: true,
+          }
+        : undefined,
       channel: {
         value: 0,
         options: [],
@@ -62,28 +87,32 @@ export function idleAlignRail<M>(h: Html.H<M>, noop: M) {
       onContrastChange: ignore,
       onContrastLockedChange: ignore,
     }),
-    AlignGridRail(h, {
-      key: "align-geometry",
-      grid: idleGrid,
-      disabled: true,
-      sectionAppearance: "rail",
-      railPart: "geometry",
-      onGridChange: ignore,
-    }),
-    AlignDriftRail(h, {
-      key: "align-drift",
-      drift: null,
-      time: 0,
-      times: [],
-      frame: null,
-      assayDefaultTime: null,
-      disabled: true,
-      onDeltaChange: ignore,
-      onSetKeyframe: noop,
-      onClearKeyframe: noop,
-      onClearDrift: noop,
-      onSetReference: noop,
-    }),
+    expert
+      ? AlignGridRail(h, {
+          key: "align-geometry",
+          grid: idleGrid,
+          disabled: true,
+          sectionAppearance: "rail",
+          railPart: "geometry",
+          onGridChange: ignore,
+        })
+      : undefined,
+    expert
+      ? AlignDriftRail(h, {
+          key: "align-drift",
+          drift: null,
+          time: 0,
+          times: [],
+          frame: null,
+          assayDefaultTime: null,
+          disabled: true,
+          onDeltaChange: ignore,
+          onSetKeyframe: noop,
+          onClearKeyframe: noop,
+          onClearDrift: noop,
+          onSetReference: noop,
+        })
+      : undefined,
     AlignGridRail(h, {
       key: "align-grid",
       grid: idleGrid,
@@ -95,8 +124,8 @@ export function idleAlignRail<M>(h: Html.H<M>, noop: M) {
     AlignToolSection(h, {
       key: "align-tools",
       mode: "pan",
-      spacingZoomLocked: false,
-      patternZoomLocked: false,
+      spacingZoomLocked: true,
+      patternZoomLocked: true,
       placement: "rail",
       shortcutsEnabled: false,
       onModeChange: ignore,
@@ -163,7 +192,7 @@ export function idleAlignRail<M>(h: Html.H<M>, noop: M) {
 }
 
 /** Annotate instrument rail with navigation, controls, and actions inactive. */
-export function idleAnnotateRail<M>(h: Html.H<M>, noop: M) {
+export function idleAnnotateRail<M>(h: Html.H<M>, noop: M, expert = false) {
   const ignore = (_?: unknown) => noop;
   const emptyAnnotation = {
     current: { classificationLabelId: null as string | null, mask: new Uint8Array() },
@@ -176,29 +205,13 @@ export function idleAnnotateRail<M>(h: Html.H<M>, noop: M) {
     commit: (_value: { classificationLabelId: string | null; mask: Uint8Array }) => noop,
   };
   return RailSectionStack(h).children(
-    FrameNavigation(h, {
+    RoiFrameNavigation(h, {
       key: "annotate-navigation",
-      channel: {
-        value: 0,
-        options: [],
-        disabled: true,
-        onChange: ignore,
-        onPrevious: noop,
-        onNext: noop,
-        previousDisabled: true,
-        nextDisabled: true,
-      },
-      frame: {
-        value: 0,
-        min: 0,
-        max: 0,
-        step: 1,
-        disabled: true,
-        onPrevious: noop,
-        onNext: noop,
-        previousDisabled: true,
-        nextDisabled: true,
-      },
+      standard: !expert,
+      scan: null,
+      position: null,
+      selection: { pos: 0, roi: 0, channel: 0, timeIndex: 0, zIndex: 0 },
+      onSelectionChange: ignore,
       sectionAppearance: "rail",
     }),
     ContrastControl(h, {
@@ -213,9 +226,9 @@ export function idleAnnotateRail<M>(h: Html.H<M>, noop: M) {
     AnnotationControlRail(h, {
       key: "annotate-controls",
       labels: [],
-      mode: "segmentation",
-      overlayOpacity: 0.45,
-      brushSize: 12,
+      mode: "classification",
+      overlayOpacity: 0.35,
+      brushSize: 4,
       activeLabelId: null,
       annotation: emptyAnnotation,
       canEdit: false,
@@ -227,10 +240,6 @@ export function idleAnnotateRail<M>(h: Html.H<M>, noop: M) {
       setActiveLabelId: ignore,
       openLabelDialog: noop,
       sectionAppearance: "rail",
-      insertAfterMode: AnnotationToolGrid(h, {
-        canEditTools: false,
-        toolActions: buildAnnotationToolActions("brush", ignore, true),
-      }),
     }),
     PanelSection(h, {
       key: "annotate-actions",
@@ -266,49 +275,74 @@ export function idleAnnotateRail<M>(h: Html.H<M>, noop: M) {
 }
 
 /** Analysis instrument rail with the usual Action controls inactive. */
-export function idleAnalysisRail<M>(h: Html.H<M>) {
-  return RailSectionStack(h).children(
-    PanelSection(h, {
-      key: "analysis-action",
-      appearance: "rail",
-      title: "Action",
-      children: RailControlStack(h).children(
-        Button(h, {
-          class: "w-full justify-center",
-          disabled: true,
-          size: "sm",
-          type: "button",
-        }).children("Start analysis"),
-        Button(h, {
-          class: "w-full justify-center",
-          disabled: true,
-          size: "sm",
-          type: "button",
-          variant: "outline",
-        }).children("Refresh results"),
+export function AnalysisSummary<M>(h: Html.H<M>, assay: string, files: number) {
+  return PanelSection(h, {
+    key: "analysis-summary",
+    appearance: "rail",
+    title: "Analysis",
+    children: h.dl
+      .class("grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]")
+      .children(
+        h.dt.class("text-muted-foreground").children("Assay"),
+        h.dd.class("truncate text-right").children(assay),
+        h.dt.class("text-muted-foreground").children("Files"),
+        h.dd.class("text-right tabular-nums").children(String(files)),
       ),
-    }),
-  );
+  });
 }
 
-export type IdleStageShellOptions<M> = {
-  readonly active: Extract<ProductSection, "align" | "annotate" | "analysis">;
-  readonly title: string;
-  readonly openAssay: M;
-  readonly detail?: string | undefined;
-};
+const IdleAnalysisRailHost = HtmlRuntime.component({
+  name: "IdleAnalysisRailHost",
+  props: Schema.Struct({}),
+  model: Schema.Struct({}),
+  message: Schema.Never,
+  reads: { expertMode: { owner: ProductExpertMode, optional: true } },
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) =>
+    RailSectionStack(h).children(
+      h.reads.expertMode?.enabled ? AnalysisSummary(h, "—", 0) : undefined,
+      PanelSection(h, {
+        key: "analysis-action",
+        appearance: "rail",
+        title: "Action",
+        children: RailControlStack(h).children(
+          Button(h, {
+            class: "w-full justify-center",
+            disabled: true,
+            size: "sm",
+            type: "button",
+          }).children("Save PDF"),
+        ),
+      }),
+    ),
+});
+
+export function idleAnalysisRail<M>(h: Html.H<M>) {
+  return IdleAnalysisRailHost(h, { key: "idle-analysis-rail", props: {} });
+}
 
 const IdleRailMessage = UiSchema.TaggedEnum({ Ignore: {} });
+
+// Tools and mode toggles have their own focusable buttons even without a frame.
+function inactiveControls<M>(h: Html.H<M>) {
+  return h.fieldset.disabled(true).class("w-full min-w-0 border-0 p-0");
+}
 
 const IdleAlignRailHost = HtmlRuntime.component({
   name: "IdleAlignRailHost",
   props: Schema.Struct({}),
   model: Schema.Struct({}),
   message: IdleRailMessage,
+  reads: { expertMode: { owner: ProductExpertMode, optional: true } },
 }).make({
   init: () => ({}),
   update: { Ignore: ($) => $.model },
-  view: (h) => idleAlignRail(h, IdleRailMessage.Ignore()),
+  view: (h) =>
+    inactiveControls(h).children(
+      idleAlignRail(h, IdleRailMessage.Ignore(), h.reads.expertMode?.enabled),
+    ),
 });
 
 const IdleAnnotateRailHost = HtmlRuntime.component({
@@ -316,10 +350,14 @@ const IdleAnnotateRailHost = HtmlRuntime.component({
   props: Schema.Struct({}),
   model: Schema.Struct({}),
   message: IdleRailMessage,
+  reads: { expertMode: { owner: ProductExpertMode, optional: true } },
 }).make({
   init: () => ({}),
   update: { Ignore: ($) => $.model },
-  view: (h) => idleAnnotateRail(h, IdleRailMessage.Ignore()),
+  view: (h) =>
+    inactiveControls(h).children(
+      idleAnnotateRail(h, IdleRailMessage.Ignore(), h.reads.expertMode?.enabled),
+    ),
 });
 
 /** Idle Align rail that can mount under status shells with `message: never`. */
@@ -332,31 +370,18 @@ export function IdleAnnotateRailHostView<M>(h: Html.H<M>, key = "idle-annotate-r
   return IdleAnnotateRailHost(h, { key, props: {} });
 }
 
-/** Empty Align/Annotate/Analysis stage that keeps the full instrument chrome. */
-export function IdleStageShell<M>(h: Html.H<M>, options: IdleStageShellOptions<M>) {
-  const right =
-    options.active === "align"
-      ? idleAlignRail(h, options.openAssay)
-      : options.active === "annotate"
-        ? idleAnnotateRail(h, options.openAssay)
-        : idleAnalysisRail(h);
-
+export function IdleStageShell<M>(h: Html.H<M>, active: "align" | "annotate" | "analysis") {
   return ProductShell(h, {
-    active: options.active,
+    active,
     workspacePath: undefined,
-    showExpert: options.active !== "analysis",
-    contentClass: "h-full items-center justify-center px-6 py-10",
-    right,
-    children: h.div
-      .class("flex max-w-sm flex-col items-center gap-3 text-center")
-      .children(
-        h.p.class("font-medium text-foreground").children(options.title),
-        h.p
-          .class("text-sm text-muted-foreground")
-          .children(options.detail ?? "Open an assay to continue."),
-        Button(h, { variant: "outline", size: "sm", onPress: options.openAssay }).children(
-          "Go to Assay",
-        ),
-      ),
+    showExpert: true,
+    contentClass: "h-full items-center justify-center",
+    right:
+      active === "align"
+        ? IdleAlignRailHostView(h)
+        : active === "annotate"
+          ? IdleAnnotateRailHostView(h)
+          : idleAnalysisRail(h),
+    children: StageMessage(h, noAssay(active)),
   });
 }

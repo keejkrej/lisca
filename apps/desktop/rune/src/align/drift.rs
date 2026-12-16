@@ -1,5 +1,4 @@
-use lisca::domain::AlignGridPatternBox;
-use lisca_native::{AlignDriftV2, DetectGridResultV2, DriftKeyframeV2};
+use lisca_native::{AlignDriftV2, DriftKeyframeV2};
 use rune::{col, row, text_input, El, TextEdit};
 
 use super::{overlay::drift_at, AlignState};
@@ -7,8 +6,6 @@ use crate::ui::{self, Paint};
 
 pub(super) struct Editor {
     pub(super) draft: Option<AlignDriftV2>,
-    // Translation from the detection (or saved grid) to the current base grid.
-    pub(super) grid_offset: [f64; 2],
     fields: [TextEdit; 2],
 }
 
@@ -16,7 +13,6 @@ impl Default for Editor {
     fn default() -> Self {
         Self {
             draft: None,
-            grid_offset: [0.0; 2],
             fields: [TextEdit::new("0"), TextEdit::new("0")],
         }
     }
@@ -39,6 +35,11 @@ impl AlignState {
     }
 
     pub(crate) fn sync_drift_fields(&mut self) {
+        self.sync_geometry();
+        self.sync_drift_delta();
+    }
+
+    pub(super) fn sync_drift_delta(&mut self) {
         let delta = drift_at(self.current_drift(), self.time);
         for (field, value) in self.drift.fields.iter_mut().zip(delta) {
             let text = value.to_string();
@@ -49,11 +50,7 @@ impl AlignState {
     }
 
     fn can_edit_drift(&self) -> bool {
-        !self.busy()
-            && self.detection_token == 0
-            && self.frame.is_some()
-            && !self.frame_loading
-            && (self.detection.is_some() || self.saved_state.is_some())
+        self.can_edit_grid()
     }
 
     fn update_drift(&mut self, drift: AlignDriftV2) {
@@ -93,13 +90,13 @@ impl AlignState {
         }
         drift.keyframes.retain(|key| key.time != time);
         drift.reference_time = time;
-        self.drift.grid_offset[0] += dx;
-        self.drift.grid_offset[1] += dy;
+        self.grid.tx += dx;
+        self.grid.ty += dy;
         self.update_drift(drift);
         self.sync_drift_fields();
     }
 
-    fn set_drift_keyframe(&mut self, [dx, dy]: [f64; 2]) {
+    pub(super) fn set_drift_keyframe(&mut self, [dx, dy]: [f64; 2]) {
         let mut drift = self
             .current_drift()
             .cloned()
@@ -139,6 +136,7 @@ impl AlignState {
         if delta[axis] != value {
             delta[axis] = value;
             self.set_drift_keyframe(delta);
+            self.sync_geometry();
         }
     }
 
@@ -149,49 +147,14 @@ impl AlignState {
             })
         };
         let [dx, dy] = reference_offset(self.current_drift());
-        let [old_dx, old_dy] = if self.detection.is_some() {
-            [0.0; 2]
-        } else {
-            reference_offset(
-                self.saved_state
-                    .as_ref()
-                    .and_then(|saved| saved.drift.as_ref()),
-            )
+        let Some(saved) = &self.saved_state else {
+            return [0.0; 2];
         };
+        let [old_dx, old_dy] = reference_offset(saved.drift.as_ref());
         [
-            self.drift.grid_offset[0] + dx - old_dx,
-            self.drift.grid_offset[1] + dy - old_dy,
+            self.grid.tx - saved.grid.tx + dx - old_dx,
+            self.grid.ty - saved.grid.ty + dy - old_dy,
         ]
-    }
-
-    pub(super) fn detected_csv(&self, detection: &DetectGridResultV2) -> String {
-        let shift = self.bbox_shift();
-        let Some(frame) = self.frame.as_ref().filter(|_| shift != [0.0; 2]) else {
-            return detection.csv_excluding(&self.excluded);
-        };
-        let patterns: Vec<_> = detection
-            .patterns
-            .iter()
-            .filter_map(|pattern| {
-                if self.excluded.contains(&(pattern.i, pattern.j)) {
-                    return None;
-                }
-                let [x, y, w, h] = translate_box(
-                    [pattern.x, pattern.y, pattern.w, pattern.h],
-                    shift,
-                    (frame.width, frame.height),
-                )?;
-                Some(AlignGridPatternBox {
-                    i: pattern.i,
-                    j: pattern.j,
-                    x,
-                    y,
-                    w,
-                    h,
-                })
-            })
-            .collect();
-        lisca::aligner::pattern_csv(&patterns)
     }
 }
 

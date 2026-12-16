@@ -1,6 +1,7 @@
 mod crop;
 mod detect;
 mod fs_retry;
+mod variation;
 mod workspace;
 
 pub use crate::domain::AlignOutputPaths;
@@ -11,6 +12,7 @@ pub use crop::{
     CropPositionError, CropPositionOutput,
 };
 pub use detect::{detect_grid, pattern_csv, DetectOptions, GridDetection};
+pub use variation::{variation_scores, PatternScore};
 pub use workspace::{
     list_saved_bbox_positions, load_align_state, output_paths, roi_pos_exists, save_bbox,
 };

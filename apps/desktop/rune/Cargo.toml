@@ -38,7 +38,9 @@ image = { workspace = true }
 # Version type for updater bundle-identity tests and comparisons.
 semver = "1"
 
-[dev-dependencies]
+# Assemble the same grouped plot PDF as the web gallery.
+pdf-writer = "0.12"
+flate2 = "1"
 tempfile = "3"
 
 [lints]

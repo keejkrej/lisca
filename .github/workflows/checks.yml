@@ -181,9 +181,10 @@ jobs:
           docker run -d --name lisca-ci -p 18767:18767 lisca:ci
           cleanup() { docker rm -f lisca-ci >/dev/null 2>&1 || true; }
           trap cleanup EXIT
+          page="$RUNNER_TEMP/lisca-assay.html"
           ready=0
           for _ in $(seq 1 60); do
-            if curl -fsS "http://127.0.0.1:18767/assay" >/dev/null; then
+            if curl -fsS "http://127.0.0.1:18767/assay" -o "$page"; then
               ready=1
               break
             fi
@@ -194,7 +195,7 @@ jobs:
             echo "The fullstack container did not answer /assay." >&2
             exit 1
           fi
-          curl -fsS "http://127.0.0.1:18767/assay" | grep -q "LiSCA"
+          grep -qF "LiSCA" "$page"
           docker logs lisca-ci
 
   notebooks-pack:

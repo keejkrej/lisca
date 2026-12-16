@@ -31,40 +31,34 @@ import { Effect, Option, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 
 import { AnalysisMessage } from "../analysis-messages";
-import {
-  ExportResultsPdf,
-  SaveExcludedRois,
-  StartAnalysis,
-  TaskCommand,
-  analysisFileUrl,
-} from "../analysis-commands";
+import { ExportResultsPdf, SaveExcludedRois, analysisFileUrl } from "../analysis-commands";
 import {
   ReadAnalysisLatest,
   ReadAnalysisManifest,
   ReadAnalysisResults,
   ReadExcludedRois,
-  ReadTaskDetail,
-  ReadTasks,
 } from "../analysis-queries";
 import { ReadRoiWorkspace } from "../annotate-queries";
 import { FullstackApi } from "../api";
-import { ProductShell } from "../components/product-shell";
+import { ProductExpertMode, ProductShell } from "../components/product-shell";
+import {
+  StageMessage,
+  missingData,
+  noAssay,
+  type StageMessageOptions,
+} from "../components/stage-message";
+import { idleAnalysisRail, AnalysisSummary } from "../components/idle-stage-shell";
+import { ReadAssayDocument } from "../queries";
 import {
   type AnalysisFile,
   type AnalysisManifest,
   type AnalysisProgress,
   type RoiWorkspaceScan,
-  type TaskSummary,
-  type TaskDetail,
 } from "../types";
 
 const AnalysisModelSchema = Schema.Struct({
   progress: Schema.NullOr(Schema.Unknown),
-  tasks: Schema.Array(Schema.Unknown),
-  requestSeq: Schema.Number,
-  requestId: Schema.NullOr(Schema.String),
   notice: Schema.String,
-  selectedTaskId: Schema.NullOr(Schema.String),
   resultSection: Schema.NullOr(Schema.Literals(RESULT_PLOT_SECTIONS)),
   exportingPdf: Schema.Boolean,
   excludedRois: Schema.Unknown,
@@ -171,9 +165,10 @@ function AnalysisPlotGallery<M>(
     );
 }
 
-export const AnalysisPageNoDeps = Html.component({
-  name: "AnalysisPage",
-  props: Schema.Struct({ workspacePath: Schema.String }),
+const AnalysisResultsNoDeps = Html.component({
+  name: "AnalysisResults",
+  props: Schema.Struct({ workspacePath: Schema.String, assayType: Schema.String }),
+  reads: { expertMode: { owner: ProductExpertMode, optional: true } },
   model: AnalysisModelSchema,
   message: AnalysisMessage,
   restore: (model) => ({ ...model, exportingPdf: false }),
@@ -198,24 +193,11 @@ export const AnalysisPageNoDeps = Html.component({
       query: ReadRoiWorkspace,
       args: ({ props }) => ({ workspacePath: props.workspacePath }),
     },
-    tasks: {
-      query: ReadTasks,
-      args: () => ({}),
-    },
-    taskDetail: {
-      query: ReadTaskDetail,
-      args: ({ model }) =>
-        model.selectedTaskId === null ? undefined : { taskId: model.selectedTaskId },
-    },
   },
 }).make({
   init: () => ({
     progress: null,
-    tasks: [],
-    requestSeq: 0,
-    requestId: null,
     notice: "",
-    selectedTaskId: null,
     resultSection: null,
     exportingPdf: false,
     excludedRois: EMPTY_EXCLUDED_ROIS,
@@ -225,49 +207,8 @@ export const AnalysisPageNoDeps = Html.component({
     unclippedY: false,
   }),
   update: {
-    StartRequested: ($) => {
-      const requestId = `analysis-${$.props.workspacePath.replaceAll("/", "-")}-${$.model.requestSeq}`;
-      return $.evolve({
-        requestSeq: $.model.requestSeq + 1,
-        requestId,
-        notice: "Starting analysis…",
-      }).run(
-        StartAnalysis.make({
-          workspacePath: $.props.workspacePath,
-          requestId,
-        }),
-      );
-    },
-    Started: ($, { progress }) => {
-      const typed = progress as AnalysisProgress;
-      return $.evolve({
-        progress: typed,
-        requestId: typed.requestId,
-        notice: typed.message ?? `Analysis ${typed.status}.`,
-      });
-    },
-    StartFailed: ($, { reason }) => $.evolve({ requestId: null, notice: reason }),
-    Progressed: ($, { progress }) => {
-      const typed = progress as AnalysisProgress;
-      return $.evolve({
-        progress: typed,
-        notice:
-          $.model.requestId === typed.requestId
-            ? (typed.error ?? typed.message ?? `Analysis ${typed.status}.`)
-            : $.model.notice,
-      });
-    },
+    Progressed: ($, { progress }) => $.evolve({ progress }),
     ProgressFailed: ($, { reason }) => $.evolve({ notice: reason }),
-    TasksLoaded: ($, { tasks }) => $.evolve({ tasks: tasks as ReadonlyArray<TaskSummary> }),
-    TasksFailed: ($, { reason }) => $.evolve({ notice: reason }),
-    TaskCommandRequested: ($, { command, id }) =>
-      $.evolve({ notice: `${command} requested.` }).run(TaskCommand.make({ command, id })),
-    TaskCommandDone: ($, { detail }) => {
-      const typed = detail as { readonly task?: TaskSummary };
-      return $.evolve({ notice: typed.task ? `${typed.task.status}` : "Task updated." });
-    },
-    TaskCommandFailed: ($, { reason }) => $.evolve({ notice: reason }),
-    SelectedTask: ($, { taskId }) => $.evolve({ selectedTaskId: taskId }),
     ResultSectionSelected: ($, { section }) => $.evolve({ resultSection: section }),
     ExportPdfRequested: ($) => {
       const plots = collectResultPlots([
@@ -349,20 +290,6 @@ export const AnalysisPageNoDeps = Html.component({
         }),
       ),
     ),
-    Subscription.make("analysis-tasks-watch", [], () =>
-      Stream.unwrap(
-        Effect.gen(function* () {
-          const api = yield* FullstackApi;
-          return Stream.tick("2000 millis").pipe(
-            Stream.mapEffect(() => api.listTasks()),
-            Stream.map((tasks) => AnalysisMessage.TasksLoaded({ tasks: [...tasks] })),
-            Stream.catch((error) =>
-              Stream.make(AnalysisMessage.TasksFailed({ reason: error.reason })),
-            ),
-          );
-        }),
-      ),
-    ),
     keyboardShortcutsSubscription(
       visibleResultPlotSections(
         collectResultPlots([
@@ -386,16 +313,7 @@ export const AnalysisPageNoDeps = Html.component({
       onFailure: () => null as AnalysisProgress | null,
       onSuccess: ({ value }) => value as AnalysisProgress | null,
     });
-    const queryTasks = AsyncResult.match(h.queries.tasks, {
-      onInitial: () => [] as ReadonlyArray<TaskSummary>,
-      onFailure: () => [] as ReadonlyArray<TaskSummary>,
-      onSuccess: ({ value }) => value as ReadonlyArray<TaskSummary>,
-    });
     const progress = (model.progress as AnalysisProgress | null) ?? latest;
-    const tasks =
-      (model.tasks as ReadonlyArray<TaskSummary>).length > 0
-        ? (model.tasks as ReadonlyArray<TaskSummary>)
-        : queryTasks;
     const files = availableFiles(h.queries.manifest, h.queries.results, progress);
     const running = progress !== null && !isTerminal(progress.status);
     const fileRefs = [...files];
@@ -437,41 +355,35 @@ export const AnalysisPageNoDeps = Html.component({
       model.resultSection !== null && sections.includes(model.resultSection)
         ? model.resultSection
         : sections[0];
-    const runControls = RailControlStack(h).children(
-      Button(h, {
-        ariaLabel: "Start analysis",
-        class: "w-full justify-center",
-        disabled: running,
-        size: "sm",
-        onPress: AnalysisMessage.StartRequested(),
-      }).children(running ? "Running…" : "Start analysis"),
-      progress === null
-        ? h.p.class("text-sm text-muted-foreground").children("No analysis has run yet.")
-        : h.div
-            .class("flex flex-col gap-1")
+    const expert = h.reads.expertMode?.enabled ?? false;
+    const runStatus =
+      progress !== null && (running || progress.status === "error")
+        ? h.div
+            .class("flex flex-col items-center gap-2 text-sm")
             .children(
-              h.p
-                .class("text-sm")
-                .children(
-                  `${progress.status} · ${progress.stage} · ${Math.round(clampAnalysisPercent(progress.progress))}%`,
-                ),
-              progress.message
-                ? h.p.class("text-xs text-muted-foreground").children(progress.message)
-                : undefined,
+              h.p.children(
+                `${progress.stage} · ${Math.round(clampAnalysisPercent(progress.progress))}%`,
+              ),
               progress.error
-                ? h.p.class("text-xs text-destructive").children(progress.error)
+                ? h.p.class("text-destructive").children(progress.error)
+                : progress.message,
+              running
+                ? h.progress
+                    .attr("max", "1")
+                    .attr("value", String(analysisBarFraction(progress.progress)))
                 : undefined,
-              h.progress
-                .attr("max", "1")
-                .attr("value", String(analysisBarFraction(progress.progress))),
-            ),
+            )
+        : undefined;
+    const waiting = [h.queries.manifest, h.queries.results, h.queries.latest].some(
+      (q) => q._tag === "Initial",
     );
 
     return ProductShell(h, {
       active: "analysis",
       workspacePath: h.props.workspacePath,
-      showExpert: false,
+      showExpert: true,
       right: RailSectionStack(h).children(
+        expert ? AnalysisSummary(h, h.props.assayType, files.length) : undefined,
         sections.length > 0
           ? PanelSection(h, {
               key: "analysis-view",
@@ -500,15 +412,13 @@ export const AnalysisPageNoDeps = Html.component({
           appearance: "rail",
           title: "Action",
           children: RailControlStack(h).children(
-            selectedSection !== undefined
-              ? Button(h, {
-                  class: "w-full justify-center",
-                  disabled: model.exportingPdf,
-                  size: "sm",
-                  type: "button",
-                  onPress: AnalysisMessage.ExportPdfRequested(),
-                }).children(model.exportingPdf ? "Saving PDF…" : "Save PDF")
-              : runControls,
+            Button(h, {
+              class: "w-full justify-center",
+              disabled: selectedSection === undefined || model.exportingPdf,
+              size: "sm",
+              type: "button",
+              onPress: AnalysisMessage.ExportPdfRequested(),
+            }).children(model.exportingPdf ? "Saving PDF…" : "Save PDF"),
             model.notice === ""
               ? undefined
               : h.p
@@ -525,26 +435,29 @@ export const AnalysisPageNoDeps = Html.component({
           .class("relative flex min-h-full w-full flex-1 flex-col gap-6")
           .attr("data-testid", "analysis-page")
           .children(
+            runStatus,
             selectedSection === undefined
-              ? h.div
-                  .class(
-                    "flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 py-10 text-center",
-                  )
-                  .children(
-                    h.p.class("font-medium text-foreground").children("No plots yet"),
-                    h.p
-                      .class("max-w-sm text-sm leading-relaxed text-muted-foreground")
-                      .children("Finished plots appear here as images."),
-                  )
+              ? running
+                ? undefined
+                : waiting
+                  ? StageMessage(h, { title: "Loading results…" })
+                  : StageMessage(h, {
+                      title: "No plots yet",
+                      detail: "On Annotate, press Analyze. Finished plots appear here as images.",
+                      action: "Annotate",
+                      workspacePath: h.props.workspacePath,
+                    })
               : AnalysisPlotGallery(
                   h,
                   h.props.workspacePath,
                   selectedSection,
                   plots.filter((plot) => plot.section === selectedSection),
                   assay,
-                  (sample) => AnalysisMessage.InspectorSampleSelected({ sample }),
+                  selectedSection === "traces"
+                    ? (sample) => AnalysisMessage.InspectorSampleSelected({ sample })
+                    : undefined,
                 ),
-            selectedSection === undefined
+            selectedSection !== "traces" || !model.inspectorSample
               ? undefined
               : h.section
                   .class("flex flex-col gap-3 rounded-lg border border-border bg-paper p-4 text-sm")
@@ -637,16 +550,7 @@ export const AnalysisPageNoDeps = Html.component({
                           ),
                         ),
                   ),
-            selectedSection === undefined
-              ? undefined
-              : h.details
-                  .attr("open", running ? "" : undefined)
-                  .class("flex flex-col gap-2 rounded-lg border border-border bg-paper p-4 text-sm")
-                  .children(
-                    h.summary.class("cursor-pointer font-semibold").children("Analysis run"),
-                    runControls,
-                  ),
-            files.length === 0
+            !expert || files.length === 0
               ? undefined
               : h.details
                   .class("rounded-lg border border-border bg-paper p-4 text-sm")
@@ -668,164 +572,60 @@ export const AnalysisPageNoDeps = Html.component({
                         ),
                       ),
                   ),
-            AsyncResult.match(h.queries.taskDetail, {
-              onInitial: () =>
-                model.selectedTaskId === null
-                  ? undefined
-                  : h.p.class("text-sm text-muted-foreground").children("Loading task…"),
-              onFailure: (failure) =>
-                h.p.class("text-sm text-destructive").children(
-                  Option.match(AsyncResult.error(failure), {
-                    onNone: () => "Task detail failed.",
-                    onSome: (error) => error.reason,
-                  }),
-                ),
-              onSuccess: ({ value }) => {
-                const detail = value as TaskDetail;
-                return h.section
-                  .class("flex flex-col gap-2 rounded-lg border border-border bg-paper p-4")
-                  .attr("data-testid", "analysis-task-detail")
-                  .children(
-                    h.h2
-                      .class("text-lg font-semibold")
-                      .children(`Task ${detail.task.kind} · ${detail.task.status}`),
-                    h.p.class("text-xs text-muted-foreground").children(
-                      Object.entries(detail.task.progress)
-                        .map(([key, count]) => `${key} ${count}`)
-                        .join(" · "),
-                    ),
-                    h.ul.class("flex flex-col gap-2").children(
-                      detail.steps.map((step) =>
-                        h.li
-                          .key(step.stepId)
-                          .class("rounded border border-border p-2")
-                          .children(
-                            h.div
-                              .class("flex items-center justify-between gap-2")
-                              .children(
-                                h.span
-                                  .class("text-sm font-medium")
-                                  .children(`${step.stepKind} · ${step.status}`),
-                                h.span
-                                  .class("text-xs text-muted-foreground")
-                                  .children(
-                                    step.workProgress
-                                      ? `${step.workProgress.completed}/${step.workProgress.total} ${step.workProgress.unit}`
-                                      : "",
-                                  ),
-                              ),
-                            step.attempts.some((attempt) => attempt.error)
-                              ? h.p.class("text-xs text-destructive").children(
-                                  step.attempts
-                                    .map((attempt) => attempt.error?.message)
-                                    .filter(Boolean)
-                                    .join(" · "),
-                                )
-                              : undefined,
-                            h.div.class("flex gap-2").children(
-                              step.status === "running" || step.status === "queued"
-                                ? Button(h, {
-                                    variant: "outline",
-                                    size: "sm",
-                                    onPress: AnalysisMessage.TaskCommandRequested({
-                                      command: "cancelStep",
-                                      id: step.stepId,
-                                    }),
-                                  }).children("Cancel step")
-                                : step.status === "failed"
-                                  ? Button(h, {
-                                      variant: "outline",
-                                      size: "sm",
-                                      onPress: AnalysisMessage.TaskCommandRequested({
-                                        command: "retryStep",
-                                        id: step.stepId,
-                                      }),
-                                    }).children("Retry step")
-                                  : undefined,
-                            ),
-                          ),
-                      ),
-                    ),
-                  );
-              },
-            }),
-            tasks.length === 0
-              ? undefined
-              : h.section
-                  .class("flex flex-col gap-2 rounded-lg border border-border bg-paper p-4")
-                  .attr("data-testid", "analysis-tasks")
-                  .children(
-                    h.h2.class("text-lg font-semibold").children("Tasks"),
-                    h.ul.class("flex flex-col gap-2").children(
-                      tasks.map((task) => {
-                        const work = task.workProgress;
-                        return h.li
-                          .key(task.taskId)
-                          .class("flex flex-col gap-1 rounded border border-border p-2")
-                          .children(
-                            h.div
-                              .class("flex items-center justify-between gap-2")
-                              .children(
-                                h.span
-                                  .class("text-sm font-medium")
-                                  .children(`${task.kind} · ${task.status}`),
-                                h.span
-                                  .class("text-xs text-muted-foreground")
-                                  .children(`${task.progress.completed}/${task.progress.total}`),
-                              ),
-                            work
-                              ? h.p
-                                  .class("text-xs text-muted-foreground")
-                                  .children(
-                                    `${work.completed}/${work.total} ${work.unit}${work.phase ? ` · ${work.phase}` : ""}`,
-                                  )
-                              : undefined,
-                            h.div.class("flex gap-2").children(
-                              task.status === "running" || task.status === "queued"
-                                ? Button(h, {
-                                    variant: "outline",
-                                    size: "sm",
-                                    onPress: AnalysisMessage.TaskCommandRequested({
-                                      command: "cancel",
-                                      id: task.taskId,
-                                    }),
-                                  }).children("Cancel")
-                                : Button(h, {
-                                    variant: "outline",
-                                    size: "sm",
-                                    onPress: AnalysisMessage.TaskCommandRequested({
-                                      command: "dismiss",
-                                      id: task.taskId,
-                                    }),
-                                  }).children("Dismiss"),
-                              Button(h, {
-                                variant: "ghost",
-                                size: "sm",
-                                onPress: AnalysisMessage.SelectedTask({ taskId: task.taskId }),
-                              }).children("Select"),
-                            ),
-                          );
-                      }),
-                    ),
-                  ),
           ),
       }),
     });
   },
 });
 
-export const AnalysisPage = AnalysisPageNoDeps.pipe(
+const AnalysisResults = AnalysisResultsNoDeps.pipe(
   Component.provide([
     ReadAnalysisLatest.layer,
     ReadAnalysisResults.layer,
     ReadAnalysisManifest.layer,
     ReadExcludedRois.layer,
     ReadRoiWorkspace.layer,
-    ReadTasks.layer,
-    ReadTaskDetail.layer,
-    StartAnalysis.layer,
     SaveExcludedRois.layer,
-    TaskCommand.layer,
     ExportResultsPdf.layer,
   ]),
 );
+
+export const AnalysisPageNoDeps = Html.component({
+  name: "AnalysisPage",
+  props: Schema.Struct({ workspacePath: Schema.String }),
+  model: Schema.Struct({}),
+  message: Schema.Never,
+  queries: {
+    assay: {
+      query: ReadAssayDocument,
+      args: ({ props }) => ({ workspacePath: props.workspacePath }),
+    },
+  },
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) => {
+    const workspacePath = h.props.workspacePath;
+    const placeholder = (message: StageMessageOptions) =>
+      ProductShell(h, {
+        active: "analysis",
+        workspacePath,
+        showExpert: true,
+        contentClass: "h-full items-center justify-center",
+        right: idleAnalysisRail(h),
+        children: StageMessage(h, { ...message, workspacePath }),
+      });
+    return AsyncResult.match(h.queries.assay, {
+      onInitial: () => placeholder({ title: "Reading assay.json…" }),
+      onFailure: () => placeholder(missingData),
+      onSuccess: ({ value }) =>
+        value.valid && value.summary
+          ? AnalysisResults(h, {
+              key: workspacePath,
+              props: { workspacePath, assayType: value.summary.type },
+            })
+          : placeholder(noAssay("analysis")),
+    });
+  },
+});
+export const AnalysisPage = AnalysisPageNoDeps.pipe(Component.provide(ReadAssayDocument.layer));

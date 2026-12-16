@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { Effect } from "effect";
 
 import {
@@ -570,6 +570,6 @@ describe("container default is loopback and rooted", () => {
       env: { LISCA_FS_ROOTS: ["/root/workspace", "/root/source"].join(delimiter) },
     });
     expect(policy.mode).toBe("configured");
-    expect(policy.roots).toEqual(["/root/workspace", "/root/source"]);
+    expect(policy.roots).toEqual([resolve("/root/workspace"), resolve("/root/source")]);
   });
 });

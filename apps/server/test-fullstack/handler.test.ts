@@ -91,12 +91,13 @@ describe("native fullstack SSR page", () => {
     expect(html).toContain("ROI");
   });
 
-  it("server-renders the Analysis and Tasks page", async () => {
+  it("server-renders the Analysis gallery with task controls in the header", async () => {
     const response = await server.fetch(new Request(pageUrl("/analysis", sampleWorkspacePath)));
     expect(response.status).toBe(200);
     const html = await response.text();
-    expect(html).toContain("Start analysis");
-    expect(html).toContain("Results");
+    expect(html).not.toContain("Start analysis");
+    expect(html).toContain("Save PDF");
+    expect(html).toContain("No plots yet");
     expect(html).toContain("Tasks");
   });
 

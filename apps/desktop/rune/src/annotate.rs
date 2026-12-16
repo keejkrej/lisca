@@ -7,7 +7,7 @@
 //! service is unavailable the exact error is shown and the mask is untouched.
 
 use rune::tok::space;
-use rune::{col, el, row, text, text_input, El, Pixels, TextEdit};
+use rune::{col, row, text, text_input, El, Pixels, TextEdit};
 
 use lisca_native::{
     AnnotationLabelV2, ContrastRangeV1, FrameV1, RoiFrameIndexV2, RoiWorkspaceScanV2,
@@ -18,31 +18,25 @@ use crate::imaging::{self, MaskBuf};
 use crate::route::Route;
 use crate::ui::{self, Paint};
 
+mod canvas;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
     #[default]
     Brush,
-    Erase,
+    Lasso,
     Point,
+    Erase,
+    Magnifier,
 }
 
-impl Tool {
-    pub const fn title(self) -> &'static str {
-        match self {
-            Tool::Brush => "Brush",
-            Tool::Erase => "Erase",
-            Tool::Point => "Smart point",
-        }
-    }
-
-    const fn shortcut(self) -> usize {
-        match self {
-            Tool::Brush => 1,
-            Tool::Point => 3,
-            Tool::Erase => 4,
-        }
-    }
-}
+const TOOLS: [(Tool, &str, &str); 5] = [
+    (Tool::Brush, "annotate-tool-brush", "Brush"),
+    (Tool::Lasso, "annotate-tool-lasso", "Lasso"),
+    (Tool::Point, "annotate-tool-point", "Smart"),
+    (Tool::Erase, "annotate-tool-erase", "Erase"),
+    (Tool::Magnifier, "annotate-tool-magnifier", "Magnifier"),
+];
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum AnnotationMode {
@@ -52,7 +46,7 @@ enum AnnotationMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum NavigationAxis {
+pub(crate) enum NavigationAxis {
     Position,
     Roi,
     Channel,
@@ -105,10 +99,6 @@ impl NavigationAxis {
             ],
         }
     }
-
-    const fn uses_slider(self) -> bool {
-        matches!(self, Self::Frame | Self::Plane)
-    }
 }
 
 struct AnnotationEdit {
@@ -159,7 +149,10 @@ pub struct AnnotateState {
     pub new_label_color: TextEdit,
 
     pub tool: Tool,
+    family: Tool,
+    canvas: canvas::Editor,
     pub brush_size: f32,
+    opacity: f32,
     pub points: Vec<SmartSegmentPointV2>,
     mode: AnnotationMode,
     navigation_picker: Option<NavigationAxis>,
@@ -206,7 +199,10 @@ impl Default for AnnotateState {
             new_label_name: TextEdit::new(""),
             new_label_color: TextEdit::new("#22c55e"),
             tool: Tool::Brush,
-            brush_size: 8.0,
+            family: Tool::Brush,
+            canvas: canvas::Editor::default(),
+            brush_size: 4.0,
+            opacity: 0.35,
             points: Vec::new(),
             mode: AnnotationMode::default(),
             navigation_picker: None,
@@ -249,7 +245,12 @@ impl AnnotateState {
             return Vec::new();
         };
         if axis == NavigationAxis::Position {
-            return scan.positions.iter().map(|position| position.pos).collect();
+            return scan
+                .positions
+                .iter()
+                .filter(|position| !position.rois.is_empty())
+                .map(|position| position.pos)
+                .collect();
         }
         let Some(position) = scan
             .positions
@@ -285,41 +286,65 @@ impl AnnotateState {
         true
     }
 
-    fn choose_axis_index(&mut self, axis: NavigationAxis, index: usize) -> bool {
+    pub(crate) fn choose_axis_index(&mut self, axis: NavigationAxis, index: usize) -> bool {
         self.axis_tags(axis)
             .get(index)
             .copied()
             .is_some_and(|tag| self.choose_axis_tag(axis, tag))
     }
 
+    /// Back and Next traverse the complete scan in workspace order. The
+    /// Expert ROI picker remains scoped to the selected position.
+    pub(crate) fn adjacent_roi(&self, forward: bool) -> Option<(u32, u32)> {
+        if self.frame_loading || self.scan_loading || self.smart_token != 0 {
+            return None;
+        }
+        let mut sites = self
+            .scan
+            .as_ref()?
+            .positions
+            .iter()
+            .flat_map(|position| position.rois.iter().map(move |roi| (position.pos, roi.roi)));
+        let mut previous = None;
+        let mut first = None;
+        while let Some(site) = sites.next() {
+            first.get_or_insert(site);
+            if site == (self.pos, self.roi) {
+                return if forward { sites.next() } else { previous };
+            }
+            previous = Some(site);
+        }
+        if forward {
+            first
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn can_step_roi(&self, forward: bool) -> bool {
-        !self.dirty
-            && crate::app::shortcuts::adjacent_tag(
-                &self.axis_tags(NavigationAxis::Roi),
-                self.roi,
-                forward,
-            )
-            .is_some()
+        self.adjacent_roi(forward).is_some()
     }
 
     pub(crate) fn select_tool_shortcut(&mut self, index: usize) -> bool {
-        if self.mode != AnnotationMode::Segmentation || self.frame_loading || self.frame.is_none() {
+        if self.mode != AnnotationMode::Segmentation || !self.ready() {
             return false;
         }
-        let Some(tool) = [Tool::Brush, Tool::Point, Tool::Erase]
-            .into_iter()
-            .find(|tool| self.tool_shortcut(*tool) == Some(index + 1))
-        else {
+        let Some(&(tool, ..)) = TOOLS.get(index) else {
             return false;
         };
-        self.tool = tool;
+        if self.labels.is_empty() && !matches!(tool, Tool::Erase | Tool::Magnifier) {
+            return false;
+        }
+        self.select_tool(tool);
         true
     }
 
-    fn tool_shortcut(&self, tool: Tool) -> Option<usize> {
-        // Studio uses 4 for the current tool family's eraser. Rune has the
-        // brush eraser, but has no Smart-point erase operation.
-        (tool != Tool::Erase || self.tool != Tool::Point).then(|| tool.shortcut())
+    pub(crate) fn ready(&self) -> bool {
+        self.frame.is_some()
+            && !self.frame_loading
+            && self.load_token == 0
+            && !self.scan_loading
+            && self.frame_error.is_none()
     }
 
     pub fn roi_size(&self) -> Option<(u32, u32)> {
@@ -339,7 +364,7 @@ impl AnnotateState {
         }
         self.scan_loading = false;
         self.scan_error = None;
-        if let Some(position) = scan.positions.first() {
+        if let Some(position) = scan.positions.iter().find(|pos| !pos.rois.is_empty()) {
             self.pos = position.pos;
             if let Some(roi) = position.rois.first() {
                 self.roi = roi.roi;
@@ -359,6 +384,17 @@ impl AnnotateState {
         self.scan_loading = false;
         self.scan_error = Some(message);
         true
+    }
+
+    pub(crate) fn begin_frame_change(&mut self) {
+        self.reset_prompts();
+        self.canvas = canvas::Editor::default();
+        self.navigation_picker = None;
+        self.clear_history();
+        self.dirty = false;
+        self.selected_label = None;
+        self.save_status = None;
+        self.error = None;
     }
 
     pub fn accept_frame(&mut self, token: u64, frame: FrameV1) -> bool {
@@ -416,6 +452,7 @@ impl AnnotateState {
             return false;
         }
         let index = self.frame_index();
+        self.load_token = 0;
         let painted_this_frame = self.dirty && self.mask_frame == Some(index);
         if !painted_this_frame {
             match mask {
@@ -451,6 +488,7 @@ impl AnnotateState {
         {
             self.segmentation_label = self.labels.first().map(|label| label.id.clone());
         }
+        self.repaint();
         true
     }
 
@@ -459,10 +497,12 @@ impl AnnotateState {
             return false;
         }
         self.labels = labels;
+        self.repaint();
         true
     }
 
     pub(crate) fn select_new_label(&mut self, id: String) {
+        self.reset_prompts();
         self.segmentation_label = Some(id);
     }
 
@@ -503,9 +543,10 @@ impl AnnotateState {
     }
 
     pub fn accept_smart(&mut self, token: u64, result: SmartSegmentResultV2) -> bool {
-        if token != self.smart_token {
+        if token == 0 || token != self.smart_token {
             return false;
         }
+        self.smart_token = 0;
         // A result from before navigation belongs to another frame; dimensions
         // can match exactly, so the frame identity is the fence.
         if self.mask_frame != Some(self.frame_index()) {
@@ -533,6 +574,7 @@ impl AnnotateState {
             }
         }
         self.smart_error = None;
+        self.remember_edit();
         self.mask = Some(MaskBuf {
             width: result.width,
             height: result.height,
@@ -540,7 +582,6 @@ impl AnnotateState {
         });
         self.mask_frame = Some(self.frame_index());
         self.mark_dirty();
-        self.points.clear();
         self.repaint();
         true
     }
@@ -558,6 +599,7 @@ impl AnnotateState {
         if token != self.smart_token {
             return false;
         }
+        self.smart_token = 0;
         self.smart_error = Some(message);
         true
     }
@@ -569,7 +611,16 @@ impl AnnotateState {
         let window = self
             .display_contrast()
             .expect("loaded frame has a display range");
-        let rgba = imaging::frame_rgba_with_mask(frame, window, self.mask.as_ref());
+        let colors: Vec<_> = self
+            .labels
+            .iter()
+            .map(|label| {
+                let rgba = canvas::label_color(label).premul_srgb(1.0);
+                [rgba[0], rgba[1], rgba[2]].map(|value| (value * 255.0).round() as u8)
+            })
+            .collect();
+        let rgba =
+            imaging::frame_rgba_with_mask(frame, window, self.mask.as_ref(), &colors, self.opacity);
         self.image.set(frame.width, frame.height, rgba);
     }
 
@@ -605,7 +656,8 @@ impl AnnotateState {
         if self.frame.is_none() || width <= 0.0 {
             return;
         }
-        let value = ((at / width).clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u32;
+        let domain = self.frame.as_ref().map_or(0, |f| f.contrast.max);
+        let value = ((at / width).clamp(0.0, 1.0) * domain as f32).round() as u32;
         let mut contrast = self.display_contrast().unwrap_or(ContrastRangeV1 {
             min: 0,
             max: u32::from(u16::MAX),
@@ -647,6 +699,7 @@ impl AnnotateState {
             self.undo.pop().inspect(|_| self.redo.push(current))
         };
         if let Some(previous) = previous {
+            self.reset_prompts();
             self.mask = previous.mask;
             self.selected_label = previous.label;
             self.mark_dirty();
@@ -668,46 +721,8 @@ impl AnnotateState {
     fn clear_segmentation(&mut self) {
         if self.can_clear_segmentation() {
             self.remember_edit();
+            self.reset_prompts();
             self.clear_mask();
-        }
-    }
-
-    /// One pointer location in the canvas: paint, erase, or add a Smart point.
-    /// Returns true when the mask, points, or dirty state changed.
-    pub fn interact(&mut self, x: f32, y: f32, w: f32, h: f32) -> bool {
-        if self.frame_loading || self.frame.is_none() || w <= 0.0 || h <= 0.0 {
-            return false;
-        }
-        match self.tool {
-            Tool::Brush | Tool::Erase => {
-                let class = if self.tool == Tool::Brush {
-                    self.active_label_value()
-                } else {
-                    0
-                };
-                let Some(mask) = &mut self.mask else {
-                    return false;
-                };
-                mask.paint_local(x, y, w, h, self.brush_size, class);
-                self.mark_dirty();
-                self.repaint();
-                true
-            }
-            Tool::Point => {
-                let Some(frame) = &self.frame else {
-                    return false;
-                };
-                let px =
-                    (x / w * frame.width as f32).clamp(0.0, frame.width.saturating_sub(1) as f32);
-                let py =
-                    (y / h * frame.height as f32).clamp(0.0, frame.height.saturating_sub(1) as f32);
-                self.points.push(SmartSegmentPointV2 {
-                    x: f64::from(px),
-                    y: f64::from(py),
-                    label: 1,
-                });
-                true
-            }
         }
     }
 
@@ -746,8 +761,7 @@ impl AnnotateState {
             })
             .unwrap_or(false);
         workspace
-            && !self.frame_loading
-            && self.frame.is_some()
+            && self.ready()
             && self.dirty
             && !self.mask_dirty_without_frame()
             && !mask_needs_label
@@ -777,14 +791,14 @@ impl AnnotateState {
 
     pub fn smart_input(&self, workspace: &str) -> Option<lisca_native::SmartSegmentInputV2> {
         let frame = self.frame.as_ref()?;
-        if self.frame_loading || self.points.is_empty() {
+        if self.frame_loading || !self.points.iter().any(|point| point.label == 1) {
             return None;
         }
         Some(lisca_native::SmartSegmentInputV2 {
             workspace_path: workspace.to_string(),
             frame: self.frame_index(),
             points: self.points.clone(),
-            contrast: Some(frame.contrast),
+            contrast: Some(self.display_contrast().unwrap_or(frame.contrast)),
         })
     }
 
@@ -840,8 +854,54 @@ impl AnnotateState {
     }
 }
 
-pub fn stage(s: &AnnotateState, p: Paint, workspace: Option<&str>, expert: bool) -> ui::Stage {
+pub fn stage(
+    s: &AnnotateState,
+    p: Paint,
+    workspace: Option<&str>,
+    expert: bool,
+    can_analyze: bool,
+) -> ui::Stage {
     let owned = workspace.is_some();
+    let center = if let Some(error) = s.scan_error.as_ref().or(s.frame_error.as_ref()) {
+        if crate::workspace::missing_data(error) {
+            crate::workspace::missing_data_view(p, "annotate-page")
+        } else {
+            ui::stage_message(
+                p,
+                "annotate-page",
+                "Could not load ROIs",
+                error,
+                Some(Route::Align),
+            )
+        }
+    } else if s.scan_loading || s.frame_loading || s.load_token != 0 || s.scan.is_none() {
+        ui::stage_message(p, "annotate-page", "Loading ROI frame…", "", None)
+    } else if s.frame.is_none() {
+        ui::stage_message(
+            p,
+            "annotate-page",
+            "No cropped ROIs",
+            "Align the grid and crop ROI images first. Annotation needs those ROI stacks.",
+            Some(Route::Align),
+        )
+    } else {
+        frame_view(s, p)
+    };
+    let mut rail = ui::right_rail_content()
+        .child(navigation(s, p, expert))
+        .child(contrast_view(s, p))
+        .child(mode_view(s, p));
+    if s.mode == AnnotationMode::Segmentation {
+        rail = rail.child(tools_view(s, p));
+    }
+    rail = rail.child(labels_view(s, p)).child(edit_view(s, p));
+    if s.mode == AnnotationMode::Segmentation {
+        rail = rail.child(brush_view(s, p));
+    }
+    ui::Stage::instrument(center, rail.child(action_view(s, p, owned, can_analyze)))
+}
+
+fn frame_view(s: &AnnotateState, p: Paint) -> El {
     let mut center = col()
         .key("annotate-page")
         .w_full()
@@ -852,60 +912,23 @@ pub fn stage(s: &AnnotateState, p: Paint, workspace: Option<&str>, expert: bool)
         .pb(32.0)
         .gap(24.0);
     if let Some(frame) = s.frame.as_ref().filter(|_| !s.frame_loading) {
-        let ratio = frame.width as f32 / frame.height.max(1) as f32;
-        let mut canvas = el()
-            .key("annotate-canvas")
-            .aspect_fit(ratio)
-            .fill(p.t.control_track)
-            .pixels(&s.image)
-            .image_filter(rune::ImageFilter::Nearest)
-            .role("img")
-            .label("ROI annotation canvas");
-        if s.mode == AnnotationMode::Segmentation && !s.frame_loading {
-            canvas = canvas.on_drag(|state: &mut crate::Desktop, drag: &mut rune::Drag, _| {
-                if drag.phase == rune::Phase::Up {
-                    return;
-                }
-                if drag.phase == rune::Phase::Down && state.annotate.tool != Tool::Point {
-                    state.annotate.remember_edit();
-                }
-                if state.annotate.tool != Tool::Point || drag.phase == rune::Phase::Down {
-                    state.annotate_interact(drag.x, drag.y, drag.w, drag.h);
-                }
-            });
-        }
-        center = center
-            .child(el().w_full().grow(1.0).min_h(0.0).center().child(canvas))
-            .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .child(
-                        text(format!("ROI {} · CHANNEL {}", s.roi, s.channel))
-                            .font(ui::CAPTION)
-                            .color(p.t.text_secondary),
-                    )
-                    .child(
-                        text(format!("{} × {} PX", frame.width, frame.height))
-                            .font(ui::CAPTION)
-                            .color(p.t.text_secondary),
-                    ),
-            );
-    } else {
-        center = center.justify_center().center_y().child(ui::dim(
-            p,
-            if !owned {
-                "Open a workspace in the Assay stage first."
-            } else if s.frame_loading || s.scan_loading {
-                "Loading ROI frame…"
-            } else {
-                "Crop an aligned position to open its ROIs here."
-            },
-        ));
+        center = center.child(canvas::view(s, p, frame)).child(
+            row()
+                .w_full()
+                .justify_between()
+                .child(
+                    text(format!("ROI {} · CHANNEL {}", s.roi, s.channel))
+                        .font(ui::CAPTION)
+                        .color(p.t.text_secondary),
+                )
+                .child(
+                    text(format!("{} × {} PX", frame.width, frame.height))
+                        .font(ui::CAPTION)
+                        .color(p.t.text_secondary),
+                ),
+        );
     }
     for (key, error) in [
-        ("annotate-scan-error", &s.scan_error),
-        ("annotate-frame-error", &s.frame_error),
         ("annotate-smart-error", &s.smart_error),
         ("annotate-error", &s.error),
     ] {
@@ -917,40 +940,7 @@ pub fn stage(s: &AnnotateState, p: Paint, workspace: Option<&str>, expert: bool)
         center = center.child(ui::status(p, "annotate-saved", status.clone()));
     }
 
-    let mut rail = col().w_full().gap(16.0);
-    if s.scan
-        .as_ref()
-        .is_some_and(|scan| scan.positions.iter().any(|position| position.pos == s.pos))
-    {
-        rail = rail.child(navigation(s, p, expert));
-    } else if owned {
-        rail = rail.child(
-            ui::rail_section(p, "annotate-navigation", "Navigation").child(ui::press_if(
-                !s.scan_loading,
-                ui::button(
-                    p,
-                    "annotate-load-scan",
-                    "Refresh ROIs",
-                    !s.scan_loading,
-                    false,
-                )
-                .w_full(),
-                |s, _| s.load_roi_workspace(),
-            )),
-        );
-    }
-    if s.frame.is_some() {
-        rail = rail
-            .child(contrast_view(s, p))
-            .child(mode_view(s, p))
-            .child(labels_view(s, p))
-            .child(edit_view(s, p));
-        if s.mode == AnnotationMode::Segmentation {
-            rail = rail.child(tools_view(s, p));
-        }
-    }
-    rail = rail.child(action_view(s, p, owned));
-    ui::Stage::instrument(center, rail)
+    center
 }
 
 fn navigation(s: &AnnotateState, p: Paint, expert: bool) -> El {
@@ -970,153 +960,47 @@ fn navigation(s: &AnnotateState, p: Paint, expert: bool) -> El {
 }
 
 fn navigation_row(s: &AnnotateState, p: Paint, axis: NavigationAxis) -> El {
-    let tags = s.axis_tags(axis);
-    let value = s.axis_value(axis);
-    let index = tags.iter().position(|&tag| tag == value).unwrap_or(0);
-    let previous = index.checked_sub(1).and_then(|i| tags.get(i)).copied();
-    let next = tags.get(index + 1).copied();
-    let [key, prev_key, next_key, track_key] = axis.keys();
-    let can_choose = !s.dirty && !tags.is_empty();
-    let title = axis.label();
-    let label = if axis == NavigationAxis::Roi {
-        value.to_string()
-    } else if tags.is_empty() {
-        "—".to_string()
-    } else {
-        format!("{value} ({}/{})", index + 1, tags.len())
-    };
-    let mut description = row().w_full().justify_between().child(ui::body(p, title));
-    let middle = if axis.uses_slider() {
-        description = description.child(
-            text(label)
-                .key(key)
-                .font(ui::BODY)
-                .color(p.t.text_secondary),
-        );
-        crate::align::axis_track(
-            p,
-            track_key,
-            index,
-            tags.len(),
-            title,
-            can_choose && tags.len() > 1,
-            move |state, value, _| {
-                if state
-                    .annotate
-                    .choose_axis_index(axis, value.round() as usize)
-                {
-                    state.reload_annotate_frame();
-                }
-            },
-        )
-        .grow(1.0)
-    } else {
-        ui::press_if(
-            can_choose,
-            row()
-                .key(key)
-                .grow(1.0)
-                .min_w(0.0)
-                .h(28.0)
-                .px(10.0)
-                .items_center()
-                .justify_between()
-                .fill(p.t.bg)
-                .border(1.0, p.t.card_border)
-                .hover_fill(p.t.control_track)
-                .role("combobox")
-                .label(title)
-                .expanded(s.navigation_picker == Some(axis))
-                .focusable(true)
-                .child(text(label).font(ui::CONTROL).color(p.t.text).truncate())
-                .child(text("⌄").font(ui::BODY).color(p.t.text).inert()),
-            move |state, _| {
-                let active = &mut state.annotate.navigation_picker;
-                *active = (*active != Some(axis)).then_some(axis);
-            },
-        )
-    };
-    let controls = row()
-        .w_full()
-        .gap(8.0)
-        .items_center()
-        .child(navigation_step(
-            p, axis, prev_key, previous, false, can_choose,
-        ))
-        .child(middle)
-        .child(navigation_step(p, axis, next_key, next, true, can_choose));
-    let mut field = col().w_full().gap(8.0).child(description).child(controls);
-    if !axis.uses_slider() && can_choose && s.navigation_picker == Some(axis) {
-        let mut options = col()
-            .key(format!("{key}-options"))
-            .w_full()
-            .max_h(180.0)
-            .padding(2.0)
-            .border(1.0, p.t.card_border)
-            .fill(p.t.card)
-            .scroll(rune::ScrollSpec::default());
-        for tag in tags {
-            options = options.child(
-                ui::chip(
-                    p,
-                    format!("{key}-option-{tag}"),
-                    tag.to_string(),
-                    tag == value,
-                )
-                .w_full()
-                .on_press(move |state: &mut crate::Desktop| select_axis(state, axis, tag)),
-            );
-        }
-        field = field.child(options);
+    ui::AxisControl {
+        keys: axis.keys(),
+        title: axis.label(),
+        tags: &s.axis_tags(axis),
+        labels: &[],
+        value: s.axis_value(axis),
+        enabled: !s.scan_loading && s.smart_token == 0,
+        expanded: s.navigation_picker == Some(axis),
     }
-    field
-}
-
-fn navigation_step(
-    p: Paint,
-    axis: NavigationAxis,
-    key: &'static str,
-    tag: Option<u32>,
-    forward: bool,
-    enabled: bool,
-) -> El {
-    let label = if forward { "Next" } else { "Previous" };
-    ui::press_if(
-        enabled && tag.is_some(),
-        ui::top_icon(p, key, if forward { "›" } else { "‹" }, axis.label())
-            .size(32.0, 32.0)
-            .label(format!("{label} {}", axis.label())),
-        move |state, _| {
-            if let Some(tag) = tag {
-                select_axis(state, axis, tag);
+    .view(
+        p,
+        move |state| {
+            let picker = &mut state.annotate.navigation_picker;
+            *picker = (*picker != Some(axis)).then_some(axis);
+        },
+        move |state, index| {
+            state.annotate.navigation_picker = None;
+            if state.annotate.axis_tags(axis).get(index).copied()
+                != Some(state.annotate.axis_value(axis))
+            {
+                state.choose_annotate_axis(axis, index);
             }
         },
     )
 }
 
-fn select_axis(state: &mut crate::Desktop, axis: NavigationAxis, tag: u32) {
-    if state.annotate.choose_axis_tag(axis, tag) {
-        state.reload_annotate_frame();
-    }
-}
-
 pub(crate) fn step_frame_shortcut(state: &mut crate::Desktop, forward: bool) -> bool {
-    let Some(tag) = crate::app::shortcuts::adjacent_tag(
-        &state.annotate.axis_tags(NavigationAxis::Frame),
-        state.annotate.time,
-        forward,
-    ) else {
+    let tags = state.annotate.axis_tags(NavigationAxis::Frame);
+    let Some(tag) = crate::app::shortcuts::adjacent_tag(&tags, state.annotate.time, forward) else {
         return false;
     };
-    if !state.annotate.choose_axis_tag(NavigationAxis::Frame, tag) {
+    let Some(index) = tags.iter().position(|&value| value == tag) else {
         return false;
-    }
-    state.reload_annotate_frame();
+    };
+    state.choose_annotate_axis(NavigationAxis::Frame, index);
     true
 }
 
 fn contrast_view(s: &AnnotateState, p: Paint) -> El {
-    let domain = u32::from(u16::MAX);
+    let ready = s.frame.is_some() && !s.frame_loading;
+    let domain = s.frame.as_ref().map_or(0, |f| f.contrast.max);
     let contrast = s.display_contrast().unwrap_or(ContrastRangeV1 {
         min: 0,
         max: domain,
@@ -1132,15 +1016,16 @@ fn contrast_view(s: &AnnotateState, p: Paint) -> El {
             row()
                 .w_full()
                 .gap(space::S2)
-                .child(
+                .child(ui::press_if(
+                    ready,
                     ui::checkbox(p, "annotate-contrast-lock", "Lock", s.contrast_locked)
                         .grow(1.0)
                         .h(32.0)
-                        .label("Lock contrast")
-                        .on_press(|state: &mut crate::Desktop| state.annotate.toggle_lock()),
-                )
+                        .label("Lock contrast"),
+                    |state, _| state.annotate.toggle_lock(),
+                ))
                 .child(ui::press_if(
-                    true,
+                    ready,
                     ui::button(p, "annotate-contrast-auto", "Auto", true, false)
                         .grow(1.0)
                         .h(32.0),
@@ -1160,13 +1045,13 @@ fn contrast_view(s: &AnnotateState, p: Paint) -> El {
                     .child(ui::dim(p, value.to_string())),
             )
             .child(
-                crate::align::axis_track(
+                ui::axis_track(
                     p,
                     key,
                     value as usize,
                     domain as usize + 1,
                     label,
-                    true,
+                    ready,
                     move |state, value, max| state.annotate.set_contrast(low, value, max),
                 )
                 .w_full()
@@ -1190,11 +1075,17 @@ fn mode_view(s: &AnnotateState, p: Paint) -> El {
             AnnotationMode::Segmentation,
         ),
     ] {
-        choices = choices.child(
+        choices = choices.child(ui::press_if(
+            s.ready(),
             ui::chip(p, key, label, s.mode == mode)
                 .grow(1.0)
-                .on_press(move |state: &mut crate::Desktop| state.annotate.mode = mode),
-        );
+                .px(2.0)
+                .label(label),
+            move |state, _| {
+                state.annotate.mode = mode;
+                state.annotate.canvas = canvas::Editor::default();
+            },
+        ));
     }
     ui::rail_section(p, "annotate-mode", "Mode").child(choices)
 }
@@ -1208,18 +1099,32 @@ fn labels_view(s: &AnnotateState, p: Paint) -> El {
         } == Some(label.id.as_str());
         let id = label.id.clone();
         let key = format!("annotate-label-{}", label.id);
-        let button = ui::chip(p, key, label.name.clone(), selected).w_full();
+        let color = canvas::label_color(label);
+        let button = ui::chip(p, key, label.name.clone(), selected)
+            .w_full()
+            .border(1.0, color.alpha(if selected { 1.0 } else { 0.45 }))
+            .fill(if selected { color } else { color.alpha(0.08) })
+            .hover_fill(if selected { color } else { color.alpha(0.16) })
+            .color(if selected {
+                if color.luminance() > 0.179 {
+                    rune::Color::BLACK
+                } else {
+                    rune::Color::WHITE
+                }
+            } else {
+                p.t.text
+            });
         let button = if index < 9 {
             button.shortcut_hint(format!("Shift+{}", index + 1))
         } else {
             button
         };
-        section = section.child(ui::press_if(!s.frame_loading, button, move |state, _| {
+        section = section.child(ui::press_if(s.ready(), button, move |state, _| {
             activate_label(state, id.clone())
         }));
     }
     section = section.child(ui::press_if(
-        true,
+        s.ready(),
         ui::button(p, "annotate-edit-labels", "Edit labels", true, false).w_full(),
         |state, _| state.annotate.edit_labels = !state.annotate.edit_labels,
     ));
@@ -1262,7 +1167,10 @@ fn labels_view(s: &AnnotateState, p: Paint) -> El {
 
 fn activate_label(state: &mut crate::Desktop, id: String) {
     if state.annotate.mode == AnnotationMode::Segmentation {
-        state.annotate.segmentation_label = Some(id);
+        if state.annotate.segmentation_label.as_ref() != Some(&id) {
+            state.annotate.reset_prompts();
+            state.annotate.segmentation_label = Some(id);
+        }
     } else {
         state.annotate.remember_edit();
         state.select_annotate_label(id);
@@ -1270,7 +1178,7 @@ fn activate_label(state: &mut crate::Desktop, id: String) {
 }
 
 pub(crate) fn select_label_shortcut(state: &mut crate::Desktop, index: usize) -> bool {
-    if state.annotate.frame_loading || state.annotate.frame.is_none() {
+    if !state.annotate.ready() {
         return false;
     }
     let Some(label) = state.annotate.labels.get(index) else {
@@ -1319,65 +1227,69 @@ fn edit_view(s: &AnnotateState, p: Paint) -> El {
 
 fn tools_view(s: &AnnotateState, p: Paint) -> El {
     let mut tools = ui::rail_section(p, "annotate-tools", "Tool");
-    for (key, tool) in [
-        ("annotate-tool-brush", Tool::Brush),
-        ("annotate-tool-erase", Tool::Erase),
-        ("annotate-tool-point", Tool::Point),
-    ] {
-        let button = ui::chip(p, key, tool.title(), s.tool == tool).w_full();
-        let button = if let Some(shortcut) = s.tool_shortcut(tool) {
-            button.shortcut_hint(shortcut.to_string())
-        } else {
-            button
-        };
-        tools = tools.child(
-            button.on_press(move |state: &mut crate::Desktop| state.set_annotate_tool(tool)),
-        );
+    for (index, (tool, key, label)) in TOOLS.into_iter().enumerate() {
+        let button = ui::chip(p, key, label, s.tool == tool)
+            .w_full()
+            .shortcut_hint((index + 1).to_string());
+        let can_use =
+            s.ready() && (!s.labels.is_empty() || matches!(tool, Tool::Erase | Tool::Magnifier));
+        tools = tools.child(ui::press_if(can_use, button, move |state, _| {
+            state.annotate.select_tool(tool)
+        }));
     }
-    if s.tool == Tool::Point {
-        let points = !s.points.is_empty();
-        tools = tools
-            .child(ui::press_if(
-                points,
-                ui::button(p, "annotate-smart-run", "Segment mask", true, false).w_full(),
-                |state, _| {
-                    state.annotate.remember_edit();
-                    state.run_smart_segment();
-                },
-            ))
-            .child(ui::press_if(
-                points,
-                ui::button(p, "annotate-smart-clear", "Clear points", true, false).w_full(),
-                |state, _| state.clear_smart_points(),
-            ));
-    } else {
-        tools = tools.child(
-            row()
-                .w_full()
-                .gap(space::S2)
-                .center_y()
-                .child(
-                    ui::button(p, "annotate-brush-smaller", "−", true, false)
-                        .on_press(|state: &mut crate::Desktop| state.adjust_brush(-1.0)),
-                )
-                .child(ui::dim(p, format!("Brush {:.0}", s.brush_size)).grow(1.0))
-                .child(
-                    ui::button(p, "annotate-brush-larger", "+", true, false)
-                        .on_press(|state: &mut crate::Desktop| state.adjust_brush(1.0)),
-                ),
-        );
+    if s.smart_token != 0 {
+        tools = tools.child(ui::dim(p, "Segmenting…"));
     }
-    tools.child(ui::press_if(
-        !s.frame_loading && s.mask.is_some(),
-        ui::button(p, "annotate-remove-mask", "Remove mask", true, false).w_full(),
-        |state, _| {
-            state.annotate.remember_edit();
-            state.remove_annotation_mask();
-        },
-    ))
+    tools
 }
 
-fn action_view(s: &AnnotateState, p: Paint, workspace: bool) -> El {
+fn brush_view(s: &AnnotateState, p: Paint) -> El {
+    let opacity = (s.opacity * 100.0).round() as usize;
+    ui::rail_section(p, "annotate-brush", "Brush")
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .child(ui::body(p, "Opacity"))
+                .child(ui::dim(p, format!("{opacity}%"))),
+        )
+        .child(
+            ui::axis_track(
+                p,
+                "annotate-opacity",
+                opacity.saturating_sub(5),
+                91,
+                "Overlay opacity",
+                s.ready(),
+                |state, value, _| {
+                    state.annotate.opacity = (value.round() + 5.0) / 100.0;
+                    state.annotate.repaint();
+                },
+            )
+            .w_full(),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .child(ui::body(p, "Brush Size"))
+                .child(ui::dim(p, s.brush_size.to_string())),
+        )
+        .child(
+            ui::axis_track(
+                p,
+                "annotate-brush-size",
+                (s.brush_size as usize).saturating_sub(1),
+                32,
+                "Brush size",
+                s.ready(),
+                |state, value, _| state.annotate.brush_size = value.round() + 1.0,
+            )
+            .w_full(),
+        )
+}
+
+fn action_view(s: &AnnotateState, p: Paint, workspace: bool, can_analyze: bool) -> El {
     let mut actions = ui::rail_section(p, "annotate-actions", "Action")
         .child(ui::press_if(
             s.can_save(workspace),
@@ -1401,11 +1313,11 @@ fn action_view(s: &AnnotateState, p: Paint, workspace: bool) -> El {
             |state, _| state.step_annotate_roi(true),
         ))
         .child(ui::press_if(
-            workspace && s.scan.is_some() && !s.dirty,
+            can_analyze,
             ui::button(p, "annotate-analysis", "Analyze", true, true)
                 .w_full()
                 .shortcut_hint(ui::command_hint("A")),
-            |state, _| state.select_route(Route::Analysis),
+            |state, _| state.analyze_from_annotate(),
         ));
     if s.dirty {
         actions = actions.child(ui::dim(
@@ -1455,6 +1367,29 @@ mod tests {
         assert_eq!(annotate.pos, 0);
         assert_eq!(annotate.roi, 0);
         assert_eq!(annotate.roi_size(), Some((8, 8)));
+    }
+
+    #[test]
+    fn roi_actions_skip_empty_positions_and_stop_at_either_end() {
+        let mut state = AnnotateState::default();
+        let mut scan = scan();
+        let mut empty = scan.positions[0].clone();
+        empty.pos = 7;
+        empty.rois.clear();
+        let mut last = scan.positions[0].clone();
+        last.pos = 12;
+        last.rois[0].roi = 42;
+        scan.positions.extend([empty, last]);
+        state.accept_scan(0, scan);
+        assert_eq!(state.axis_tags(NavigationAxis::Position), vec![0, 12]);
+        assert_eq!(state.adjacent_roi(false), None);
+        assert_eq!(state.adjacent_roi(true), Some((12, 42)));
+        state.set_position(12);
+        assert_eq!(state.adjacent_roi(false), Some((0, 0)));
+        assert_eq!(state.adjacent_roi(true), None);
+        state.roi = 9;
+        assert_eq!(state.adjacent_roi(true), Some((0, 0)));
+        assert_eq!(state.adjacent_roi(false), None);
     }
 
     #[test]
@@ -1800,6 +1735,7 @@ mod tests {
         state.set_contrast(false, 25.0, 100.0);
         assert!(state.contrast_locked);
         let pinned = state.display_contrast().unwrap();
+        assert_eq!(pinned.max, 50);
         let next = FrameV1::new(8, 8, vec![150; 64], ContrastRangeV1 { min: 10, max: 400 });
         state.frame_token = 1;
         assert!(state.accept_frame(1, next));

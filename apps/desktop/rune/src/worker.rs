@@ -39,6 +39,7 @@ pub enum Op {
     },
     SaveAssay {
         path: String,
+        creating: bool,
         json: String,
     },
     InspectSource {
@@ -54,6 +55,10 @@ pub enum Op {
     },
     DetectGrid {
         input: DetectGridInputV1,
+    },
+    Variation {
+        frame: FrameV1,
+        patterns: Vec<lisca::domain::AlignGridPatternBox>,
     },
     SaveBbox {
         input: SaveBboxInputV2,
@@ -114,6 +119,11 @@ pub enum Op {
         workspace: String,
         path: String,
     },
+    SaveResultPdf {
+        workspace: String,
+        path: std::path::PathBuf,
+        pages: Vec<crate::analysis::pdf::Page>,
+    },
     InferenceHealth,
     InferenceConfigure {
         config: rt::InferenceConfigV1,
@@ -145,6 +155,7 @@ pub enum ReplyKind {
     MetadataSource(Result<SourceSummaryV1, NativeError>),
     Frame(Result<FrameV1, NativeError>),
     Detection(Result<DetectGridResultV2, NativeError>),
+    Variation(Vec<lisca::aligner::PatternScore>),
     SaveBbox(Result<SaveBboxResultV2, NativeError>),
     RoiScan(Result<RoiWorkspaceScanV2, NativeError>),
     RoiFrame(Result<FrameV1, NativeError>),
@@ -161,6 +172,7 @@ pub enum ReplyKind {
     AnalysisResults(Result<Option<rt::AnalysisProgressV1>, NativeError>),
     AnalysisRunManifest(Result<Vec<rt::AnalysisFileV1>, NativeError>),
     AnalysisPlotPreview(Result<PlotPreview, NativeError>),
+    ResultPdf(Result<std::path::PathBuf, String>),
     InferenceHealth(Result<rt::InferenceHealthV1, NativeError>),
     InferenceConfigured(Result<rt::InferenceHealthV1, NativeError>),
     InferenceReferences(Result<Vec<rt::ReferenceSetV1>, NativeError>),
@@ -303,24 +315,36 @@ fn execute(core: &NativeRuntime, generation: &AtomicU64, op: Op) -> ReplyKind {
     match op {
         Op::Summary { path } => ReplyKind::Summary(core.open_workspace(&path)),
         Op::ReadAssay { path } => ReplyKind::Assay(core.read_assay(&path)),
-        Op::SaveAssay { path, json } => {
+        Op::SaveAssay {
+            path,
+            json,
+            creating,
+        } => {
+            if creating {
+                match std::path::Path::new(&path).join("assay.json").try_exists() {
+                    Ok(false) => {}
+                    Ok(true) => return ReplyKind::SaveAssay(Err(NativeError::invalid_input(
+                        "This folder already contains an assay. Open it from Assay or choose a different output folder.",
+                    ))),
+                    Err(error) => return ReplyKind::SaveAssay(Err(NativeError::io(error.to_string()))),
+                }
+            }
             ReplyKind::SaveAssay(core.save_assay(lisca_native::SaveAssayInputV2 {
                 workspace_path: path,
                 json,
             }))
         }
         Op::InspectSource { source, workspace } => {
-            ReplyKind::Source(core.inspect_source(source.clone()).map(|mut axes| {
-                let crop_scope_error = workspace.and_then(|path| {
-                    lisca_native::Workspace::open(path)
-                        .and_then(|workspace| workspace.scope_source_positions(&source, &mut axes))
-                        .err()
-                        .map(|error| error.message().to_string())
-                });
-                InspectedSource {
+            ReplyKind::Source(core.inspect_source(source.clone()).and_then(|mut axes| {
+                let crop_scope_error = match workspace {
+                    Some(path) => lisca_native::Workspace::open(path)?
+                        .scope_source_preview(&source, &mut axes)?,
+                    None => None,
+                };
+                Ok(InspectedSource {
                     axes,
                     crop_scope_error,
-                }
+                })
             }))
         }
         Op::InspectMetadataSource { source } => {
@@ -328,6 +352,9 @@ fn execute(core: &NativeRuntime, generation: &AtomicU64, op: Op) -> ReplyKind {
         }
         Op::LoadFrame { source, frame } => ReplyKind::Frame(core.load_frame(source, frame)),
         Op::DetectGrid { input } => ReplyKind::Detection(core.detect_grid(input)),
+        Op::Variation { frame, patterns } => ReplyKind::Variation(
+            lisca::aligner::variation_scores(&frame.pixels, frame.width, frame.height, &patterns),
+        ),
         Op::SaveBbox {
             mut input,
             reuse_bbox,
@@ -401,6 +428,11 @@ fn execute(core: &NativeRuntime, generation: &AtomicU64, op: Op) -> ReplyKind {
         Op::AnalysisPlotPreview { workspace, path } => {
             ReplyKind::AnalysisPlotPreview(crate::analysis::decode_plot(&workspace, &path))
         }
+        Op::SaveResultPdf {
+            workspace,
+            path,
+            pages,
+        } => ReplyKind::ResultPdf(crate::analysis::pdf::save(&workspace, path, &pages)),
         Op::InferenceHealth => ReplyKind::InferenceHealth(core.inference_health()),
         Op::InferenceConfigure { config } => {
             ReplyKind::InferenceConfigured(core.configure_inference(config))

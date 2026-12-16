@@ -2,7 +2,12 @@ import { UiSchema } from "@effect/ui";
 import { Schema } from "effect";
 import { FullstackRoute } from "./routes";
 
-import { CropProgressSchema, DetectGridResultSchema, SaveBboxResultSchema } from "./types";
+import {
+  AlignGridStateSchema,
+  CropProgressSchema,
+  DetectGridResultSchema,
+  SaveBboxResultSchema,
+} from "./types";
 
 export const AlignCropTarget = Schema.Struct({ pos: Schema.Int, roiExists: Schema.Boolean });
 
@@ -54,8 +59,7 @@ export const AlignMessage = UiSchema.TaggedEnum({
   ApplyVariationExclude: {},
   CancelVariationExclude: {},
   Notice: { text: Schema.String },
-  CanvasPointClicked: { x: Schema.Number, y: Schema.Number },
-  PositionChanged: { pos: Schema.Number },
+  PositionChanged: { pos: Schema.Number, templateGrid: Schema.optional(AlignGridStateSchema) },
   ChannelChanged: { channel: Schema.Number },
   TimeChanged: { time: Schema.Number },
   ZChanged: { z: Schema.Number },

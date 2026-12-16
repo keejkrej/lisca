@@ -31,6 +31,7 @@ export const PendingAnnotationNavigation = Schema.Union([
     openEditor: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({ kind: Schema.Literal("page"), route: FullstackRoute }),
+  Schema.Struct({ kind: Schema.Literal("analyze") }),
 ]);
 
 export const AnnotateMessage = UiSchema.TaggedEnum({
@@ -68,6 +69,9 @@ export const AnnotateMessage = UiSchema.TaggedEnum({
   SaveLabelsRequested: { labels: Schema.Array(Schema.Unknown) },
   LabelsSaved: { labels: Schema.Array(Schema.Unknown) },
   LabelsFailed: { reason: Schema.String },
+  RequestedAnalysis: {},
+  SucceededStartAnalysis: {},
+  FailedStartAnalysis: { reason: Schema.String },
   SaveRequested: {},
   AnnotationSaved: {},
   AnnotationFailed: { reason: Schema.String },

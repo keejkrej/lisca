@@ -251,6 +251,76 @@ fn loaded_assay_keeps_the_chooser_and_metadata_keeps_the_full_output_path() {
 }
 
 #[test]
+fn new_uses_metadata_for_output_and_never_overwrites_an_existing_assay() {
+    let source = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let existing = tempfile::tempdir().unwrap();
+    std::fs::write(existing.path().join("assay.json"), "keep me").unwrap();
+    let mut rt = runtime(Desktop::with_core(core()));
+    rt.set_viewport((2100.0, 1850.0), 1.0);
+    rt.frame(0.1);
+    tap(&mut rt, "workspace-assay-lnp-binding");
+    tap(&mut rt, "workspace-new");
+    assert_eq!(rt.state.route(), Route::Metadata);
+    assert!(rt.file_dialog().is_none());
+    assert!(rt.find("metadata-name").is_some());
+    assert!(rt.find("metadata-continue").is_none());
+    assert!(rt.state.metadata.draft.text.contains("lnp-binding"));
+    assert!(!rt.state.metadata.dirty);
+
+    tap(&mut rt, "metadata-name");
+    rt.paste("Test draft");
+    rt.frame(0.05);
+    tap(&mut rt, "metadata-output-browse");
+    rt.resolve_file_dialog(Some(existing.path().into()))
+        .unwrap();
+    rt.frame(0.05);
+    assert!(rt.state.metadata.draft.text.contains("Test draft"));
+    tap(&mut rt, "metadata-save");
+    pump_until(&mut rt, |s| s.metadata.error.is_some(), "output conflict");
+    assert_eq!(
+        std::fs::read_to_string(existing.path().join("assay.json")).unwrap(),
+        "keep me"
+    );
+    assert!(rt.state.workspace.path.is_none());
+    tap(&mut rt, "metadata-output-browse");
+    rt.resolve_file_dialog(Some(output.path().into())).unwrap();
+    rt.frame(0.05);
+    tap(&mut rt, "metadata-add-sample");
+    for (field, text) in [
+        ("metadata-source", source.path().to_str().unwrap()),
+        ("metadata-interval", "2"),
+        ("metadata-sample-0-name", "A"),
+        ("metadata-sample-0-positions", "0"),
+    ] {
+        tap(&mut rt, field);
+        rt.paste(text);
+        rt.frame(0.05);
+    }
+    assert_eq!(
+        rt.state.metadata.output_folder.as_deref(),
+        Some(output.path())
+    );
+    assert!(rt.state.metadata.can_save(false));
+    let before = rt.state.metadata.save_token;
+    command_key(&mut rt, rune::Key::Command('s'));
+    assert_ne!(before, rt.state.metadata.save_token);
+    pump_until(&mut rt, |s| !s.metadata.saving, "first save");
+    assert_eq!(rt.state.metadata.error, None);
+    pump_until(&mut rt, |s| !s.workspace.loading, "first workspace");
+    assert_eq!(rt.state.workspace.error, None);
+    assert!(rt
+        .state
+        .workspace
+        .summary
+        .as_ref()
+        .is_some_and(|summary| summary.assay.is_some()));
+    assert!(output.path().join("assay.json").exists());
+    assert!(rt.find("metadata-output-copy").is_some());
+    assert!(!rt.state.metadata.dirty);
+}
+
+#[test]
 fn assay_tile_selection_follows_keyboard_activation() {
     let mut rt = runtime(Desktop::with_core(core()));
     rt.set_viewport((1440.0, 900.0), 1.5);
@@ -363,11 +433,11 @@ fn align_shortcuts_keep_sparse_frames_and_position_commands_separate() {
         version: lisca_native::INTERFACE_VERSION,
         source: source(Path::new(".")),
         positions: vec![7, 67],
-        position_labels: Vec::new(),
+        position_labels: vec!["Control".into(), "Treated".into()],
         times: vec![0, 6, 12],
         time_labels: Vec::new(),
-        channels: vec![0],
-        z_slices: vec![0],
+        channels: vec![0, 4],
+        z_slices: vec![0, 8],
         z_slice_labels: Vec::new(),
         channel_labels: Vec::new(),
     });
@@ -392,6 +462,27 @@ fn align_shortcuts_keep_sparse_frames_and_position_commands_separate() {
     );
     command_key(&mut rt, rune::Key::Right);
     assert_eq!(rt.state.align.pos, 67, "last position must not wrap");
+
+    rt.set_viewport((1440.0, 1100.0), 1.0);
+    rt.frame(0.1);
+    tap(&mut rt, "align-channel");
+    tap(&mut rt, "align-channel-option-4");
+    assert_eq!(rt.state.align.channel, 4);
+    assert!(rt.find("align-position-picker").is_none());
+    tap(&mut rt, "header-expert");
+    tap(&mut rt, "align-z-next");
+    assert_eq!(rt.state.align.z, 8);
+    tap(&mut rt, "align-position-picker");
+    assert!(rt
+        .elements()
+        .iter()
+        .any(|el| el.text.as_deref() == Some("Control")));
+    rt.update(|s, _| s.align.mark_grid_dirty());
+    tap(&mut rt, "align-position-picker-option-7");
+    assert!(rt.find("leave-dialog").is_some());
+    assert_eq!(rt.state.align.pos, 67);
+    tap(&mut rt, "leave-discard");
+    assert_eq!(rt.state.align.pos, 7);
 }
 
 #[test]
@@ -473,12 +564,19 @@ fn annotate_shortcuts_leave_text_editing_and_unsaved_labels_alone() {
         rt.state.annotate.roi, 0,
         "an unsaved label prevents leaving the ROI"
     );
+    assert!(rt.find("leave-dialog").is_some());
+    tap(&mut rt, "leave-cancel");
+    assert!(rt.state.annotate.dirty);
     rt.key(rune::Key::Text("]".into()).into());
     rt.frame(0.1);
     assert_eq!(
         rt.state.annotate.time, 0,
         "an unsaved label prevents changing frame"
     );
+    assert!(rt.find("leave-dialog").is_some());
+    tap(&mut rt, "leave-discard");
+    assert_eq!(rt.state.annotate.time, 6);
+    assert!(!rt.state.annotate.dirty);
 }
 
 #[test]
@@ -816,14 +914,472 @@ fn saving_samples_reload_align_and_limits_crop_to_the_new_scope() {
     desktop.select_route(Route::Align);
     pump_desktop_until(
         &mut desktop,
-        |d| d.align.frame.is_some(),
-        "unscoped preview",
+        |d| d.align.crop_scope_error.is_some(),
+        "invalid sample selection",
     );
-    assert_eq!(desktop.align.axes.as_ref().unwrap().positions, [0, 1]);
-    assert!(desktop.align.crop_scope_error.is_some());
+    assert!(desktop.align.axes.as_ref().unwrap().positions.is_empty());
+    assert!(desktop.align.frame.is_none());
+    assert!(!desktop.align.can_begin_crop());
     desktop.start_crop();
     assert!(!desktop.align.crop.starting);
     assert!(!workspace.join("roi/Pos0").exists());
+
+    // Keep resolvable samples visible, without falling back to every source position.
+    desktop.select_route(Route::Metadata);
+    assay["samples"] = serde_json::json!([
+        { "name": "Missing", "positions": "2" },
+        { "name": "In scope", "positions": "1" },
+    ]);
+    desktop.metadata.draft.replace_text(assay.to_string());
+    desktop.metadata.mark_dirty();
+    desktop.save_metadata();
+    pump_desktop_until(&mut desktop, |d| !d.metadata.saving, "mixed scope save");
+    desktop.select_route(Route::Align);
+    pump_desktop_until(
+        &mut desktop,
+        |d| d.align.crop_scope_error.is_some(),
+        "unresolved sample warning",
+    );
+    assert_eq!(desktop.align.axes.as_ref().unwrap().positions, [1]);
+    pump_desktop_until(&mut desktop, |d| d.align.frame.is_some(), "valid preview");
+    assert_eq!(desktop.align.pos, 1);
+    assert!(!desktop.align.can_begin_crop());
+    desktop.start_crop();
+    assert!(!desktop.align.crop.starting);
+}
+
+fn draw_path(rt: &mut Runtime<Desktop>, key: &str, path: &[(f32, f32)]) {
+    let [x, y, w, h] = bounds(rt, key);
+    rt.pointer_down(x + w * path[0].0, y + h * path[0].1);
+    rt.frame(0.02);
+    for &(u, v) in &path[1..] {
+        rt.pointer_move(x + w * u, y + h * v);
+        rt.frame(0.02);
+    }
+    let &(u, v) = path.last().unwrap();
+    rt.pointer_up(x + w * u, y + h * v);
+    rt.frame(0.05);
+}
+
+#[test]
+fn align_pointer_tools_and_selection_edit_the_saved_rect_grid() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut desktop = Desktop::with_core(core());
+    desktop.nav.select(Route::Align);
+    desktop.workspace.path = Some(temp.path().into());
+    desktop.align.accept_frame(
+        0,
+        lisca_native::FrameV1::new(100, 100, vec![0; 10000], Default::default()),
+    );
+    let mut saved = desktop.align.save_input("w").unwrap().align_state;
+    saved.grid.spacing_a = 20.0;
+    saved.grid.spacing_b = 30.0;
+    saved.grid.pattern_width = 10.0;
+    saved.grid.pattern_height = 10.0;
+    desktop.align.load_snapshot(Some(saved));
+    let mut rt = runtime(desktop);
+    rt.set_viewport((1850.0, 1550.0), 1.0);
+    rt.frame(0.05);
+    tap(&mut rt, "align-detect-hex");
+    assert_eq!(
+        rt.state.align.detect_shape,
+        Some(lisca_native::GridShapeV1::Hex)
+    );
+    assert!(!rt.state.align.dirty);
+    tap(&mut rt, "align-edit");
+    draw_path(
+        &mut rt,
+        "align-canvas",
+        &[(0.3, 0.5), (0.7, 0.5), (0.3, 0.5)],
+    );
+    assert_eq!(
+        rt.state.align.excluded.iter().copied().collect::<Vec<_>>(),
+        vec![(-1, 0), (0, 0), (1, 0)]
+    );
+    tap(&mut rt, "align-clear-excluded");
+    tap(&mut rt, "align-pan");
+    draw_path(&mut rt, "align-canvas", &[(0.5, 0.5), (0.6, 0.45)]);
+    let grid = rt.state.align.save_input("w").unwrap().align_state.grid;
+    assert!((grid.tx - 10.0).abs() < 0.1 && (grid.ty + 5.0).abs() < 0.1);
+    assert_eq!((grid.spacing_a, grid.spacing_b), (20.0, 30.0));
+    tap(&mut rt, "align-zoom-spacing");
+    draw_path(&mut rt, "align-canvas", &[(0.5, 0.5), (0.7, 0.5)]);
+    assert_eq!(
+        rt.state.align.save_input("w").unwrap().align_state.grid,
+        grid
+    );
+    tap(&mut rt, "align-lock-spacing");
+    draw_path(&mut rt, "align-canvas", &[(0.5, 0.5), (0.7, 0.5)]);
+    let grid = rt.state.align.save_input("w").unwrap().align_state.grid;
+    assert!((grid.spacing_a - 30.0).abs() < 0.1 && (grid.spacing_b - 45.0).abs() < 0.1);
+}
+
+#[test]
+fn log_std_preview_waits_for_apply_and_merges_the_current_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desktop = Desktop::with_core(core());
+    desktop.nav.select(Route::Align);
+    desktop.workspace.path = Some(dir.path().into());
+    let mut pixels = vec![100; 400];
+    for y in 2..8 {
+        for x in 12..18 {
+            pixels[y * 20 + x] = 220;
+        }
+    }
+    desktop.align.accept_frame(
+        0,
+        lisca_native::FrameV1::new(20, 20, pixels, Default::default()),
+    );
+    let mut saved = desktop.align.save_input("w").unwrap().align_state;
+    saved.grid.tx = -5.0;
+    saved.grid.ty = -5.0;
+    saved.grid.spacing_a = 10.0;
+    saved.grid.spacing_b = 10.0;
+    saved.grid.pattern_width = 10.0;
+    saved.grid.pattern_height = 10.0;
+    desktop.align.load_snapshot(Some(saved));
+    let mut rt = runtime(desktop);
+    rt.set_viewport((1820.0, 1550.0), 1.0);
+    rt.frame(0.1);
+    tap(&mut rt, "align-variation-exclude");
+    pump_until(
+        &mut rt,
+        |s| s.align.variation.preview.is_some(),
+        "log-std preview",
+    );
+    rt.frame(0.05);
+    assert!(!rt.state.align.dirty);
+    tap(&mut rt, "align-variation-cancel");
+    assert!(!rt.state.align.dirty && rt.state.align.excluded.is_empty());
+    tap(&mut rt, "align-variation-exclude");
+    pump_until(
+        &mut rt,
+        |s| s.align.variation.preview.is_some(),
+        "second preview",
+    );
+    rt.frame(0.05);
+    tap(&mut rt, "align-variation-apply");
+    assert_eq!(
+        rt.state.align.excluded.iter().copied().collect::<Vec<_>>(),
+        vec![(0, 0), (0, 1), (1, 1)]
+    );
+    assert_eq!(
+        rt.state.align.save_input("w").unwrap().csv,
+        "roi,x,y,w,h\n0,10,0,10,10\n"
+    );
+    tap(&mut rt, "align-clear-excluded");
+    tap(&mut rt, "align-edit");
+    draw_path(&mut rt, "align-canvas", &[(0.75, 0.25)]);
+    assert!(rt.state.align.excluded.contains(&(1, 0)));
+    tap(&mut rt, "align-variation-exclude");
+    pump_until(
+        &mut rt,
+        |s| s.align.variation.preview.is_some(),
+        "preview with selection",
+    );
+    rt.frame(0.05);
+    tap(&mut rt, "align-variation-apply");
+    assert_eq!(rt.state.align.excluded.len(), 4);
+    assert!(rt.state.align.save_input("w").is_none());
+}
+
+#[test]
+fn annotate_changes_sections_by_mode_and_makes_one_edit_per_drag() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut desktop = Desktop::with_core(core());
+    desktop.nav.select(Route::Annotate);
+    desktop.workspace.path = Some(temp.path().into());
+    desktop.annotate.accept_scan(
+        0,
+        lisca_native::RoiWorkspaceScanV2 {
+            version: lisca_native::INTERFACE_VERSION,
+            positions: vec![lisca_native::RoiPositionV2 {
+                pos: 0,
+                channels: vec![0],
+                times: vec![0],
+                z_slices: vec![0],
+                rois: vec![lisca_native::RoiBoxV2 {
+                    roi: 0,
+                    file_name: "Roi0.tif".into(),
+                    x: 0,
+                    y: 0,
+                    w: 32,
+                    h: 32,
+                }],
+            }],
+        },
+    );
+    desktop.annotate.accept_frame(
+        0,
+        lisca_native::FrameV1::new(32, 32, vec![42; 1024], Default::default()),
+    );
+    desktop.annotate.accept_labels(
+        0,
+        vec![lisca_native::AnnotationLabelV2 {
+            id: "test".into(),
+            name: "Test".into(),
+            color: "#fe0000".into(),
+        }],
+    );
+    let mut rt = runtime(desktop);
+    rt.set_viewport((1700.0, 1450.0), 1.0);
+    rt.frame(0.05);
+    assert!(rt.find("annotate-tools").is_none());
+    assert!(rt.find("annotate-brush").is_none());
+    tap(&mut rt, "annotate-label-test");
+    assert_eq!(rt.state.annotate.selected_label.as_deref(), Some("test"));
+    tap(&mut rt, "annotate-label-test");
+    assert!(rt.state.annotate.selected_label.is_none());
+    tap(&mut rt, "annotate-segmentation");
+    for name in [
+        "annotate-tool-brush",
+        "annotate-tool-lasso",
+        "annotate-tool-point",
+        "annotate-tool-erase",
+        "annotate-tool-magnifier",
+        "annotate-opacity",
+        "annotate-brush-size",
+    ] {
+        assert!(rt.find(name).is_some(), "{name}");
+    }
+    assert!(rt.find("annotate-remove-mask").is_none());
+    assert!(bounds(&rt, "annotate-tools")[1] < bounds(&rt, "annotate-labels")[1]);
+    assert!(bounds(&rt, "annotate-edit")[1] < bounds(&rt, "annotate-brush")[1]);
+    tap(&mut rt, "annotate-tool-lasso");
+    let path = [(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75)];
+    draw_path(&mut rt, "annotate-canvas", &path);
+    let painted = rt.state.annotate.mask.clone().unwrap();
+    assert_eq!(painted.pixels.iter().filter(|&&c| c == 1).count(), 256);
+    tap(&mut rt, "annotate-undo");
+    assert!(rt.state.annotate.mask.as_ref().unwrap().is_blank());
+    tap(&mut rt, "annotate-redo");
+    assert_eq!(rt.state.annotate.mask.as_ref(), Some(&painted));
+    tap(&mut rt, "annotate-tool-erase");
+    draw_path(&mut rt, "annotate-canvas", &path);
+    assert!(rt.state.annotate.mask.as_ref().unwrap().is_blank());
+    tap(&mut rt, "annotate-tool-brush");
+    draw_path(&mut rt, "annotate-canvas", &[(0.1, 0.5), (0.9, 0.5)]);
+    assert!(
+        rt.state.annotate.mask.as_ref().unwrap().pixels[16 * 32..17 * 32]
+            .iter()
+            .all(|&c| c == 1)
+    );
+    tap(&mut rt, "annotate-undo");
+    assert!(rt.state.annotate.mask.as_ref().unwrap().is_blank());
+}
+
+#[test]
+fn save_pdf_uses_the_gallery_groups_and_the_native_save_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desktop = Desktop::with_core(core());
+    desktop.nav.select(Route::Analysis);
+    desktop.workspace.path = Some(dir.path().into());
+    let mut files = vec![];
+    for path in [
+        "results/B/traces.png",
+        "results/A/traces.png",
+        "results/auc.png",
+    ] {
+        let abs = dir.path().join(path);
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        image::RgbaImage::from_pixel(8, 4, image::Rgba([255, 0, 45, 128]))
+            .save(&abs)
+            .unwrap();
+        files.push(lisca_native::runtime::AnalysisFileV1 {
+            csv: String::new(),
+            file_name: abs.file_name().unwrap().to_string_lossy().into(),
+            kind: "png".into(),
+            path: path.into(),
+        });
+    }
+    desktop.analysis.accept_manifest(0, files);
+    desktop.load_analysis_preview(true);
+    let mut rt = runtime(desktop);
+    rt.set_viewport((1450.0, 1000.0), 1.0);
+    rt.frame(0.1);
+    assert!(rt.find("analysis-start").is_none());
+    assert!(rt.find("analysis-view-0").is_some());
+    tap(&mut rt, "analysis-save-pdf");
+    assert!(rt.file_dialog().is_some());
+    rt.resolve_file_dialog(None).unwrap();
+    rt.frame(0.05);
+    assert!(rt.state.analysis.export_token.is_none());
+    tap(&mut rt, "analysis-save-pdf");
+    let file = dir.path().join("report.pdf");
+    rt.resolve_file_dialog(Some(file.clone())).unwrap();
+    rt.frame(0.05);
+    pump_until(&mut rt, |s| s.analysis.export_token.is_none(), "PDF export");
+    assert_eq!(rt.state.analysis.export_error, None);
+    let data = std::fs::read(&file).unwrap();
+    assert!(data.starts_with(b"%PDF-"));
+    let pdf = String::from_utf8_lossy(&data);
+    assert!(pdf.contains("/Count 2"));
+    assert_eq!(pdf.matches("/Subtype /Image").count(), 3);
+    assert!(pdf.find("(A) Tj").unwrap() < pdf.find("(B) Tj").unwrap());
+
+    std::fs::remove_file(dir.path().join("results/auc.png")).unwrap();
+    tap(&mut rt, "analysis-save-pdf");
+    rt.resolve_file_dialog(Some(file.clone())).unwrap();
+    rt.frame(0.05);
+    pump_until(
+        &mut rt,
+        |s| s.analysis.export_token.is_none(),
+        "PDF failure",
+    );
+    assert!(rt.state.analysis.export_error.is_some());
+    assert_eq!(
+        std::fs::read(file).unwrap(),
+        data,
+        "failed export must preserve an existing PDF"
+    );
+}
+
+#[test]
+fn idle_stages_keep_their_rails_without_standalone_loaders() {
+    let mut rt = runtime(Desktop::with_core(core()));
+    rt.set_viewport((1920.0, 1550.0), 1.0);
+    for route in [Route::Align, Route::Annotate, Route::Analysis] {
+        rt.update(|s, _| s.select_route(route));
+        rt.frame(0.1);
+        for expert in [false, true] {
+            if expert {
+                command_key(&mut rt, rune::Key::Command('e'));
+            }
+            for key in [
+                "align-source",
+                "align-source-file",
+                "align-source-folder",
+                "align-scan",
+                "align-load-saved",
+                "workspace-source-path",
+                "workspace-open",
+                "workspace-refresh",
+                "annotate-load-scan",
+                "analysis-label-free",
+                "analysis-refresh-results",
+            ] {
+                assert!(rt.find(key).is_none(), "{key} on {route:?}");
+            }
+            assert!(rt.find("stage-go-metadata").is_some(), "{route:?}");
+            let sections = match route {
+                Route::Align => vec![
+                    "align-navigation",
+                    "align-contrast",
+                    "align-grid",
+                    "align-tools",
+                    "align-selection",
+                    "align-action",
+                ],
+                Route::Annotate => vec![
+                    "annotate-navigation",
+                    "annotate-contrast",
+                    "annotate-mode",
+                    "annotate-labels",
+                    "annotate-edit",
+                    "annotate-actions",
+                ],
+                _ => vec!["analysis-actions"],
+            };
+            for section in sections {
+                assert!(rt.find(section).is_some(), "{section} on {route:?}");
+            }
+            match route {
+                Route::Align => assert_eq!(rt.find("align-drift").is_some(), expert),
+                Route::Annotate => {
+                    assert_eq!(rt.find("annotate-position-picker").is_some(), expert)
+                }
+                Route::Analysis => assert_eq!(rt.find("analysis-summary").is_some(), expert),
+                _ => unreachable!(),
+            }
+        }
+        command_key(&mut rt, rune::Key::Command('e'));
+    }
+    tap(&mut rt, "stage-go-metadata");
+    assert_eq!(rt.state.route(), Route::Metadata);
+}
+
+#[test]
+fn uncropped_assay_points_back_to_align_and_does_not_read_a_nonexistent_frame() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = core();
+    host.save_assay(SaveAssayInputV2 {
+        workspace_path: temp.path().display().to_string(),
+        json: assay_json(temp.path(), temp.path()),
+    })
+    .unwrap();
+    let mut desktop = Desktop::with_core(host);
+    desktop.open_workspace(temp.path().into());
+    desktop.select_route(Route::Annotate);
+    let mut rt = runtime(desktop);
+    pump_until(
+        &mut rt,
+        |s| s.annotate.scan.is_some() || s.annotate.scan_error.is_some(),
+        "ROI scan",
+    );
+    rt.frame(0.1);
+    assert!(rt.find("annotate-load-scan").is_none());
+    assert!(rt.find("annotate-mode").is_some());
+    assert_eq!(rt.state.annotate.frame_token, 0);
+    assert!(!rt.state.annotate.frame_loading);
+    tap(&mut rt, "stage-go-align");
+    pump_until(
+        &mut rt,
+        |s| s.align.source_error.is_some(),
+        "missing source",
+    );
+    assert!(rt.find("stage-go-metadata").is_some());
+    assert!(rt.find("align-source").is_none());
+}
+
+#[test]
+fn align_separates_grid_from_detection_and_keeps_geometry_in_expert() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut desktop = Desktop::with_core(core());
+    desktop.nav.select(Route::Align);
+    desktop.workspace.path = Some(temp.path().into());
+    desktop.align.accept_frame(
+        0,
+        lisca_native::FrameV1::new(64, 64, vec![0; 4096], Default::default()),
+    );
+    let mut rt = runtime(desktop);
+    rt.set_viewport((1920.0, 1700.0), 1.0);
+    rt.frame(0.0);
+    assert!(rt.find("align-shape-square").is_some());
+    assert!(rt.find("align-shape-hex").is_some());
+    assert!(rt.find("align-shape-rect").is_none());
+    for key in [
+        "align-detect-auto",
+        "align-detect-square",
+        "align-detect-hex",
+        "align-pan",
+        "align-rotate",
+        "align-zoom-spacing",
+        "align-zoom-pattern",
+        "align-magnifier",
+        "align-edit",
+        "align-exclude-all",
+        "align-edge-exclude",
+    ] {
+        assert!(rt.find(key).is_some(), "missing {key}");
+    }
+    assert!(rt.find("align-drift-reference").is_none());
+    assert!(rt.find("align-spacing-x").is_none());
+    tap(&mut rt, "align-shape-hex");
+    let input = rt.state.align.save_input("workspace").expect("manual grid");
+    assert_eq!(input.align_state.grid.shape, lisca_native::GridShapeV1::Hex);
+    command_key(&mut rt, rune::Key::Command('e'));
+    for key in [
+        "align-offset-x",
+        "align-offset-y",
+        "align-rotation",
+        "align-spacing-x",
+        "align-spacing-y",
+        "align-pattern-width",
+        "align-pattern-height",
+        "align-drift-reference",
+    ] {
+        assert!(rt.find(key).is_some(), "missing {key}");
+    }
 }
 
 #[test]
@@ -993,6 +1549,7 @@ fn align_edits_saved_drift_and_preserves_it_after_detection() {
         "saved alignment",
     );
     assert_eq!(rt.state.align.time, 4);
+    command_key(&mut rt, rune::Key::Command('e'));
     tap(&mut rt, "align-drift-reference");
     rt.update(|s, _| s.save_alignment());
     pump_until(
@@ -1234,14 +1791,9 @@ fn analysis_reports_real_missing_data_and_cancelable_task_state() {
     );
     assert!(progress.error.is_some());
     assert!(desktop.analysis.manifest.is_empty());
-    pump_desktop_until(
-        &mut desktop,
-        |d| d.analysis.inference.is_some() || d.analysis.inference_error.is_some(),
-        "inference health",
-    );
-    assert!(
-        desktop.analysis.inference.is_some() || desktop.analysis.inference_error.is_some(),
-        "label-free configuration is reported, never fabricated"
+    assert_eq!(
+        desktop.inference_settings.health_token, 0,
+        "reviewing analysis should not probe the inference provider"
     );
 
     desktop.refresh_tasks();
@@ -1319,6 +1871,19 @@ fn headless_window_renders_every_route_and_opens_the_task_center() {
     assert!(rt.find("shell-dialog-scrim").is_some());
     tap(&mut rt, "close-shell-dialog");
     assert!(rt.find("shell-dialog-scrim").is_none());
+    rt.update(|s, _| s.select_route(Route::Metadata));
+    pump_until(&mut rt, |s| s.metadata.document.is_some(), "metadata");
+    rt.update(|s, tx| s.open_source_file_dialog(tx));
+    rt.frame(0.0);
+    assert!(rt.file_dialog().is_some());
+    rt.resolve_file_dialog(Some(PathBuf::from("/fixtures/plate.nd2")))
+        .expect("resolve source");
+    rt.frame(0.0);
+    assert!(rt.state.metadata.dirty);
+    assert!(rt.state.metadata.draft.text.contains("plate.nd2"));
+    assert!(matches!(rt.state.workspace.source(),
+        Some(lisca_native::SourceDescriptorV1::Nd2 { path }) if path.ends_with("missing.nd2")));
+    rt.update(|s, _| s.metadata.reset());
     // The file dialog opens headlessly and can be answered without a display.
     rt.update(|s, tx| s.open_workspace_dialog(tx));
     rt.frame(0.0);
@@ -1330,17 +1895,6 @@ fn headless_window_renders_every_route_and_opens_the_task_center() {
         |s| s.workspace.error.is_some(),
         "workspace open error",
     );
-
-    rt.update(|s, tx| s.open_source_file_dialog(tx));
-    rt.frame(0.0);
-    assert!(rt.file_dialog().is_some());
-    rt.resolve_file_dialog(Some(PathBuf::from("/fixtures/plate.nd2")))
-        .expect("resolve source");
-    rt.frame(0.0);
-    assert!(matches!(
-        rt.state.workspace.source_override,
-        Some(lisca_native::SourceDescriptorV1::Nd2 { .. })
-    ));
 }
 
 #[test]
@@ -1443,8 +1997,9 @@ fn one_window_carries_a_fixture_through_metadata_align_crop_annotation_and_analy
         desktop.annotate.error
     );
 
-    desktop.select_route(Route::Analysis);
-    desktop.start_analysis();
+    desktop.analyze_from_annotate();
+    assert_eq!(desktop.route(), Route::Analysis);
+    assert!(desktop.analysis.starting);
     pump_desktop_until(
         &mut desktop,
         |d| {

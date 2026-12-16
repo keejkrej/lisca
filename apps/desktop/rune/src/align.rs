@@ -17,10 +17,12 @@ use lisca_native::{
 };
 
 use crate::imaging;
-use crate::ui::{self, Paint};
+use crate::ui::{self, axis_track, Paint};
 
 mod drift;
+mod geometry;
 mod overlay;
+mod variation;
 
 pub(crate) use drift::translate_box;
 
@@ -62,12 +64,12 @@ pub struct AlignState {
     pub source_error: Option<String>,
     pub crop_scope_error: Option<String>,
     pub source_token: u64,
-    source_fields_open: bool,
 
     pub pos: u32,
     pub channel: u32,
     pub time: u32,
     pub z: u32,
+    navigation_picker: Option<Axis>,
 
     pub frame: Option<FrameV1>,
     pub frame_loading: bool,
@@ -82,9 +84,12 @@ pub struct AlignState {
     pub display_min: u32,
     pub display_max: u32,
 
-    pub shape: GridShapeV1,
-    pub grid_visible: Option<bool>,
-    pub grid_opacity: Option<f64>,
+    grid: GridStateV2,
+    template_grid: GridStateV2,
+    pub detect_shape: Option<GridShapeV1>,
+    geometry: geometry::Editor,
+    pub(crate) variation: variation::Variation,
+    rebuild_boxes: bool,
     pub detection: Option<DetectGridResultV2>,
     pub detection_error: Option<String>,
     pub detection_token: u64,
@@ -112,11 +117,11 @@ impl Default for AlignState {
             source_error: None,
             crop_scope_error: None,
             source_token: 0,
-            source_fields_open: false,
             pos: 0,
             channel: 0,
             time: 0,
             z: 0,
+            navigation_picker: None,
             frame: None,
             frame_loading: false,
             frame_error: None,
@@ -129,9 +134,12 @@ impl Default for AlignState {
             pan_origin: [0.0; 2],
             display_min: 0,
             display_max: 0,
-            shape: GridShapeV1::Rect,
-            grid_visible: None,
-            grid_opacity: None,
+            grid: geometry::default_grid(),
+            template_grid: geometry::default_grid(),
+            detect_shape: None,
+            geometry: geometry::Editor::default(),
+            variation: variation::Variation::default(),
+            rebuild_boxes: false,
             detection: None,
             detection_error: None,
             detection_token: 0,
@@ -211,7 +219,7 @@ impl AlignState {
         if !axes.z_slices.contains(&self.z) {
             self.z = axes.z_slices.first().copied().unwrap_or(0);
         }
-        if self.frame_index() != previous {
+        if self.frame_index() != previous || axes.positions.is_empty() {
             self.frame = None;
             self.frame_error = None;
             self.frame_loading = false;
@@ -251,6 +259,7 @@ impl AlignState {
             return false;
         }
         self.frame_loading = false;
+        self.frame = None;
         self.frame_error = Some(message);
         true
     }
@@ -261,10 +270,16 @@ impl AlignState {
         }
         self.detection_token = 0;
         self.detection_error = None;
-        self.shape = detection.shape;
         self.excluded.clear();
         let [dx, dy] = overlay::drift_at(self.current_drift(), self.detection_time);
-        self.drift.grid_offset = [-dx, -dy];
+        let opacity = self.grid.opacity;
+        self.grid = Self::grid_state(&detection);
+        self.grid.enabled = true;
+        self.grid.opacity = opacity;
+        self.grid.tx -= dx;
+        self.grid.ty -= dy;
+        self.sync_geometry();
+        self.rebuild_boxes = true;
         self.detection = Some(detection);
         self.mark_grid_dirty();
         true
@@ -279,7 +294,7 @@ impl AlignState {
         true
     }
 
-    pub fn accept_saved(&mut self, token: u64, captured: usize) -> bool {
+    pub fn accept_saved(&mut self, token: u64) -> bool {
         if token != self.save_token {
             return false;
         }
@@ -288,15 +303,9 @@ impl AlignState {
         if self.revision == self.submitted_revision {
             self.dirty = false;
             self.drift.draft = None;
-            if self.detection.is_none() {
-                self.drift.grid_offset = [0.0; 2];
-            }
+            self.rebuild_boxes = false;
         }
-        self.save_status = Some(if self.detection.is_some() {
-            format!("Alignment saved · {captured} ROI box(es). Crop can start now.")
-        } else {
-            "Alignment saved. Crop can start now.".to_string()
-        });
+        self.save_status = Some("Alignment saved".to_string());
         true
     }
 
@@ -428,8 +437,10 @@ impl AlignState {
         if self.frame.is_none() {
             return false;
         }
+        if self.select_tool_key(key) {
+            return true;
+        }
         let scale = match key.as_str() {
-            "5" => self.viewport_zoom.max(2.0),
             "0" if self.viewport_zoom > 1.0 => 1.0,
             "=" | "+" if self.viewport_zoom > 1.0 => self.viewport_zoom * 2.0,
             "-" | "_" if self.viewport_zoom > 1.0 => self.viewport_zoom / 2.0,
@@ -446,20 +457,25 @@ impl AlignState {
     }
 
     pub(crate) fn can_save_grid(&self) -> bool {
+        self.can_edit_grid()
+    }
+
+    fn can_edit_grid(&self) -> bool {
         !self.busy()
             && self.detection_token == 0
-            && (self.detection.is_some() || self.drift.draft.is_some())
+            && self.frame.is_some()
+            && !self.frame_loading
+            && self.frame_error.is_none()
+            && !self.source_loading
+            && self.source_error.is_none()
     }
 
     pub(crate) fn can_detect_grid(&self) -> bool {
-        !self.busy() && self.source.is_some() && self.frame.is_some() && !self.frame_loading
+        self.can_edit_grid() && self.source.is_some()
     }
 
     pub(crate) fn can_begin_crop(&self) -> bool {
-        !self.busy()
-            && self.frame.is_some()
-            && !self.source_loading
-            && self.crop_scope_error.is_none()
+        self.can_edit_grid() && self.crop_scope_error.is_none()
     }
 
     pub(crate) fn can_step_position(&self, forward: bool) -> bool {
@@ -510,7 +526,7 @@ impl AlignState {
     pub fn grid_state(detection: &DetectGridResultV2) -> GridStateV2 {
         GridStateV2 {
             enabled: detection.enabled,
-            shape: detection.shape,
+            shape: geometry::canonical_shape(detection.shape),
             tx: detection.tx,
             ty: detection.ty,
             rotation: detection.rotation,
@@ -523,106 +539,105 @@ impl AlignState {
     }
 
     pub fn mark_grid_dirty(&mut self) {
+        self.variation.dismiss();
         self.dirty = true;
         self.revision = self.revision.wrapping_add(1);
         self.save_status = None;
+    }
+
+    pub(crate) fn begin_position(&mut self, pos: u32) {
+        // An unaligned position starts with the previous grid. Its selections
+        // and drift always belong to this position alone.
+        self.template_grid = self.grid.clone();
+        self.pos = pos;
+        self.saved_state = None;
+        self.discard_grid_draft();
+        self.frame = None;
+        self.frame_error = None;
     }
 
     pub fn discard_grid_draft(&mut self) {
         self.detection_token = 0;
         self.detection_error = None;
         self.detection = None;
+        self.variation.dismiss();
         self.drift = drift::Editor::default();
+        self.grid = self
+            .saved_state
+            .as_ref()
+            .map(|saved| saved.grid.clone())
+            .unwrap_or_else(|| self.template_grid.clone());
+        self.grid.shape = geometry::canonical_shape(self.grid.shape);
+        self.excluded = self
+            .saved_state
+            .iter()
+            .flat_map(|saved| &saved.excluded_patterns)
+            .map(|point| (point.i, point.j))
+            .collect();
+        self.rebuild_boxes = false;
         self.sync_drift_fields();
-        self.excluded.clear();
         self.dirty = false;
         self.save_status = None;
         self.save_error = None;
     }
 
-    fn base_grid(&self) -> Option<GridStateV2> {
-        let mut grid = self
-            .detection
-            .as_ref()
-            .map(Self::grid_state)
-            .or_else(|| self.saved_state.as_ref().map(|saved| saved.grid.clone()))?;
-        grid.tx += self.drift.grid_offset[0];
-        grid.ty += self.drift.grid_offset[1];
-        Some(grid)
+    pub(crate) fn load_snapshot(&mut self, saved: Option<SavedAlignStateV2>) {
+        self.saved_state = saved;
+        if !self.dirty {
+            let status = self.save_status.take();
+            self.discard_grid_draft();
+            self.save_status = status;
+        }
     }
 
-    fn preview_grid(&self) -> Option<GridStateV2> {
-        let mut grid = self.base_grid()?;
-        grid.enabled = self.grid_visible.unwrap_or(grid.enabled);
-        grid.opacity = self.grid_opacity.unwrap_or(grid.opacity);
-        Some(grid)
+    pub(crate) fn reuse_bbox(&self) -> bool {
+        self.saved_state.is_some() && !self.rebuild_boxes
     }
 
-    /// Drift-only edits reuse the existing boxes in the save worker.
+    fn layout(&self, time: u32) -> Option<overlay::Layout> {
+        let frame = self.frame.as_ref()?;
+        overlay::layout(
+            &self.grid,
+            self.current_drift(),
+            time,
+            (frame.width, frame.height),
+        )
+    }
+
+    /// Keep existing ROI numbers for drift-only edits. After geometry or selection
+    /// edits, export the same visible boxes as the overlay at the reference time.
     pub fn save_input(&self, workspace_path: &str) -> Option<SaveBboxInputV2> {
-        let grid = self.base_grid()?;
-        let excluded_patterns = if self.detection.is_some() {
-            self.excluded
-                .iter()
-                .map(|(i, j)| PatternCoordV2 { i: *i, j: *j })
-                .collect()
+        let csv = if self.reuse_bbox() {
+            String::new()
         } else {
-            self.saved_state.as_ref()?.excluded_patterns.clone()
+            let reference = self
+                .current_drift()
+                .map_or(self.time, |drift| drift.reference_time);
+            let mut boxes = self.layout(reference)?.patterns;
+            boxes.retain(|b| !self.excluded.contains(&(b.i, b.j)));
+            if boxes.is_empty() {
+                return None;
+            }
+            lisca::aligner::pattern_csv(&boxes)
         };
         Some(SaveBboxInputV2 {
             workspace_path: workspace_path.to_string(),
             pos: self.pos,
-            csv: self
-                .detection
-                .as_ref()
-                .map_or_else(String::new, |detection| self.detected_csv(detection)),
+            csv,
             align_state: SavedAlignStateV2 {
                 version: INTERFACE_VERSION,
                 workspace_path: workspace_path.to_string(),
                 pos: self.pos,
-                grid,
-                excluded_patterns,
+                grid: self.grid.clone(),
+                excluded_patterns: self
+                    .excluded
+                    .iter()
+                    .map(|&(i, j)| PatternCoordV2 { i, j })
+                    .collect(),
                 drift: self.current_drift().cloned(),
             },
             overwrite: true,
         })
-    }
-
-    /// Toggle the detected pattern under a ROI-local point. Returning false
-    /// means the point missed every pattern.
-    pub fn toggle_pattern_at(&mut self, x: f32, y: f32, w: f32, h: f32) -> bool {
-        let Some(detection) = &self.detection else {
-            return false;
-        };
-        let Some(frame) = &self.frame else {
-            return false;
-        };
-        if w <= 0.0 || h <= 0.0 {
-            return false;
-        }
-        let [dx, dy] = overlay::drift_at(self.current_drift(), self.time);
-        let px = (f64::from(x / w * frame.width as f32) - self.drift.grid_offset[0] - dx).round();
-        let py = (f64::from(y / h * frame.height as f32) - self.drift.grid_offset[1] - dy).round();
-        let hit = detection
-            .patterns
-            .iter()
-            .find(|pattern| {
-                px >= f64::from(pattern.x)
-                    && px < f64::from(pattern.x.saturating_add(pattern.w))
-                    && py >= f64::from(pattern.y)
-                    && py < f64::from(pattern.y.saturating_add(pattern.h))
-            })
-            .map(|pattern| (pattern.i, pattern.j));
-        match hit {
-            Some(key) => {
-                if !self.excluded.insert(key) {
-                    self.excluded.remove(&key);
-                }
-                self.mark_grid_dirty();
-                true
-            }
-            None => false,
-        }
     }
 
     pub fn crop_positions(&self) -> Vec<u32> {
@@ -643,100 +658,51 @@ fn crop_status_label(status: CropStatusV1) -> &'static str {
     }
 }
 
-pub fn stage(
-    desktop: &crate::Desktop,
-    p: Paint,
-    workspace: Option<&str>,
-    stage: Option<&str>,
-    expert: bool,
-) -> ui::Stage {
-    let s = &desktop.align;
-    let owned = workspace.is_some();
-    let center = if owned {
-        frame_view(s, p)
-    } else {
-        col().key("align-page").w_full().h_full().center().child(
-            col()
-                .max_w(420.0)
-                .gap(12.0)
-                .center()
-                .child(ui::heading(p, "Align"))
-                .child(ui::dim(p, "Open a workspace to align its acquisition."))
-                .child(
-                    ui::button(p, "align-open-assay", "Go to Assay", true, true).on_press(
-                        |s: &mut crate::Desktop| s.select_workflow_step(crate::Route::Assay),
-                    ),
-                ),
+pub fn stage(s: &AlignState, p: Paint, expert: bool) -> ui::Stage {
+    let center = if let Some(error) = s.source_error.as_ref().or(s.frame_error.as_ref()) {
+        if s.source.is_none() || crate::workspace::missing_data(error) {
+            crate::workspace::missing_data_view(p, "align-page")
+        } else {
+            ui::stage_message(
+                p,
+                "align-page",
+                "Could not load acquisition",
+                error,
+                Some(crate::Route::Metadata),
+            )
+        }
+    } else if s
+        .axes
+        .as_ref()
+        .is_some_and(|axes| axes.positions.is_empty())
+    {
+        ui::stage_message(
+            p,
+            "align-page",
+            "Data not found",
+            s.crop_scope_error.as_deref().unwrap_or(
+                "None of the positions in Metadata are in this source. Check the sample positions.",
+            ),
+            Some(crate::Route::Metadata),
         )
+    } else if s.frame_loading || s.source_loading || s.frame.is_none() {
+        ui::stage_message(p, "align-page", "Loading frame…", "", None)
+    } else {
+        frame_view(s, p)
     };
 
     let mut rail = ui::right_rail_content()
         .child(frame_navigation(s, p, expert))
-        .child(contrast_view(s, p))
-        .child(grid_view(s, p))
-        .child(drift::view(s, p))
-        .child(viewport_tools(s, p))
-        .child(selection_view(s, p))
-        .child(action_view(s, p));
-    if s.crop.progress.is_some() || s.crop.active() || s.crop.error.is_some() {
-        rail = rail.child(crop_view(s, p));
-    }
-    if expert || s.frame.is_none() {
-        rail = rail.child(source_view(desktop, p, stage, expert));
-    }
-    ui::Stage::instrument(center, rail)
-}
-
-fn source_view(desktop: &crate::Desktop, p: Paint, stage: Option<&str>, expert: bool) -> El {
-    let s = &desktop.align;
-    let enabled = s.can_change_source() && !desktop.workspace.loading;
-    let source = s.source.as_ref().map_or_else(
-        || desktop.workspace.source_label(),
-        |source| format!("{} · {}", source.kind(), source.path()),
-    );
-    let mut section = ui::rail_section(p, "align-source", "Source")
-        .child(ui::dim(p, source))
-        .child(ui::press_if(
-            enabled && s.source.is_some() && !s.source_loading,
-            ui::button(p, "align-scan", "Scan source", enabled, false).w_full(),
-            |s, _| s.scan_align_source(),
-        ))
-        .child(ui::press_if(
-            enabled,
-            ui::button(p, "align-source-file", "Choose file…", enabled, false).w_full(),
-            |s, tx| s.open_source_file_dialog(tx),
-        ))
-        .child(ui::press_if(
-            enabled,
-            ui::button(p, "align-source-folder", "Choose folder…", enabled, false).w_full(),
-            |s, tx| s.open_source_folder_dialog(tx),
-        ))
-        .child(ui::dim(
-            p,
-            format!("Workspace stage: {}", stage.unwrap_or("unknown")),
-        ));
+        .child(contrast_view(s, p));
     if expert {
-        section = section.child(ui::press_if(
-            true,
-            ui::button(
-                p,
-                "align-source-preview-fields",
-                "Preview source path…",
-                true,
-                false,
-            )
-            .w_full()
-            .expanded(s.source_fields_open),
-            |s, _| s.align.source_fields_open = !s.align.source_fields_open,
-        ));
-        if s.source_fields_open {
-            section = section.child(crate::workspace::source_preview_fields(desktop, p, enabled));
-        }
+        rail = rail.child(geometry::fields(s, p)).child(drift::view(s, p));
     }
-    if let Some(error) = &desktop.workspace.error {
-        section = section.child(ui::error(p, "align-workspace-error", error.clone()));
-    }
-    section
+    rail = rail
+        .child(grid_view(s, p))
+        .child(geometry::tools(s, p))
+        .child(geometry::selection(s, p))
+        .child(action_view(s, p));
+    ui::Stage::instrument(center, rail)
 }
 
 fn frame_view(s: &AlignState, p: Paint) -> El {
@@ -766,34 +732,20 @@ fn frame_view(s: &AlignState, p: Paint) -> El {
             .offset(s.viewport_pan[0], s.viewport_pan[1])
             .image_filter(rune::ImageFilter::Linear)
             .pixels(&s.image)
+            .clip_soft(0.0)
             .on_drag(|s: &mut crate::Desktop, drag, tx| {
-                s.align.pan_viewport(drag);
+                s.align.drag_grid(drag);
                 tx.instant();
-            })
-            .on_press_tx(|s: &mut crate::Desktop, tx| {
-                if let Some(point) = tx.press_point() {
-                    s.align_toggle_pattern(point.x, point.y, point.w, point.h);
-                }
             })
             .role("img")
             .label("Alignment frame");
-        if let Some(grid) = s.preview_grid().filter(|grid| grid.enabled) {
-            let saved = s.saved_state.as_ref().filter(|_| s.detection.is_none());
+        if s.grid.enabled {
             if let Some(scene) = overlay::scene(
-                &grid,
+                &s.grid,
                 s.current_drift(),
                 s.time,
                 (image.width, image.height),
-                |i, j| {
-                    if let Some(saved) = saved {
-                        saved
-                            .excluded_patterns
-                            .iter()
-                            .any(|point| point.i == i && point.j == j)
-                    } else {
-                        s.excluded.contains(&(i, j))
-                    }
-                },
+                |i, j| s.excluded.contains(&(i, j)),
             ) {
                 canvas = canvas.child(
                     rune::canvas(scene)
@@ -804,15 +756,6 @@ fn frame_view(s: &AlignState, p: Paint) -> El {
             }
         }
         frame = frame.child(canvas);
-    } else {
-        frame = frame.child(ui::dim(
-            p,
-            if s.frame_loading || s.source_loading {
-                "Loading frame…"
-            } else {
-                "No frame loaded. Choose a source or scan it in the instrument rail."
-            },
-        ));
     }
     let position = s
         .axes
@@ -836,19 +779,13 @@ fn frame_view(s: &AlignState, p: Paint) -> El {
         .as_ref()
         .map(|frame| format!("{} × {} PX", frame.width, frame.height))
         .unwrap_or_else(|| "NO FRAME".to_string());
-    let mut page = col()
+    let page = col()
         .key("align-page")
         .w_full()
         .h_full()
         .min_h(0.0)
         .padding(24.0)
         .gap(32.0);
-    if let Some(error) = &s.source_error {
-        page = page.child(ui::error(p, "align-source-error", error.clone()));
-    }
-    if let Some(error) = &s.frame_error {
-        page = page.child(ui::error(p, "align-frame-error", error.clone()));
-    }
     page.child(frame).child(
         row()
             .w_full()
@@ -862,247 +799,107 @@ fn frame_view(s: &AlignState, p: Paint) -> El {
     )
 }
 
-fn viewport_tools(s: &AlignState, p: Paint) -> El {
-    let zoomed = s.viewport_zoom > 1.0;
-    ui::rail_section(p, "align-tools", "Tool")
-        .child(ui::press_if(
-            s.frame.is_some(),
-            ui::chip(p, "align-magnifier", "Magnifier", zoomed)
-                .w_full()
-                .shortcut_hint("5")
-                .checked(zoomed),
-            move |s, _| s.align.zoom_viewport(if zoomed { 1.0 } else { 2.0 }),
-        ))
-        .child(ui::press_if(
-            zoomed,
-            ui::button(p, "align-fit-viewport", "Fit image", true, false)
-                .w_full()
-                .shortcut_hint("0"),
-            |s, _| s.align.zoom_viewport(1.0),
-        ))
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Axis {
+    Position,
+    Channel,
+    Frame,
+    Plane,
+}
+
+impl AlignState {
+    pub(crate) fn axis_tags(&self, axis: Axis) -> &[u32] {
+        let Some(scan) = &self.axes else { return &[] };
+        match axis {
+            Axis::Position => &scan.positions,
+            Axis::Channel => &scan.channels,
+            Axis::Frame => &scan.times,
+            Axis::Plane => &scan.z_slices,
+        }
+    }
+
+    pub(crate) fn close_picker(&mut self) {
+        self.navigation_picker = None;
+    }
 }
 
 fn frame_navigation(s: &AlignState, p: Paint, expert: bool) -> El {
-    let positions = s
-        .axes
-        .as_ref()
-        .map(|a| a.positions.as_slice())
-        .unwrap_or_default();
-    let channels = s
-        .axes
-        .as_ref()
-        .map(|a| a.channels.as_slice())
-        .unwrap_or_default();
-    let times = s
-        .axes
-        .as_ref()
-        .map(|a| a.times.as_slice())
-        .unwrap_or_default();
-    let zs = s
-        .axes
-        .as_ref()
-        .map(|a| a.z_slices.as_slice())
-        .unwrap_or_default();
-    let channel = channels
-        .iter()
-        .position(|value| *value == s.channel)
-        .unwrap_or(0);
-    let time = times.iter().position(|value| *value == s.time).unwrap_or(0);
     let mut section = ui::rail_section(p, "align-navigation", "Navigation");
-    if expert {
-        let pos = positions
-            .iter()
-            .position(|value| *value == s.pos)
-            .unwrap_or(0);
-        section = section.child(ui::dim(p, "Position")).child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(ui::press_if(
-                    pos > 0,
-                    ui::top_icon(p, "align-pos-prev", "‹", "Previous position"),
-                    |s, _| s.align_step_position(false),
-                ))
-                .child(ui::dim(p, format!("{} ({}/{})", s.pos, pos + 1, positions.len())).grow(1.0))
-                .child(ui::press_if(
-                    pos + 1 < positions.len(),
-                    ui::top_icon(p, "align-pos-next", "›", "Next position"),
-                    |s, _| s.align_step_position(true),
-                )),
-        );
-    }
-
-    section = section.child(ui::dim(p, "Channel")).child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .items_center()
-            .child(ui::press_if(
-                channel > 0,
-                ui::top_icon(p, "align-channel-prev", "‹", "Previous channel"),
-                |s, _| s.align_step_channel(false),
-            ))
-            .child(
-                ui::dim(p, axis_label(s.channel, channel, channels.len()))
-                    .key("align-channel")
-                    .grow(1.0)
-                    .h(28.0)
-                    .align_y(rune::Align::Center)
-                    .px(10.0)
-                    .border(1.0, p.t.card_border),
-            )
-            .child(ui::press_if(
-                channel + 1 < channels.len(),
-                ui::top_icon(p, "align-channel-next", "›", "Next channel"),
-                |s, _| s.align_step_channel(true),
-            )),
-    );
-    section = section
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .child(ui::dim(p, "Frame"))
-                .child(ui::dim(p, axis_label(s.time, time, times.len())).key("align-time")),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .items_center()
-                .child(ui::press_if(
-                    time > 0,
-                    ui::top_icon(p, "align-time-prev", "‹", "Previous frame"),
-                    |s, _| s.align_step_time(false),
-                ))
-                .child(
-                    axis_track(
-                        p,
-                        "align-time-track",
-                        time,
-                        times.len(),
-                        "Frame",
-                        times.len() > 1,
-                        |s, value, max| s.align_seek_time(value, max),
-                    )
-                    .grow(1.0),
-                )
-                .child(ui::press_if(
-                    time + 1 < times.len(),
-                    ui::top_icon(p, "align-time-next", "›", "Next frame"),
-                    |s, _| s.align_step_time(true),
-                )),
-        );
-    if expert && !zs.is_empty() {
-        let index = zs.iter().position(|value| *value == s.z).unwrap_or(0);
-        section = section.child(ui::dim(p, "Z")).child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .items_center()
-                .child(ui::press_if(
-                    index > 0,
-                    ui::top_icon(p, "align-z-prev", "‹", "Previous Z slice"),
-                    |s, _| s.align_step_z(false),
-                ))
-                .child(ui::dim(p, axis_label(s.z, index, zs.len())).grow(1.0))
-                .child(ui::press_if(
-                    index + 1 < zs.len(),
-                    ui::top_icon(p, "align-z-next", "›", "Next Z slice"),
-                    |s, _| s.align_step_z(true),
-                )),
+    for (axis, title, value, keys) in [
+        (
+            Axis::Position,
+            "Position",
+            s.pos,
+            [
+                "align-position-picker",
+                "align-pos-prev",
+                "align-pos-next",
+                "",
+            ],
+        ),
+        (
+            Axis::Channel,
+            "Channel",
+            s.channel,
+            [
+                "align-channel",
+                "align-channel-prev",
+                "align-channel-next",
+                "",
+            ],
+        ),
+        (
+            Axis::Frame,
+            "Frame",
+            s.time,
+            [
+                "align-time",
+                "align-time-prev",
+                "align-time-next",
+                "align-time-track",
+            ],
+        ),
+        (
+            Axis::Plane,
+            "Z plane",
+            s.z,
+            ["align-z", "align-z-prev", "align-z-next", "align-z-track"],
+        ),
+    ] {
+        if !expert && matches!(axis, Axis::Position | Axis::Plane) {
+            continue;
+        }
+        let labels = s
+            .axes
+            .as_ref()
+            .filter(|_| axis == Axis::Position)
+            .map(|axes| axes.position_labels.as_slice())
+            .unwrap_or_default();
+        section = section.child(
+            ui::AxisControl {
+                keys,
+                title,
+                tags: s.axis_tags(axis),
+                labels,
+                value,
+                enabled: !s.busy() && !s.source_loading,
+                expanded: s.navigation_picker == Some(axis),
+            }
+            .view(
+                p,
+                move |state| {
+                    let picker = &mut state.align.navigation_picker;
+                    *picker = (*picker != Some(axis)).then_some(axis);
+                },
+                move |state, index| {
+                    if let Some(&tag) = state.align.axis_tags(axis).get(index) {
+                        state.choose_align_axis(axis, tag);
+                    }
+                },
+            ),
         );
     }
     section
-}
-
-fn axis_label(value: u32, index: usize, count: usize) -> String {
-    if count == 0 {
-        "—".to_string()
-    } else {
-        format!("{} ({}/{count})", value, index + 1)
-    }
-}
-
-pub(crate) fn axis_track(
-    p: Paint,
-    key: &'static str,
-    index: usize,
-    count: usize,
-    label: &'static str,
-    enabled: bool,
-    set: impl Fn(&mut crate::Desktop, f32, f32) + Copy + 'static,
-) -> El {
-    let max = count.saturating_sub(1) as f32;
-    let index = (index as f32).clamp(0.0, max);
-    let fraction = index / max.max(1.0);
-    let track = col()
-        .key(key)
-        .min_w(0.0)
-        .h(28.0)
-        .justify_center()
-        .px(8.0)
-        .role("slider")
-        .label(label)
-        .range_value(f64::from(index), 0.0, f64::from(max))
-        .child(
-            row()
-                .w_full()
-                .h(4.0)
-                .fill(p.t.control_track)
-                .items_center()
-                .child(el().w_frac(fraction).h_full().fill(p.accent))
-                .child(
-                    el().size(16.0, 16.0)
-                        .ml(-8.0)
-                        .fill(p.t.card)
-                        .border(1.0, p.t.card_border),
-                ),
-        );
-    if !enabled {
-        return track.disabled(true);
-    }
-    track
-        .range_step(1.0)
-        .on_press_tx(move |s, tx| {
-            if let Some(point) = tx.press_point().filter(|point| point.w > 16.0) {
-                set(
-                    s,
-                    ((point.x - 8.0) / (point.w - 16.0)).clamp(0.0, 1.0) * max,
-                    max,
-                );
-            }
-        })
-        .on_drag(move |s, drag, _| {
-            if drag.w > 16.0 && !drag.cancelled() {
-                set(
-                    s,
-                    ((drag.x - 8.0) / (drag.w - 16.0)).clamp(0.0, 1.0) * max,
-                    max,
-                );
-            }
-        })
-        .on_step(move |s, steps, _| set(s, (index + steps as f32).clamp(0.0, max), max))
-        .on_set_value(move |s, value, _| set(s, (value as f32).clamp(0.0, max), max))
-        .on_key(move |s, event, _| {
-            if event.mods.cmd
-                || event.mods.ctrl
-                || event.mods.logo
-                || event.mods.shift
-                || event.mods.alt
-            {
-                return false;
-            }
-            let value = match event.key {
-                rune::Key::Left | rune::Key::Down => index - 1.0,
-                rune::Key::Right | rune::Key::Up => index + 1.0,
-                rune::Key::Home => 0.0,
-                rune::Key::End => max,
-                _ => return false,
-            };
-            set(s, value.clamp(0.0, max), max);
-            true
-        })
 }
 
 fn suggested_auto_contrast(frame: &FrameV1) -> ContrastRangeV1 {
@@ -1138,12 +935,13 @@ fn contrast_view(s: &AlignState, p: Paint) -> El {
     let controls = row()
         .w_full()
         .gap(8.0)
-        .child(
+        .child(ui::press_if(
+            s.frame.is_some(),
             ui::checkbox(p, "align-contrast-lock", "Lock", s.contrast_locked)
                 .grow(1.0)
-                .label("Lock contrast")
-                .on_press(|s: &mut crate::Desktop| s.align.toggle_contrast_lock()),
-        )
+                .label("Lock contrast"),
+            |s, _| s.align.toggle_contrast_lock(),
+        ))
         .child(ui::press_if(
             s.frame.is_some(),
             ui::button(p, "align-contrast-auto", "Auto", true, false).grow(1.0),
@@ -1186,28 +984,28 @@ fn contrast_view(s: &AlignState, p: Paint) -> El {
 
 fn grid_view(s: &AlignState, p: Paint) -> El {
     let mut section = ui::rail_section(p, "align-grid", "Grid");
-    let grid = s.preview_grid();
-    let visible = grid.as_ref().is_some_and(|grid| grid.enabled);
-    let opacity = (grid.as_ref().map(|grid| grid.opacity).unwrap_or(0.35) * 100.0).round() as usize;
+    let ready = s.can_edit_grid();
+    let visible = s.grid.enabled;
+    let opacity = (s.grid.opacity * 100.0).round() as usize;
     section = section
         .child(
             row()
                 .w_full()
                 .gap(8.0)
                 .child(ui::press_if(
-                    grid.is_some(),
+                    ready,
                     ui::checkbox(p, "align-grid-show", "Show", visible)
                         .grow(1.0)
                         .label("Show grid"),
-                    move |s, _| s.align.grid_visible = Some(!visible),
+                    move |s, _| {
+                        s.align.grid.enabled = !visible;
+                        s.align.mark_grid_dirty();
+                    },
                 ))
                 .child(ui::press_if(
-                    grid.is_some(),
+                    ready,
                     ui::button(p, "align-grid-reset", "Reset", true, false).grow(1.0),
-                    |s, _| {
-                        s.align.grid_visible = None;
-                        s.align.grid_opacity = None;
-                    },
+                    |s, _| s.align.reset_grid(),
                 )),
         )
         .child(
@@ -1224,42 +1022,70 @@ fn grid_view(s: &AlignState, p: Paint) -> El {
                 opacity,
                 101,
                 "Grid opacity",
-                grid.is_some(),
-                |s, value, max| s.align.grid_opacity = Some(f64::from(value / max)),
+                ready,
+                |s, value, max| {
+                    s.align.grid.opacity = f64::from(value / max);
+                    s.align.mark_grid_dirty();
+                },
             )
             .w_full(),
         );
-    let mut shapes = row().w_full();
+    let mut shapes = row().w_full().gap(4.0);
     for (key, shape, label) in [
-        ("align-shape-square", GridShapeV1::Square, "Square"),
+        ("align-shape-square", GridShapeV1::Rect, "Square"),
         ("align-shape-hex", GridShapeV1::Hex, "Hex"),
-        ("align-shape-rect", GridShapeV1::Rect, "Rect"),
     ] {
-        shapes = shapes.child(
-            ui::chip(p, key, label, s.shape == shape)
-                .grow(1.0)
-                .on_press(move |s: &mut crate::Desktop| s.set_align_shape(shape)),
-        );
+        shapes = shapes.child(ui::press_if(
+            ready,
+            ui::chip(p, key, label, s.grid.shape == shape).grow(1.0),
+            move |s, _| s.align.set_shape(shape),
+        ));
+    }
+    let mut detect = row().w_full().gap(4.0);
+    for (key, shape, label) in [
+        ("align-detect-auto", None, "Auto"),
+        ("align-detect-square", Some(GridShapeV1::Rect), "Square"),
+        ("align-detect-hex", Some(GridShapeV1::Hex), "Hex"),
+    ] {
+        detect = detect.child(ui::press_if(
+            ready,
+            ui::chip(p, key, label, s.detect_shape == shape).grow(1.0),
+            move |s, _| s.align.detect_shape = shape,
+        ));
     }
     section = section
         .child(ui::dim(p, "Grid shape"))
         .child(shapes)
         .child(ui::press_if(
             s.can_detect_grid(),
-            ui::button(p, "align-detect", "Auto-detect", true, false).w_full(),
+            ui::button(
+                p,
+                "align-detect",
+                if s.detection_token == 0 {
+                    "Auto-detect"
+                } else {
+                    "Detecting…"
+                },
+                true,
+                false,
+            )
+            .w_full(),
             |s, _| s.detect_align_grid(),
         ))
-        .child(ui::press_if(
-            s.axes.is_some(),
-            ui::button(p, "align-load-saved", "Load saved state", true, false).w_full(),
-            |s, _| s.load_saved_align(),
-        ));
+        .child(ui::dim(p, "Detect shape"))
+        .child(detect);
     if let Some(detection) = &s.detection {
+        let warning = if detection.confidence < 0.7 {
+            "Low confidence. Check the grid before saving. "
+        } else {
+            ""
+        };
         section = section.child(ui::dim(
             p,
             format!(
-                "{} patterns · {} islands · confidence {:.2} · residual {:.1}px",
-                detection.count, detection.islands, detection.confidence, detection.residual_px
+                "{warning}{} patterns · {:.0}% confidence",
+                detection.count,
+                detection.confidence * 100.0
             ),
         ));
     }
@@ -1267,26 +1093,6 @@ fn grid_view(s: &AlignState, p: Paint) -> El {
         section = section.child(ui::error(p, "align-detect-error", error.clone()));
     }
     section
-}
-
-fn selection_view(s: &AlignState, p: Paint) -> El {
-    let mut section = ui::rail_section(p, "align-selection", "Selection");
-    if let Some(detection) = &s.detection {
-        section = section
-            .child(ui::dim(
-                p,
-                "Click a pattern in the image to include or exclude it.",
-            ))
-            .child(ui::dim(
-                p,
-                format!("{} of {} excluded", s.excluded.len(), detection.count),
-            ));
-    }
-    section.child(ui::press_if(
-        !s.excluded.is_empty(),
-        ui::button(p, "align-clear-excluded", "Reset exclusions", true, false).w_full(),
-        |s, _| s.align_clear_exclusions(),
-    ))
 }
 
 fn action_view(s: &AlignState, p: Paint) -> El {
@@ -1325,19 +1131,7 @@ fn action_view(s: &AlignState, p: Paint) -> El {
     if let Some(error) = &s.save_error {
         section = section.child(ui::error(p, "align-save-error", error.clone()));
     }
-    if let Some(error) = &s.crop_scope_error {
-        section = section.child(ui::error(
-            p,
-            "align-crop-scope-error",
-            format!("Check the assay Samples before cropping. {error}"),
-        ));
-    }
-    section
-}
-
-fn crop_view(s: &AlignState, p: Paint) -> El {
-    let mut section = ui::rail_section(p, "align-crop", "ROI crop");
-    if let Some(progress) = &s.crop.progress {
+    if let Some(progress) = s.crop.progress.as_ref().filter(|_| s.crop.active()) {
         let fraction = if progress.total_positions == 0 {
             0.0
         } else {
@@ -1367,7 +1161,7 @@ fn crop_view(s: &AlignState, p: Paint) -> El {
                 .on_press(|s: &mut crate::Desktop| s.cancel_crop()),
         );
     }
-    if let Some(error) = &s.crop.error {
+    if let Some(error) = s.crop_scope_error.as_ref().or(s.crop.error.as_ref()) {
         section = section.child(ui::error(p, "align-crop-error", error.clone()));
     }
     section
@@ -1446,6 +1240,34 @@ mod tests {
     }
 
     #[test]
+    fn unsaved_positions_reuse_the_last_grid_without_its_exclusions_or_pins() {
+        let mut align = AlignState::default();
+        align.grid.spacing_b = 79.0;
+        align.grid.enabled = false;
+        align.excluded.insert((0, 1));
+        align.set_drift_keyframe([3.0, 2.0]);
+        align.dirty = false;
+        align.begin_position(2);
+        align.load_snapshot(None);
+        assert_eq!(align.grid.spacing_b, 79.0);
+        assert!(align.current_drift().is_none());
+        assert!(align.excluded.is_empty());
+        align.grid.spacing_b = 37.0;
+        align.discard_grid_draft();
+        assert_eq!(align.grid.spacing_b, 79.0);
+        align.accept_frame(0, frame());
+        assert!(
+            align.can_save_grid(),
+            "hiding the overlay does not remove a grid"
+        );
+        align.frame_loading = true;
+        assert!(!align.can_begin_crop());
+        assert!(align.accept_frame_error(0, "could not load".into()));
+        assert!(align.frame.is_none());
+        assert!(!align.can_save_grid());
+    }
+
+    #[test]
     fn locking_auto_contrast_keeps_the_display_range_on_subsequent_frames() {
         let mut align = AlignState::default();
         assert!(align.accept_frame(0, frame()));
@@ -1470,21 +1292,52 @@ mod tests {
     }
 
     #[test]
-    fn excluded_patterns_and_save_input_round_trip() {
+    fn detected_and_saved_grids_share_one_editable_geometry() {
         let mut align = AlignState::default();
         align.frame = Some(frame());
-        align.detection = Some(detection());
-        assert!(align.toggle_pattern_at(1.5 / 8.0 * 8.0, 1.5 / 8.0 * 8.0, 8.0, 8.0));
-        assert!(align.excluded.contains(&(0, 0)));
-        let input = align.save_input("/w").expect("save input");
-        assert_eq!(input.workspace_path, "/w");
+        align.detection_token = 7;
+        let mut grid = detection();
+        grid.tx = -2.0;
+        grid.spacing_b = 8.0;
+        grid.shape = GridShapeV1::Square;
+        assert!(align.accept_detection(7, grid));
+        align.excluded.insert((0, 0));
+        let input = align.save_input("/w").unwrap();
+        assert_eq!(input.align_state.grid.shape, GridShapeV1::Rect);
+        assert_eq!(input.align_state.grid.opacity, 0.35);
         assert_eq!(
             input.align_state.excluded_patterns,
             vec![PatternCoordV2 { i: 0, j: 0 }]
         );
-        assert_eq!(input.csv, "roi,x,y,w,h\n0,5,5,2,2\n");
-        assert!(align.toggle_pattern_at(1.0, 1.0, 8.0, 8.0));
+        assert_eq!(input.csv, "roi,x,y,w,h\n0,5,3,2,2\n");
+
+        let mut reopened = AlignState::default();
+        reopened.frame = Some(frame());
+        reopened.load_snapshot(Some(input.align_state.clone()));
+        assert!(reopened.reuse_bbox());
+        assert!(reopened.excluded.contains(&(0, 0)));
+        reopened.set_shape(GridShapeV1::Hex);
+        assert!(reopened.dirty && !reopened.reuse_bbox());
+        reopened.discard_grid_draft();
+        assert_eq!(reopened.grid, input.align_state.grid);
+        assert!(!reopened.dirty);
+    }
+
+    #[test]
+    fn edge_exclude_keeps_exactly_eighty_percent_and_clips_negative_ties_like_the_web() {
+        let mut align = AlignState::default();
+        align.frame = Some(FrameV1::new(20, 20, vec![0; 400], Default::default()));
+        align.grid.pattern_width = 10.0;
+        align.grid.pattern_height = 10.0;
+        align.grid.tx = -7.5;
+        let boxes = align.layout(0).unwrap().patterns;
+        assert_eq!((boxes[0].x, boxes[0].w), (0, 8));
+        align.exclude(true);
         assert!(align.excluded.is_empty());
+        align.grid.tx = -8.0;
+        align.exclude(true);
+        assert!(align.excluded.contains(&(0, 0)));
+        assert!(align.dirty);
     }
 
     #[test]

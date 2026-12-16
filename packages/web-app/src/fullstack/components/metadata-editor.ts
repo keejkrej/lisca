@@ -74,7 +74,6 @@ const EditorModel = Schema.Struct({
   overwrite: Schema.NullOr(Schema.Struct({ workspacePath: Schema.String, json: Schema.String })),
   leaveRoute: Schema.NullOr(FullstackRoute),
   leaveApproved: Schema.Boolean,
-  continueToAlign: Schema.Boolean,
   nextSample: Schema.Number,
 });
 
@@ -154,7 +153,6 @@ export const MetadataEditorNoDeps = Html.component({
       overwrite: null,
       leaveRoute: null,
       leaveApproved: false,
-      continueToAlign: false,
       nextSample: form.samples.length,
     };
   },
@@ -281,7 +279,6 @@ export const MetadataEditorNoDeps = Html.component({
       errors.push(...validateForm(form));
       if (errors.length > 0) {
         return $.evolve({
-          continueToAlign: false,
           status: "error",
           notice: "Metadata needs attention.",
           errors,
@@ -290,58 +287,6 @@ export const MetadataEditorNoDeps = Html.component({
 
       return $.evolve({
         form,
-        continueToAlign: false,
-        status: "saving",
-        notice: "Saving assay.json…",
-        errors: [],
-      }).run(
-        SaveAssay.make({
-          workspacePath: form.workspacePath,
-          json: formToJson(form),
-          checkDestination: form.workspacePath !== $.model.savedWorkspacePath,
-        }),
-      );
-    },
-    ContinueToAlignRequested: ($) => {
-      if ($.model.status === "saving") return $.model;
-      const dirty =
-        invalidPiIntensityThreshold($.model.form) ||
-        formToJson($.model.form) !== $.model.savedJson ||
-        $.model.savedWorkspacePath.trim().length === 0;
-      if (!dirty) {
-        return $.run(
-          Router.push(
-            FullstackRoute,
-            FullstackRoute.Align({ search: { workspace: $.model.savedWorkspacePath } }),
-          ).pipe(Command.asNoop),
-        );
-      }
-      const original = $.model.form;
-      const catalog = inspectedCatalog($.queries.source);
-      const errors: string[] = [];
-      const samples = original.samples.map((sample, index) => {
-        const projected = samplePositionIndices(
-          sample.positions,
-          original.positionIndexVersion,
-          catalog,
-        );
-        if (projected.error !== null) errors.push(`Sample ${index + 1}: ${projected.error}`);
-        return { ...sample, positions: projected.positions };
-      });
-      const form = { ...original, positionIndexVersion: POSITION_INDEX_VERSION, samples };
-      errors.push(...validateForm(form));
-      if (errors.length > 0) {
-        return $.evolve({
-          continueToAlign: false,
-          status: "error",
-          notice: "Metadata needs attention.",
-          errors,
-        });
-      }
-
-      return $.evolve({
-        form,
-        continueToAlign: true,
         status: "saving",
         notice: "Saving assay.json…",
         errors: [],
@@ -363,27 +308,18 @@ export const MetadataEditorNoDeps = Html.component({
             SaveAssay.make({ ...overwrite, checkDestination: false }),
           );
     },
-    CancelledOverwrite: ($) => $.evolve({ overwrite: null, continueToAlign: false }),
+    CancelledOverwrite: ($) => $.evolve({ overwrite: null }),
     SavedAssay: ($, { document: { path, json } }) => {
       const dirty = invalidPiIntensityThreshold($.model.form) || formToJson($.model.form) !== json;
-      const shouldContinueToAlign = $.model.continueToAlign;
       const update = $.evolve({
         status: "saved",
         notice: dirty ? "Saved assay.json. There are newer unsaved edits." : "Saved assay.json.",
         savedJson: json,
         savedWorkspacePath: path,
-        continueToAlign: false,
         errors: [],
       });
 
       if (dirty) return update;
-      if (shouldContinueToAlign) {
-        return update.run(
-          Router.push(FullstackRoute, FullstackRoute.Align({ search: { workspace: path } })).pipe(
-            Command.asNoop,
-          ),
-        );
-      }
       const leaveRoute = $.model.leaveRoute;
       if (
         leaveRoute !== null &&
@@ -407,8 +343,7 @@ export const MetadataEditorNoDeps = Html.component({
             ).pipe(Command.asNoop),
           );
     },
-    FailedSave: ($, { reason }) =>
-      $.evolve({ status: "error", notice: reason, errors: [], continueToAlign: false }),
+    FailedSave: ($, { reason }) => $.evolve({ status: "error", notice: reason, errors: [] }),
     LeaveRequested: ($, { route }) =>
       !invalidPiIntensityThreshold($.model.form) &&
       formToJson($.model.form) === $.model.savedJson &&
@@ -495,7 +430,6 @@ export const MetadataEditorNoDeps = Html.component({
       invalidPiIntensityThreshold(form) ||
       formToJson(form) !== model.savedJson ||
       model.savedWorkspacePath.trim().length === 0;
-    const continueLabel = dirty ? "Save & Continue to Align" : "Next: Align";
 
     return h.div.class("contents").children(
       ProductShell(h, {
@@ -517,15 +451,6 @@ export const MetadataEditorNoDeps = Html.component({
               variant: dirty ? "default" : "outline",
               onPress: MetadataMessage.RequestedSave(),
             }).children(model.status === "saving" ? "Saving…" : "Save"),
-            Button(h, {
-              ariaLabel: continueLabel,
-              class: "relative w-full justify-center",
-              disabled: model.status === "saving" || !form.workspacePath.trim(),
-              size: "sm",
-              type: "button",
-              variant: dirty ? "outline" : "default",
-              onPress: MetadataMessage.ContinueToAlignRequested(),
-            }).children(continueLabel),
             model.notice
               ? h.p
                   .class(model.status === "error" ? "text-destructive" : "text-muted-foreground")
@@ -805,13 +730,6 @@ export const MetadataEditorNoDeps = Html.component({
                     ariaLabel: "Add sample",
                     onPress: MetadataMessage.AddedSample(),
                   }).children("Add sample"),
-                  Button(h, {
-                    variant: "default",
-                    size: "sm",
-                    ariaLabel: continueLabel,
-                    disabled: model.status === "saving" || !form.workspacePath.trim(),
-                    onPress: MetadataMessage.ContinueToAlignRequested(),
-                  }).children(continueLabel),
                 ),
               ),
           ),

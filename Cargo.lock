@@ -2387,12 +2387,14 @@ dependencies = [
 name = "lisca-rune"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "image 0.25.10",
  "lisca",
  "lisca-control",
  "lisca-native",
  "lisca-updater",
  "lisca-workspace",
+ "pdf-writer",
  "rune",
  "semver",
  "serde_json",

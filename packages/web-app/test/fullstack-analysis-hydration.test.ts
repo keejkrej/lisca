@@ -46,9 +46,9 @@ describe("fullstack Analysis SSR -> hydration", () => {
         expect(
           page.document.querySelector('[data-testid="analysis-gallery"] img')?.getAttribute("src"),
         ).toBe(plotUrl);
-        const fileLink = Array.from(page.document.querySelectorAll("a")).find(
-          (anchor) => anchor.textContent?.trim() === "traces.png",
-        );
+        const fileLink = page.document
+          .querySelector('[data-testid="analysis-gallery"] img')
+          ?.closest("a");
         expect(fileLink?.getAttribute("href")).toBe(plotUrl);
         expect(fileLink?.getAttribute("target")).toBe("_blank");
 
@@ -80,7 +80,7 @@ describe("fullstack Analysis SSR -> hydration", () => {
     );
   });
 
-  it("adopts the page and starts a real command", async () => {
+  it("starts exactly one run from Annotate and opens the results", async () => {
     const fake = fakeFullstackApi();
     const finishedPlot = `${sampleWorkspacePath}/results/sample A/traces.png`;
     const apiLayer = Layer.effect(
@@ -89,18 +89,22 @@ describe("fullstack Analysis SSR -> hydration", () => {
         Effect.map((api) =>
           FullstackApi.of({
             ...api,
-            startAnalysis: (workspacePath, requestId) =>
-              api.startAnalysis(workspacePath, requestId).pipe(
-                Effect.map((progress) => ({
-                  ...progress,
-                  resultFiles: [
-                    {
-                      kind: "plot",
-                      fileName: "traces.png",
-                      path: finishedPlot,
-                    },
-                  ],
-                })),
+            analysisLatest: (workspacePath) =>
+              api.analysisLatest(workspacePath).pipe(
+                Effect.map((progress) =>
+                  progress === null
+                    ? null
+                    : {
+                        ...progress,
+                        resultFiles: [
+                          {
+                            kind: "plot",
+                            fileName: "traces.png",
+                            path: finishedPlot,
+                          },
+                        ],
+                      },
+                ),
               ),
           }),
         ),
@@ -111,16 +115,14 @@ describe("fullstack Analysis SSR -> hydration", () => {
         const server = yield* ssr(FullstackApp, Router.props(FullstackRoute), {
           budget: "2 seconds",
         });
-        expect(server.adopted.some((path) => path.includes("AnalysisPage"))).toBe(true);
-        expect(server.html).toContain("Start analysis");
-        expect(server.document.querySelector('[data-testid="analysis-gallery"]')).toBeNull();
-
-        const start = Array.from(server.document.querySelectorAll("button")).find(
-          (button) => button.textContent?.trim() === "Start analysis",
-        );
-        expect(start).not.toBeUndefined();
-        start!.click();
         yield* TestHost.settle;
+        const analyze = Array.from(server.document.querySelectorAll("button")).find(
+          (button) => button.textContent?.trim() === "Analyze",
+        );
+        expect(analyze).toBeDefined();
+        analyze!.click();
+        yield* TestHost.settle;
+        expect(server.document.body.textContent).not.toContain("Start analysis");
         expect(
           server.document
             .querySelector('[data-testid="analysis-gallery"] img')
@@ -131,7 +133,7 @@ describe("fullstack Analysis SSR -> hydration", () => {
         Effect.provide(
           Layer.mergeAll(
             apiLayer,
-            Router.memory({ routes: FullstackRoute, url }),
+            Router.memory({ routes: FullstackRoute, url: url.replace("/analysis", "/annotate") }),
             TestHost.layer(),
             TestClock.layer(),
           ),
@@ -171,6 +173,9 @@ describe("fullstack Analysis SSR -> hydration", () => {
         const page = yield* ssr(FullstackApp, Router.props(FullstackRoute), {
           budget: "2 seconds",
         });
+        expect(page.document.querySelector('[data-testid="traces-inspector"]')).toBeNull();
+        page.document.querySelector<HTMLButtonElement>('[data-testid="inspect-sample"]')!.click();
+        yield* TestHost.settle;
         const inspector = page.document.querySelector('[data-testid="traces-inspector"]');
         expect(inspector).not.toBeNull();
         expect(inspector?.textContent).toContain("No ROIs excluded.");
@@ -201,18 +206,37 @@ describe("fullstack Analysis SSR -> hydration", () => {
 
   it("renders a raw 50 percent runtime value as 50%, not 5000%, with a 0.5 bar", async () => {
     const fake = fakeFullstackApi({ analysisProgress: 50 });
+    const running = Layer.effect(
+      FullstackApi,
+      FullstackApi.pipe(
+        Effect.map((api) =>
+          FullstackApi.of({
+            ...api,
+            analysisLatest: (workspace) =>
+              api
+                .analysisLatest(workspace)
+                .pipe(
+                  Effect.map((progress) =>
+                    progress === null ? null : { ...progress, status: "running" as const },
+                  ),
+                ),
+          }),
+        ),
+      ),
+    ).pipe(Layer.provide(fake.layer));
+    await Effect.runPromise(
+      FullstackApi.pipe(
+        Effect.flatMap((api) => api.startAnalysis(sampleWorkspacePath, "ongoing")),
+        Effect.provide(fake.layer),
+      ),
+    );
     await Effect.runPromise(
       Effect.gen(function* () {
         const server = yield* ssr(FullstackApp, Router.props(FullstackRoute), {
           budget: "2 seconds",
         });
-        const start = Array.from(server.document.querySelectorAll("button")).find(
-          (button) => button.textContent?.trim() === "Start analysis",
-        );
-        expect(start).not.toBeUndefined();
-        start!.click();
-        yield* TestHost.settle;
-
+        expect(server.document.body.textContent).not.toContain("Start analysis");
+        expect(server.document.body.textContent).not.toContain("No plots yet");
         expect(server.document.body.innerHTML).toContain("50%");
         expect(server.document.body.innerHTML).not.toContain("5000%");
         const bar = server.document.querySelector("progress");
@@ -223,7 +247,7 @@ describe("fullstack Analysis SSR -> hydration", () => {
         Effect.scoped,
         Effect.provide(
           Layer.mergeAll(
-            fake.layer,
+            running,
             Router.memory({ routes: FullstackRoute, url }),
             TestHost.layer(),
             TestClock.layer(),

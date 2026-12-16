@@ -360,17 +360,10 @@ fn replace_appimage_atomically(staged: &Path, current: &Path) -> Result<(), Upda
     })?;
     fs::create_dir_all(parent).map_err(|error| UpdateError::io(parent, error))?;
 
+    #[cfg(unix)]
     let previous_mode = fs::metadata(current).ok().map(|metadata| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            metadata.permissions().mode() & 0o777
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = metadata;
-            0o755
-        }
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o777
     });
 
     let mut temporary =

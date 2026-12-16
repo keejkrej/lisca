@@ -1,8 +1,33 @@
 import { Command } from "@effect/ui";
 import { Effect, Schema } from "effect";
+import { newAttemptNonce, workspaceTag } from "@lisca/utils";
 
 import { AnnotateMessage } from "./annotate-messages";
 import { FullstackApi } from "./api";
+
+export class StartAnalysis extends Command.Service<StartAnalysis>()("fullstack/StartAnalysis", {
+  args: { workspacePath: Schema.String },
+  success: AnnotateMessage,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const api = yield* FullstackApi;
+      return ({ workspacePath }: { readonly workspacePath: string }) =>
+        Effect.gen(function* () {
+          const latest = yield* api.analysisLatest(workspacePath);
+          if (latest?.status !== "running" && latest?.status !== "queued") {
+            const id = `analysis-${workspaceTag(workspacePath)}-${yield* Effect.sync(newAttemptNonce)}`;
+            yield* api.startAnalysis(workspacePath, id);
+          }
+          return AnnotateMessage.SucceededStartAnalysis();
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.succeed(AnnotateMessage.FailedStartAnalysis({ reason: error.reason })),
+          ),
+        );
+    }),
+  );
+}
 
 export class SaveAnnotationLabels extends Command.Service<SaveAnnotationLabels>()(
   "fullstack/SaveAnnotationLabels",

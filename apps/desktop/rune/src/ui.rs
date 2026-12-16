@@ -9,7 +9,10 @@ use rune::{col, el, oklch, row, text, Align, Color, El, ScrollSpec, TextStyle, T
 use crate::{Desktop, Route};
 
 mod icons;
+mod navigation;
 mod palette;
+
+pub(crate) use navigation::{axis_track, AxisControl};
 
 pub use palette::Paint;
 
@@ -40,6 +43,46 @@ impl Stage {
             right: Some(right),
         }
     }
+}
+
+/// Keep the instrument rail mounted while the center explains a missing prerequisite.
+pub fn stage_message(
+    p: Paint,
+    page: &'static str,
+    title: &str,
+    detail: &str,
+    destination: Option<Route>,
+) -> El {
+    let mut message = col()
+        .w_full()
+        .max_w(480.0)
+        .center()
+        .gap(12.0)
+        .child(heading(p, title));
+    if !detail.is_empty() {
+        message = message.child(body(p, detail).align(Align::Center));
+    }
+    if let Some(route) = destination {
+        let label = format!("Go to {}", route.title());
+        message = message.child(
+            button(
+                p,
+                format!("stage-go-{}", route.title().to_ascii_lowercase()),
+                &label,
+                true,
+                true,
+            )
+            .label(label)
+            .on_press(move |s: &mut Desktop| s.select_workflow_step(route)),
+        );
+    }
+    col()
+        .key(page)
+        .w_full()
+        .h_full()
+        .padding(24.0)
+        .center()
+        .child(message)
 }
 
 /// A quiet or primary action. The caller attaches the handler so a disabled

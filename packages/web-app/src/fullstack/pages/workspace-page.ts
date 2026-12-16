@@ -8,6 +8,7 @@ import { Effect, Option, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 
 import { FullstackApi } from "../api";
+import { stageShortcuts } from "../stage-shortcuts";
 import { ChooseAssay } from "../components/choose-assay";
 import { ProductShell } from "../components/product-shell";
 import { UsageGuideDialog } from "../components/usage-guide-dialog";
@@ -22,7 +23,7 @@ const WorkspaceMessage = UiSchema.TaggedEnum({
   PickedAssay: { path: Schema.String },
   OpenedAssay: { workspacePath: Schema.String },
   OpenFailed: { reason: Schema.String },
-  NewAssay: { assayId: SelectableAssay },
+  NewAssay: {},
   OpenOnboarding: {},
   UsageGuideChanged: { open: Schema.Boolean },
 });
@@ -81,7 +82,14 @@ export const WorkspacePageNoDeps = Html.component({
     opening: false,
     error: null,
   }),
-  subscriptions: ({ props }) => [
+  subscriptions: ({ props, model }) => [
+    stageShortcuts<typeof WorkspaceMessage.Type>(
+      {
+        o: WorkspaceMessage.PickerChanged({ open: true }),
+        n: WorkspaceMessage.NewAssay(),
+      },
+      !model.opening && !model.pickerOpen && !model.usageGuideOpen,
+    ),
     ...(props.workspacePath === null
       ? [
           Subscription.make("workspace-first-launch-onboarding", "check", () =>
@@ -107,12 +115,18 @@ export const WorkspacePageNoDeps = Html.component({
         ).pipe(Command.asNoop),
       ),
     OpenFailed: ($, { reason }) => $.evolve({ opening: false, error: reason }),
-    NewAssay: ($, { assayId }) =>
-      $.run(
+    NewAssay: ($) => {
+      const current = Option.getOrNull(AsyncResult.value($.queries.report))?.assayType;
+      const assayId =
+        $.model.selectedAssay ??
+        SelectableAssay.literals.find((id) => id === current) ??
+        ASSAY_TYPE.TRANSFECTION;
+      return $.run(
         Router.push(FullstackRoute, FullstackRoute.Metadata({ search: { assay: assayId } })).pipe(
           Command.asNoop,
         ),
-      ),
+      );
+    },
     OpenOnboarding: ($) =>
       $.evolve({ usageGuideOpen: false }).run(
         Router.push(FullstackRoute, FullstackRoute.Onboarding({ search: {} })).pipe(Command.asNoop),
@@ -180,19 +194,32 @@ export const WorkspacePageNoDeps = Html.component({
                 disabled: model.opening,
                 size: "sm",
                 type: "button",
-                onPress: WorkspaceMessage.NewAssay({ assayId: selected }),
+                onPress: WorkspaceMessage.NewAssay(),
               }).children("New"),
-              workspaceStatus,
             ),
+          }),
+        ),
+        children: [
+          model.error === null
+            ? undefined
+            : h.p
+                .class("mb-4 text-sm text-destructive")
+                .attr("role", "alert")
+                .children(model.error),
+          workspaceStatus,
+          ChooseAssay(h, {
+            key: `choose-assay:${currentAssay ?? ""}`,
+            props: { assayId: selected },
+            onEmit: { Selected: (selection) => WorkspaceMessage.AssaySelected(selection) },
           }),
           PanelSection(h, {
             key: "assay-resources",
-            appearance: "rail",
+            appearance: "framed",
             title: "Resources",
             description: "Need another single-cell readout or experimental workflow?",
-            children: RailControlStack(h).children(
+            children: h.div.class("grid grid-cols-2 gap-2 sm:grid-cols-4").children(
               Button(h, {
-                class: "relative w-full justify-center",
+                class: "w-full justify-center",
                 disabled: model.opening,
                 size: "sm",
                 type: "button",
@@ -202,7 +229,7 @@ export const WorkspacePageNoDeps = Html.component({
                 .attr("data-testid", "assay-getting-started")
                 .children("Getting started"),
               Button(h, {
-                class: "relative w-full justify-center",
+                class: "w-full justify-center",
                 disabled: model.opening,
                 size: "sm",
                 type: "button",
@@ -228,19 +255,6 @@ export const WorkspacePageNoDeps = Html.component({
                 .attr("rel", "noopener noreferrer")
                 .children("Help us improve LiSCA"),
             ),
-          }),
-        ),
-        children: [
-          model.error === null
-            ? undefined
-            : h.p
-                .class("mb-4 text-sm text-destructive")
-                .attr("role", "alert")
-                .children(model.error),
-          ChooseAssay(h, {
-            key: `choose-assay:${currentAssay ?? ""}`,
-            props: { assayId: selected },
-            onEmit: { Selected: (selection) => WorkspaceMessage.AssaySelected(selection) },
           }),
         ],
       }),

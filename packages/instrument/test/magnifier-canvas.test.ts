@@ -95,6 +95,94 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+describe("Align canvas editing", () => {
+  it("commits a drag once, cancels cleanly and selects a pattern in Edit mode", async () => {
+    const message = UiSchema.TaggedEnum({
+      Moved: { x: Schema.Number },
+      ToggledEdit: {},
+      Excluded: { count: Schema.Number },
+    });
+    const Host = Html.component({
+      name: "AlignGridGestureTest",
+      model: Schema.Struct({
+        x: Schema.Number,
+        editing: Schema.Boolean,
+        excluded: Schema.Number,
+        commits: Schema.Number,
+      }),
+      message,
+    }).make({
+      init: () => ({ x: 0, editing: false, excluded: 0, commits: 0 }),
+      update: {
+        Moved: ($, { x }) => $.evolve({ x, commits: $.model.commits + 1 }),
+        ToggledEdit: ($) => $.evolve({ editing: !$.model.editing }),
+        Excluded: ($, { count }) => $.evolve({ excluded: count }),
+      },
+      view: (h, model) =>
+        h.div.children(
+          h.button.on("click", message.ToggledEdit()).children("Edit"),
+          h.output.children(`${model.x}/${model.commits}/${model.excluded}`),
+          AlignCanvas(h, {
+            frame,
+            toolMode: "pan",
+            grid: {
+              enabled: true,
+              shape: "rect",
+              tx: model.x,
+              ty: 0,
+              rotation: 0,
+              spacingA: 20,
+              spacingB: 20,
+              patternWidth: 16,
+              patternHeight: 16,
+              opacity: 0.35,
+            },
+            editor: {
+              manualExclusionEnabled: model.editing,
+              disabled: false,
+              spacingZoomLocked: true,
+              patternZoomLocked: true,
+            },
+            onGridCommit: (grid) => message.Moved({ x: grid.tx }),
+            onExcludedPatternsChange: (patterns) => message.Excluded({ count: patterns.length }),
+          }),
+        ),
+    });
+    const view = await mountTest(Host, {});
+    await flushMicrotasks();
+    const stage = view.container.querySelector("[data-align-canvas-stage]")!;
+    const pointer = (type: string, x: number) => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: x,
+        clientY: 50,
+        button: 0,
+        buttons: 1,
+      });
+      Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: "mouse" } });
+      stage.dispatchEvent(event);
+    };
+    const state = () => view.container.querySelector("output")!.textContent;
+    pointer("pointerdown", 50);
+    pointer("pointermove", 55);
+    pointer("pointercancel", 55);
+    await flushMicrotasks();
+    expect(state()).toBe("0/0/0");
+    pointer("pointerdown", 50);
+    pointer("pointermove", 55);
+    pointer("pointerup", 55);
+    await flushMicrotasks();
+    expect(state()).toBe("5/1/0");
+    view.container.querySelector("button")!.click();
+    await flushMicrotasks();
+    pointer("pointerdown", 55);
+    pointer("pointerup", 55);
+    await flushMicrotasks();
+    expect(state()).toBe("5/1/1");
+  });
+});
+
 describe("Magnifier canvas integration", () => {
   it("zooms Align view without falling through to edit/grid callbacks", async () => {
     const onVirtualPointerDown = vi.fn();
