@@ -1,16 +1,23 @@
-//! Paint the saved or detected lattice in source-pixel coordinates. This is a
-//! display scene only. Bounding-box saves still use the native detector output.
+//! Source-pixel geometry shared by the overlay, selection and bbox export.
+//! Match enumerateVisibleAlignGridPatterns in packages/utils/src/align-grid.ts.
 
+use lisca::domain::AlignGridPatternBox;
 use lisca_native::{AlignDriftV2, GridShapeV1, GridStateV2};
 use rune::{color::hex, Color, LineCap, Shape};
 
-pub(super) fn scene(
+pub(super) struct Layout {
+    origin: [f64; 2],
+    a: [f64; 2],
+    b: [f64; 2],
+    pub patterns: Vec<AlignGridPatternBox>,
+}
+
+pub(super) fn layout(
     grid: &GridStateV2,
     drift: Option<&AlignDriftV2>,
     time: u32,
     (width, height): (u32, u32),
-    excluded: impl Fn(i32, i32) -> bool,
-) -> Option<Shape> {
+) -> Option<Layout> {
     let (width, height) = (f64::from(width), f64::from(height));
     let second_angle = grid.rotation
         + match grid.shape {
@@ -57,33 +64,64 @@ pub(super) fn scene(
         return None;
     }
 
-    let blue = hex("#4497ff").expect("blue grid color");
-    let red = hex("#f43f5e").expect("red grid color");
-    let opacity = grid.opacity.clamp(0.0, 1.0) as f32;
-    let mut shape = Shape::new().view_box(width as f32, height as f32);
+    let mut patterns = Vec::new();
+    let raw_width = grid.pattern_width.round().max(1.0);
+    let raw_height = grid.pattern_height.round().max(1.0);
     for i in lower[0] as i32..=upper[0] as i32 {
         for j in lower[1] as i32..=upper[1] as i32 {
             let cx = origin[0] + f64::from(i) * a[0] + f64::from(j) * b[0];
             let cy = origin[1] + f64::from(i) * a[1] + f64::from(j) * b[1];
-            let x0 = (cx - half_w).round().clamp(0.0, width) as f32;
-            let x1 = (cx + half_w).round().clamp(0.0, width) as f32;
-            let y0 = (cy - half_h).round().clamp(0.0, height) as f32;
-            let y1 = (cy + half_h).round().clamp(0.0, height) as f32;
-            if x1 <= x0 || y1 <= y0 {
-                continue;
+            // Math.round rounds negative ties towards positive infinity.
+            let raw_x = (cx - half_w + 0.5).floor();
+            let raw_y = (cy - half_h + 0.5).floor();
+            let x = raw_x.clamp(0.0, width) as u32;
+            let y = raw_y.clamp(0.0, height) as u32;
+            let w = ((raw_x + raw_width).clamp(0.0, width) as u32).saturating_sub(x);
+            let h = ((raw_y + raw_height).clamp(0.0, height) as u32).saturating_sub(y);
+            if w > 0 && h > 0 {
+                patterns.push(AlignGridPatternBox { i, j, x, y, w, h });
             }
-            let color = if excluded(i, j) { red } else { blue };
-            let rectangle = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
-            shape = shape
-                .fill(rectangle.to_vec(), color.alpha(opacity * 0.55))
-                .stroke_with(
-                    rectangle.to_vec(),
-                    true,
-                    1.0,
-                    LineCap::Butt,
-                    color.alpha((opacity * 0.9).max(0.45)),
-                );
         }
+    }
+    Some(Layout {
+        origin,
+        a,
+        b,
+        patterns,
+    })
+}
+
+pub(super) fn scene(
+    grid: &GridStateV2,
+    drift: Option<&AlignDriftV2>,
+    time: u32,
+    (width, height): (u32, u32),
+    excluded: impl Fn(i32, i32) -> bool,
+) -> Option<Shape> {
+    let Layout {
+        origin,
+        a,
+        b,
+        patterns,
+    } = layout(grid, drift, time, (width, height))?;
+    let blue = hex("#4497ff").expect("blue grid color");
+    let red = hex("#f43f5e").expect("red grid color");
+    let opacity = grid.opacity.clamp(0.0, 1.0) as f32;
+    let mut shape = Shape::new().view_box(width as f32, height as f32);
+    for AlignGridPatternBox { i, j, x, y, w, h } in patterns {
+        let (x0, x1) = (x as f32, (x + w) as f32);
+        let (y0, y1) = (y as f32, (y + h) as f32);
+        let color = if excluded(i, j) { red } else { blue };
+        let rectangle = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        shape = shape
+            .fill(rectangle.to_vec(), color.alpha(opacity * 0.55))
+            .stroke_with(
+                rectangle.to_vec(),
+                true,
+                1.0,
+                LineCap::Butt,
+                color.alpha((opacity * 0.9).max(0.45)),
+            );
     }
 
     let start = [origin[0] as f32, origin[1] as f32];

@@ -82,9 +82,24 @@ impl Workspace {
         source: &SourceDescriptorV1,
         summary: &mut SourceSummaryV1,
     ) -> Result<(), NativeError> {
+        let mut scoped = summary.clone();
+        if let Some(reason) = self.scope_source_preview(source, &mut scoped)? {
+            return Err(NativeError::invalid_input(reason));
+        }
+        *summary = scoped;
+        Ok(())
+    }
+
+    /// Keep only positions from fully resolved samples for an Align preview.
+    /// A returned warning blocks Crop even when other samples can be displayed.
+    pub fn scope_source_preview(
+        &self,
+        source: &SourceDescriptorV1,
+        summary: &mut SourceSummaryV1,
+    ) -> Result<Option<String>, NativeError> {
         let json = match fs::read_to_string(assay_json_path(&self.root)) {
             Ok(json) => json,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(NativeError::io(format!("Read assay.json: {error}"))),
         };
         let assay = serde_json::from_str::<AssayJsonFile>(&json)
@@ -101,6 +116,7 @@ impl Workspace {
             labels: summary.position_labels.clone(),
         };
         let mut selected = BTreeSet::new();
+        let mut warning = None;
         for sample in samples {
             if !matches_source {
                 return Err(NativeError::invalid_input(
@@ -109,7 +125,7 @@ impl Workspace {
             }
             // A valid range cannot name more positions than the acquisition
             // contains. Reject an oversized expansion before parsing it.
-            if sample
+            let oversized = sample
                 .positions
                 .split(',')
                 .filter_map(|token| token.split_once(':'))
@@ -120,25 +136,27 @@ impl Workspace {
                         }
                         _ => false,
                     }
-                })
-            {
-                return Err(NativeError::invalid_input(format!(
-                    "Sample {:?} names a Position range larger than the acquisition.",
-                    sample.name,
-                )));
-            }
-            let positions =
+                });
+            let resolved = if oversized || !valid_stored_positions(&sample.positions) {
+                None
+            } else {
                 resolve_stored_file_ids(&sample.positions, assay.position_index_version, &catalog)
-                    .map_err(|error| {
-                        NativeError::invalid_input(format!(
-                            "Sample {:?} has unresolved Positions: {error}",
-                            sample.name
-                        ))
-                    })?;
-            selected.extend(positions);
+                    .ok()
+                    .filter(|ids| !ids.is_empty())
+            };
+            if let Some(positions) = resolved {
+                selected.extend(positions);
+            } else {
+                warning.get_or_insert_with(|| {
+                    format!(
+                        "Sample {:?} does not select valid positions in this acquisition.",
+                        sample.name,
+                    )
+                });
+            }
         }
-        if selected.is_empty() {
-            return Ok(());
+        if selected.is_empty() && warning.is_none() {
+            return Ok(None);
         }
         if summary.position_labels.len() == summary.positions.len() {
             let mut ids = summary.positions.iter();
@@ -149,7 +167,7 @@ impl Workspace {
             summary.position_labels.clear();
         }
         summary.positions.retain(|id| selected.contains(id));
-        Ok(())
+        Ok(warning)
     }
 
     /// Read `assay.json`, run workspace migrations, and validate every invariant
@@ -822,6 +840,25 @@ mod tests {
                 json
             );
         }
+
+        assay["samples"] = serde_json::json!([
+            { "name": "Bad range", "positions": "0:4294967295" },
+            { "name": "Middle", "positions": "1" },
+        ]);
+        write(temp.path(), "assay.json", &assay.to_string());
+        let mut scoped = summary.clone();
+        let warning = workspace
+            .scope_source_preview(&source, &mut scoped)
+            .unwrap();
+        assert!(warning.unwrap().contains("Bad range"));
+        assert_eq!(scoped.positions, [78]);
+        assert_eq!(scoped.position_labels, ["078"]);
+        let mut strict = summary.clone();
+        assert!(workspace
+            .scope_source_positions(&source, &mut strict)
+            .is_err());
+        assert_eq!(strict.positions, summary.positions);
+        assert_eq!(strict.position_labels, summary.position_labels);
     }
 
     #[test]

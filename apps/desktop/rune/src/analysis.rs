@@ -1,20 +1,17 @@
-//! Analysis: start/progress, the live task's steps, cancellation, retry, result
-//! discovery, and the honest state of label-free inference.
-//!
-//! All operations call the shared `NativeRuntime` directly. The page never
-//! invents a result when the manifest is empty or when label-free inference has
-//! no configured provider.
+//! Review results from the current workspace. Annotate starts the run and
+//! the task center owns cancellation, steps and retry.
+
+pub(crate) mod pdf;
 
 use std::collections::BTreeMap;
 use std::io::BufReader;
 use std::path::Path;
 
-use rune::tok::{space, type_};
-use rune::{col, el, row, text, El, Pixels, ScrollSpec};
+use rune::tok::space;
+use rune::{col, el, row, El, Pixels, ScrollSpec};
 
 use lisca_native::runtime::{
-    AnalysisFileV1, AnalysisProgressV1, AnalysisStageV1, AnalysisStatusV1, InferenceHealthV1,
-    TaskDetailV1,
+    AnalysisFileV1, AnalysisProgressV1, AnalysisStageV1, AnalysisStatusV1, TaskDetailV1,
 };
 use lisca_native::NativeError;
 
@@ -39,10 +36,9 @@ pub struct AnalysisState {
     pub latest_token: u64,
     pub results_token: u64,
     pub manifest_token: u64,
-    pub health_token: u64,
-
-    pub inference: Option<InferenceHealthV1>,
-    pub inference_error: Option<String>,
+    pub export_token: Option<u64>,
+    pub export_error: Option<String>,
+    pub export_path: Option<std::path::PathBuf>,
     plot: PlotState,
 }
 
@@ -289,23 +285,6 @@ impl AnalysisState {
         true
     }
 
-    pub fn accept_health(&mut self, token: u64, health: Result<InferenceHealthV1, String>) -> bool {
-        if token != self.health_token {
-            return false;
-        }
-        match health {
-            Ok(health) => {
-                self.inference_error = None;
-                self.inference = Some(health);
-            }
-            Err(message) => {
-                self.inference = None;
-                self.inference_error = Some(message);
-            }
-        }
-        true
-    }
-
     pub fn accept_task(&mut self, task: Option<TaskDetailV1>) -> bool {
         let changed = self.task != task;
         self.task = task;
@@ -416,20 +395,6 @@ pub(crate) fn analysis_percent(value: f64) -> f64 {
     value.clamp(0.0, 100.0)
 }
 
-/// Bar fraction (`0..=1`) for a runtime percentage.
-pub(crate) fn analysis_fraction(value: f64) -> f32 {
-    (analysis_percent(value) / 100.0) as f32
-}
-
-fn analysis_status(status: AnalysisStatusV1) -> &'static str {
-    match status {
-        AnalysisStatusV1::Queued => "queued",
-        AnalysisStatusV1::Running => "running",
-        AnalysisStatusV1::Completed => "completed",
-        AnalysisStatusV1::Error => "error",
-    }
-}
-
 fn analysis_stage(stage: AnalysisStageV1) -> &'static str {
     match stage {
         AnalysisStageV1::Queued => "queued",
@@ -442,135 +407,58 @@ fn analysis_stage(stage: AnalysisStageV1) -> &'static str {
     }
 }
 
-fn results_document(
-    s: &AnalysisState,
-    p: Paint,
-    workspace: Option<&str>,
-    assay_type: Option<&str>,
-) -> El {
-    let Some(workspace) = workspace else {
-        return ui::card(p, "analysis-empty")
-            .child(ui::heading(p, "Analysis"))
-            .child(ui::dim(p, "Open a workspace first."));
-    };
-    let mut content = col().w_full().gap(space::S3);
-
+fn results_document(s: &AnalysisState, p: Paint) -> El {
     if let Some(section) = s.plot.section {
-        content = content.child(plot_view(s, p, section));
-    } else {
-        content = content.child(ui::heading(p, "Analysis")).child(ui::dim(
-            p,
-            format!("{} · {}", workspace, assay_type.unwrap_or("No assay")),
-        ));
+        return col()
+            .key("analysis-page")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .px(24.0)
+            .py(32.0)
+            .scroll(ScrollSpec::default())
+            .child(plot_view(s, p, section));
     }
-
-    if let Some(progress) = &s.progress {
-        content = content.child(
-            ui::card(p, "analysis-progress")
-                .child(ui::field_row(
-                    p,
-                    "Status",
-                    format!(
-                        "{} · {} · {:.0}%",
-                        analysis_status(progress.status),
-                        analysis_stage(progress.stage),
-                        analysis_percent(progress.progress)
-                    ),
-                ))
-                .child(ui::progress_bar(
-                    p,
-                    "analysis-progress-bar",
-                    analysis_fraction(progress.progress),
-                ))
-                .child(
-                    progress
-                        .message
-                        .clone()
-                        .map(|message| ui::status(p, "analysis-message", message))
-                        .unwrap_or_else(|| ui::dim(p, "No message from the runtime.")),
+    let message = |title: &str, detail: &str, action| {
+        ui::stage_message(p, "analysis-page", title, detail, action)
+    };
+    if s.active() {
+        let detail = s.progress.as_ref().filter(|_| !s.starting).map_or_else(
+            || "Starting analysis…".to_string(),
+            |progress| {
+                format!(
+                    "{} · {:.0}%",
+                    analysis_stage(progress.stage),
+                    analysis_percent(progress.progress)
                 )
-                .child(
-                    progress
-                        .error
-                        .clone()
-                        .map(|error| ui::error(p, "analysis-progress-error", error))
-                        .unwrap_or_else(|| ui::dim(p, "No runtime error.")),
-                ),
+            },
         );
+        return message("Analysis in progress", &detail, None);
     }
-    if let Some(error) = &s.error {
-        content = content.child(ui::error(p, "analysis-error", error.clone()));
+    if let Some(error) = &s.manifest_error {
+        return message("Could not load results", error, None);
     }
-    if let Some(error) = &s.cancel_error {
-        content = content.child(ui::error(p, "analysis-cancel-error", error.clone()));
+    if !s.manifest_loaded {
+        return message("Loading results…", "", None);
     }
-
-    if let Some(task) = &s.task {
-        let mut steps = col().w_full().gap(4.0);
-        for step in &task.steps {
-            let mut line = row()
-                .w_full()
-                .gap(space::S2)
-                .child(
-                    text(step.step_kind.clone())
-                        .font(type_::LABEL)
-                        .color(p.t.text)
-                        .w(320.0)
-                        .truncate(),
-                )
-                .child(
-                    text(step.status.as_str())
-                        .font(type_::LABEL)
-                        .color(step_color(p, step.status.as_str())),
-                );
-            if let Some(attempt) = step.attempts.last() {
-                if let Some(error) = &attempt.error {
-                    line = line.child(
-                        text(format!("{}: {}", error.code, error.message))
-                            .font(type_::LABEL)
-                            .color(ui_error_color())
-                            .grow(1.0)
-                            .truncate(),
-                    );
-                }
-            }
-            if step.status == lisca_native::runtime::StepStatusV1::Failed
-                || step.status == lisca_native::runtime::StepStatusV1::Cancelled
-            {
-                let step_id = step.step_id.clone();
-                line = line.child(ui::press_if(
-                    true,
-                    ui::button(
-                        p,
-                        format!("analysis-retry-{}", step.step_id),
-                        "Retry",
-                        true,
-                        false,
-                    ),
-                    move |s, _| s.retry_analysis_step(step_id.clone()),
-                ));
-            }
-            steps = steps.child(line);
-        }
-        content = content.child(
-            ui::card(p, "analysis-task")
-                .child(ui::heading(p, format!("Task · {}", task.task.kind)))
-                .child(ui::field_row(p, "Task id", task.task.task_id.clone()))
-                .child(ui::field_row(p, "Task status", task.task.status.as_str()))
-                .child(steps),
-        );
+    if let Some(error) = s
+        .error
+        .as_ref()
+        .or_else(|| s.progress.as_ref()?.error.as_ref())
+    {
+        return message("Analysis failed", error, Some(crate::Route::Annotate));
     }
-
-    content = content.child(results_view(s, p));
-    content = content.child(label_free_view(s, p));
-    content
+    message(
+        "No plots yet",
+        "On Annotate, press Analyze to generate plots for this assay.",
+        Some(crate::Route::Annotate),
+    )
 }
 
-fn plot_view(s: &AnalysisState, p: Paint, section: PlotSection) -> El {
-    let mut gallery = col().w_full().min_w(0.0).gap(24.0).child(
-        ui::heading(p, section.label())
-            .font(rune::TextStyle::new(24.0, 600.0).lh(32.0).tracking(-0.48)),
-    );
+fn plot_groups(
+    s: &AnalysisState,
+    section: PlotSection,
+) -> Vec<(Option<&str>, Vec<&AnalysisFileV1>)> {
     let mut groups: Vec<(Option<&str>, Vec<&AnalysisFileV1>)> = Vec::new();
     for file in s.plotted_files(section) {
         let kind = sample_folder(&file.path).map(|_| file.file_name.as_str());
@@ -581,8 +469,18 @@ fn plot_view(s: &AnalysisState, p: Paint, section: PlotSection) -> El {
         }
     }
     groups.sort_by_key(|(name, _)| *name);
-    for (name, mut files) in groups {
+    for (_, files) in &mut groups {
         files.sort_by_key(|file| (sample_folder(&file.path).unwrap_or_default(), &file.path));
+    }
+    groups
+}
+
+fn plot_view(s: &AnalysisState, p: Paint, section: PlotSection) -> El {
+    let mut gallery = col().w_full().gap(24.0).child(
+        ui::heading(p, section.label())
+            .font(rune::TextStyle::new(24.0, 600.0).lh(32.0).tracking(-0.48)),
+    );
+    for (name, files) in plot_groups(s, section) {
         let title = name.map_or_else(|| "All samples".into(), plot_title);
         let mut group = col().w_full().gap(16.0).child(ui::body(p, title));
         let two_columns = name.is_some() && files.len() > 1;
@@ -668,122 +566,6 @@ fn sample_folder(path: &str) -> Option<&str> {
     (parts.next() == Some("results")).then_some(sample)
 }
 
-fn results_view(s: &AnalysisState, p: Paint) -> El {
-    let mut files = col().w_full().gap(3.0);
-    if s.manifest.is_empty() {
-        files = files.child(ui::dim(
-            p,
-            "No result files on disk yet. A run that fails shows its step error above rather than a fake success.",
-        ));
-    }
-    for file in &s.manifest {
-        files = files.child(
-            row()
-                .w_full()
-                .gap(space::S2)
-                .child(
-                    text(file.kind.clone())
-                        .font(type_::LABEL)
-                        .color(p.t.text_secondary)
-                        .w(90.0),
-                )
-                .child(
-                    text(file.file_name.clone())
-                        .font(type_::BODY)
-                        .color(p.t.text)
-                        .grow(1.0)
-                        .truncate(),
-                )
-                .child(
-                    text(file.path.clone())
-                        .font(type_::LABEL)
-                        .color(p.t.text_secondary)
-                        .truncate(),
-                ),
-        );
-    }
-    let mut section = ui::card(p, "analysis-results")
-        .child(ui::heading(p, "Results"))
-        .child(ui::field_row(
-            p,
-            "On disk",
-            format!("{} file(s)", s.manifest.len()),
-        ))
-        .child(files);
-    if let Some(results) = &s.results {
-        section = section.child(ui::field_row(
-            p,
-            "Latest probe",
-            format!(
-                "{} · {} file(s) · {}",
-                analysis_status(results.status),
-                results.result_files.len(),
-                results.message.clone().unwrap_or_default()
-            ),
-        ));
-    }
-    if let Some(error) = &s.manifest_error {
-        section = section.child(ui::error(p, "analysis-manifest-error", error.clone()));
-    }
-    section
-}
-
-fn label_free_view(s: &AnalysisState, p: Paint) -> El {
-    let mut section = ui::card(p, "analysis-label-free")
-        .child(ui::heading(p, "Label-free inference"))
-        .child(ui::dim(
-            p,
-            "Label-free classification is a separate provider-backed path. This page reports the host's actual configuration instead of fabricating labels when it is absent.",
-        ))
-        .child(ui::press_if(
-            true,
-            ui::button(p, "analysis-health", "Check configuration", true, false),
-            |s, _| s.check_inference_health(),
-        ));
-    if let Some(health) = &s.inference {
-        section = section
-            .child(ui::field_row(
-                p,
-                "Configured",
-                health.configured.to_string(),
-            ))
-            .child(ui::field_row(
-                p,
-                "Provider",
-                format!("{:?}", health.provider),
-            ))
-            .child(ui::field_row(p, "Model", health.model_id.clone()))
-            .child(ui::field_row(
-                p,
-                "Dimensions",
-                health.dimensions.to_string(),
-            ));
-        if !health.configured {
-            section = section.child(ui::status(
-                p,
-                "analysis-inference-unconfigured",
-                "No provider credential is configured. Label-free classification is unavailable; the analysis stages above still run on the assay's own channels.",
-            ));
-        }
-    }
-    if let Some(error) = &s.inference_error {
-        section = section.child(ui::error(p, "analysis-inference-error", error.clone()));
-    }
-    section
-}
-
-fn step_color(p: Paint, status: &str) -> rune::Color {
-    match status {
-        "failed" | "cancelled" => ui_error_color(),
-        "completed" => p.t.success,
-        _ => p.t.text_secondary,
-    }
-}
-
-fn ui_error_color() -> rune::Color {
-    rune::oklch(0.62, 0.19, 24.0)
-}
-
 pub(crate) fn select_view_shortcut(state: &mut crate::Desktop, index: usize) -> bool {
     let Some(section) = state.analysis.sections().nth(index) else {
         return false;
@@ -799,8 +581,15 @@ fn select_view(state: &mut crate::Desktop, section: PlotSection) {
     }
 }
 
-fn actions(s: &AnalysisState, p: Paint, workspace: bool) -> El {
-    let mut rail = col().w_full().gap(16.0);
+fn actions(s: &AnalysisState, p: Paint, assay_type: Option<&str>, expert: bool) -> El {
+    let mut rail = ui::right_rail_content();
+    if expert {
+        rail = rail.child(
+            ui::rail_section(p, "analysis-summary", "Analysis")
+                .child(ui::field_row(p, "Assay", assay_type.unwrap_or("—")))
+                .child(ui::field_row(p, "Files", s.manifest.len().to_string())),
+        );
+    }
     let mut views = ui::rail_section(p, "analysis-view", "View");
     let mut has_views = false;
     for (index, section) in s.sections().enumerate() {
@@ -810,7 +599,7 @@ fn actions(s: &AnalysisState, p: Paint, workspace: bool) -> El {
             ui::chip(
                 p,
                 format!("analysis-view-{index}"),
-                format!("{} ({})", section.label(), index + 1),
+                section.label(),
                 s.plot.section == Some(section),
             )
             .w_full()
@@ -821,49 +610,33 @@ fn actions(s: &AnalysisState, p: Paint, workspace: bool) -> El {
     if has_views {
         rail = rail.child(views);
     }
-    rail.child(
-        ui::rail_section(p, "analysis-actions", "Action")
-            .child(ui::press_if(
-                s.can_start(workspace),
-                ui::button(p, "analysis-start", "Start analysis", true, !has_views).w_full(),
-                |s, _| s.start_analysis(),
-            ))
-            .child(ui::press_if(
-                s.active(),
-                ui::button(p, "analysis-cancel", "Cancel run", true, false).w_full(),
-                |s, _| s.cancel_analysis(),
-            ))
-            .child(ui::press_if(
-                workspace,
-                ui::button(
-                    p,
-                    "analysis-refresh-results",
-                    "Refresh results",
-                    true,
-                    false,
-                )
-                .w_full(),
-                |s, _| s.refresh_analysis_results(),
-            )),
-    )
+    let exporting = s.export_token.is_some();
+    let mut action = ui::rail_section(p, "analysis-actions", "Action").child(ui::press_if(
+        has_views && !exporting && !s.active(),
+        ui::button(
+            p,
+            "analysis-save-pdf",
+            if exporting { "Saving…" } else { "Save PDF" },
+            true,
+            true,
+        )
+        .w_full(),
+        |s, tx| s.save_result_pdf(tx),
+    ));
+    if let Some(error) = s.export_error.as_ref() {
+        action = action.child(ui::error(p, "analysis-export-error", error.clone()));
+    } else if let Some(path) = s.export_path.as_ref() {
+        action = action.child(ui::status(
+            p,
+            "analysis-export-saved",
+            format!("Saved {}", path.display()),
+        ));
+    }
+    rail.child(action)
 }
 
-pub fn stage(
-    s: &AnalysisState,
-    p: Paint,
-    workspace: Option<&str>,
-    assay_type: Option<&str>,
-) -> ui::Stage {
-    let document = col()
-        .key("analysis-page")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .px(24.0)
-        .py(32.0)
-        .scroll(ScrollSpec::default())
-        .child(results_document(s, p, workspace, assay_type));
-    ui::Stage::instrument(document, actions(s, p, workspace.is_some()))
+pub fn stage(s: &AnalysisState, p: Paint, assay_type: Option<&str>, expert: bool) -> ui::Stage {
+    ui::Stage::instrument(results_document(s, p), actions(s, p, assay_type, expert))
 }
 
 #[cfg(test)]
@@ -940,12 +713,9 @@ mod tests {
     #[test]
     fn analysis_progress_is_percent_not_a_scaled_fraction() {
         assert_eq!(analysis_percent(50.0), 50.0);
-        assert_eq!(analysis_fraction(50.0), 0.5);
         assert_eq!(analysis_percent(100.0), 100.0);
-        assert_eq!(analysis_fraction(100.0), 1.0);
         assert_eq!(analysis_percent(-5.0), 0.0);
         assert_eq!(analysis_percent(10_000.0), 100.0);
-        assert_eq!(analysis_fraction(10_000.0), 1.0);
         assert_eq!(analysis_percent(f64::NAN), 0.0);
     }
 

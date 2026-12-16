@@ -14,13 +14,13 @@ use std::{
 use lisca_native::runtime::{CropRequestV1, CropSourceV1, CropStatusV1};
 use lisca_native::{NativeInterface, NativeRuntime, SourceDescriptorV1};
 use rune::{
-    col, el, row, text, AppSpec, Color, Cx, El, FileDialogOptions, FileDialogResult, TextEdit,
-    TextStyle, Tx, Waker,
+    col, el, row, text, AppSpec, Color, Cx, El, FileDialogOptions, FileDialogResult, TextStyle, Tx,
+    Waker,
 };
 
 use crate::align::AlignState;
 use crate::analysis::AnalysisState;
-use crate::annotate::AnnotateState;
+use crate::annotate::{AnnotateState, NavigationAxis};
 use crate::control::ControlState;
 use crate::inference_settings::InferenceSettingsState;
 use crate::metadata::MetadataState;
@@ -46,8 +46,11 @@ enum Rail {
 #[derive(Clone, Copy)]
 enum Destination {
     Stage(Route),
-    AlignPosition(bool),
+    AlignPosition(u32),
+    AnnotationAxis(NavigationAxis, usize),
+    AnnotationSite(u32, u32),
     Crop,
+    Analyze,
     OpenWorkspace,
     NewWorkspace,
 }
@@ -87,9 +90,6 @@ struct ShellState {
 pub struct Desktop {
     pub nav: Navigation,
     pub workspace: WorkspaceState,
-    pub workspace_source_path: TextEdit,
-    pub workspace_source_subfolder: TextEdit,
-    pub workspace_source_filename: TextEdit,
     pub metadata: MetadataState,
     pub align: AlignState,
     pub annotate: AnnotateState,
@@ -147,9 +147,6 @@ impl Desktop {
         Self {
             nav: Navigation::default(),
             workspace: WorkspaceState::default(),
-            workspace_source_path: TextEdit::new(""),
-            workspace_source_subfolder: TextEdit::new("Pos{p}"),
-            workspace_source_filename: TextEdit::new("img_channel{c}_position{p}_time{t}_z{z}.png"),
             metadata: MetadataState::default(),
             align: AlignState::default(),
             annotate: AnnotateState::default(),
@@ -191,6 +188,7 @@ impl Desktop {
         if self.nav.select(route) {
             if previous == Route::Align && route != Route::Align {
                 self.align.detection_token = 0;
+                self.align.variation.dismiss();
             }
             self.ensure_route();
         }
@@ -264,6 +262,16 @@ impl Desktop {
                     self.metadata.reset();
                 }
             }
+            Route::Annotate
+                if self.shell.leave.as_ref().is_some_and(|leave| {
+                    matches!(
+                        leave.destination,
+                        Destination::AnnotationAxis(..) | Destination::AnnotationSite(..)
+                    )
+                }) =>
+            {
+                self.annotate.begin_frame_change();
+            }
             Route::Annotate => self.reload_annotate_frame(),
             Route::Align => self.align.discard_grid_draft(),
             _ => {}
@@ -275,14 +283,15 @@ impl Desktop {
         if let Some(leave) = self.shell.leave.take() {
             match leave.destination {
                 Destination::Stage(route) => self.select_route(route),
-                Destination::AlignPosition(forward) => self.move_align_position(forward),
+                Destination::AlignPosition(pos) => self.move_align_position(pos),
+                Destination::AnnotationAxis(axis, index) => self.move_annotate_axis(axis, index),
+                Destination::AnnotationSite(pos, roi) => self.move_annotate_site(pos, roi),
                 Destination::Crop => self.plan_crop(),
+                Destination::Analyze => self.begin_analysis(),
                 Destination::OpenWorkspace => {
                     self.choose_workspace_folder(DialogTarget::Workspace, tx)
                 }
-                Destination::NewWorkspace => {
-                    self.choose_workspace_folder(DialogTarget::NewWorkspace, tx)
-                }
+                Destination::NewWorkspace => self.begin_new_assay(),
             }
         }
     }
@@ -326,10 +335,6 @@ impl Desktop {
             })
     }
 
-    fn workspace_stage(&self) -> Option<String> {
-        self.workspace.stage().map(str::to_string)
-    }
-
     fn reset_workspace_views(&mut self) {
         self.metadata.reset();
         self.align.reset();
@@ -340,7 +345,7 @@ impl Desktop {
 
     // -- Workspace ---------------------------------------------------------
 
-    pub fn open_workspace(&mut self, path: PathBuf) {
+    fn leave_workspace(&mut self) {
         // A workspace switch stops work that belonged to the old one; the old
         // request ids are not reused. Advance the generation first so a crop or
         // analysis start still queued (or planning) is dropped or cancelled
@@ -354,15 +359,15 @@ impl Desktop {
         if let Some(request_id) = self.analysis.request_id.clone() {
             let _ = self.core.cancel_analysis(&request_id);
         }
-        let path = path.canonicalize().unwrap_or(path);
         self.reset_workspace_views();
         self.workspace.reset();
+        self.notice = None;
+    }
+
+    pub fn open_workspace(&mut self, path: PathBuf) {
+        self.leave_workspace();
+        let path = path.canonicalize().unwrap_or(path);
         self.workspace.path = Some(path.clone());
-        self.workspace.source_override = None;
-        self.workspace_source_path = TextEdit::new("");
-        self.workspace_source_subfolder = TextEdit::new("Pos{p}");
-        self.workspace_source_filename =
-            TextEdit::new("img_channel{c}_position{p}_time{t}_z{z}.png");
         self.refresh_workspace();
         self.notice = Some(format!("Opening {}", path.display()));
     }
@@ -390,10 +395,21 @@ impl Desktop {
         }
     }
 
-    pub fn open_new_assay_dialog(&mut self, tx: &mut Tx) {
+    pub(crate) fn new_assay(&mut self) {
         if !self.confirm_leave(Destination::NewWorkspace) {
-            self.choose_workspace_folder(DialogTarget::NewWorkspace, tx);
+            self.begin_new_assay();
         }
+    }
+
+    fn begin_new_assay(&mut self) {
+        let assay = self.workspace.assay_choice;
+        self.leave_workspace();
+        self.workspace.assay_choice = assay;
+        self.select_route(Route::Metadata);
+    }
+
+    pub(crate) fn choose_output_folder(&mut self, tx: &mut Tx) {
+        self.choose_workspace_folder(DialogTarget::NewWorkspace, tx);
     }
 
     fn choose_workspace_folder(&mut self, target: DialogTarget, tx: &mut Tx) {
@@ -456,10 +472,9 @@ impl Desktop {
                     self.select_route(Route::Metadata);
                 }
                 DialogTarget::NewWorkspace => {
-                    let assay = self.workspace.assay_choice;
-                    self.open_workspace(path);
-                    self.metadata.pending_assay = Some(assay);
-                    self.select_route(Route::Metadata);
+                    if self.route() == Route::Metadata && self.workspace.path.is_none() {
+                        self.metadata.choose_output(path);
+                    }
                 }
                 DialogTarget::SourceFile => self.apply_source_path(path, false),
                 DialogTarget::SourceFolder => self.apply_source_path(path, true),
@@ -469,64 +484,32 @@ impl Desktop {
         }
     }
 
-    pub fn apply_source_text(&mut self) {
-        let text = self.workspace_source_path.text.trim().to_string();
-        if text.is_empty() {
-            self.workspace.error = Some("Enter a source path first.".to_string());
-            return;
-        }
-        let path = PathBuf::from(text);
-        let folder = path.is_dir();
-        self.apply_source_path(path, folder);
-    }
-
     fn apply_source_path(&mut self, path: PathBuf, folder: bool) {
-        if self.route() == Route::Align
-            && (!self.align.can_change_source() || self.workspace.loading)
-        {
+        // A picker can return after navigation. Only the Metadata draft owns a source.
+        if self.route() != Route::Metadata {
             return;
         }
-        let path_text = path.display().to_string();
-        self.workspace_source_path = TextEdit::new(path_text.clone());
-        let subfolder = self.workspace_source_subfolder.text.trim().to_string();
-        let filename = self.workspace_source_filename.text.trim().to_string();
-        let source = if folder || path.is_dir() {
-            SourceDescriptorV1::Folder {
-                path: path_text,
-                subfolder_template: subfolder,
-                filename_template: filename,
-            }
+        let name = path.display().to_string();
+        let source = if folder {
+            self.metadata.folder_source(name)
         } else {
             match path
                 .extension()
-                .and_then(|extension| extension.to_str())
+                .and_then(|ext| ext.to_str())
                 .map(str::to_ascii_lowercase)
                 .as_deref()
             {
-                Some("nd2") => SourceDescriptorV1::Nd2 { path: path_text },
-                Some("czi") => SourceDescriptorV1::Czi { path: path_text },
-                Some("tif" | "tiff" | "png" | "jpg" | "jpeg") => SourceDescriptorV1::Folder {
-                    path: path
-                        .parent()
-                        .map(|parent| parent.display().to_string())
-                        .unwrap_or(path_text),
-                    subfolder_template: subfolder,
-                    filename_template: filename,
-                },
+                Some("nd2") => SourceDescriptorV1::Nd2 { path: name },
+                Some("czi") => SourceDescriptorV1::Czi { path: name },
                 _ => {
-                    self.workspace.error =
-                        Some("Choose an .nd2 file, a .czi file, or an image folder.".to_string());
+                    self.metadata.error = Some("Choose an ND2 or CZI file.".to_string());
                     return;
                 }
             }
         };
-        if self.route() == Route::Metadata && self.metadata.apply_source(&source) {
+        if self.metadata.apply_source(&source) {
             self.inspect_metadata_source();
-            return;
         }
-        self.workspace.choose_source(source);
-        self.align.reset();
-        self.annotate.reset();
     }
 
     // -- Metadata ----------------------------------------------------------
@@ -543,7 +526,12 @@ impl Desktop {
     }
 
     pub fn save_metadata(&mut self) {
-        let Some(path) = self.workspace_path() else {
+        let Some(path) = self.workspace_path().or_else(|| {
+            self.metadata
+                .output_folder
+                .as_ref()
+                .map(|path| path.display().to_string())
+        }) else {
             return;
         };
         if !self.metadata.can_save(true) {
@@ -559,18 +547,10 @@ impl Desktop {
             token,
             Op::SaveAssay {
                 path,
+                creating: self.metadata.output_folder.is_some(),
                 json: self.metadata.draft.text.clone(),
             },
         );
-    }
-
-    pub fn continue_metadata_to_align(&mut self) {
-        if self.metadata.dirty {
-            self.metadata.continue_after_save = true;
-            self.save_metadata();
-        } else {
-            self.select_workflow_step(Route::Align);
-        }
     }
 
     pub fn inspect_metadata_source(&mut self) {
@@ -591,10 +571,10 @@ impl Desktop {
                 self.align.set_source(source);
                 changed = true;
             } else if self.workspace.summary.is_some() {
-                self.align.source_error = Some(
-                    "No acquisition source is recorded. Choose a source for this preview or set it in Metadata."
-                        .to_string(),
-                );
+                if self.align.source_error.is_some() {
+                    return false;
+                }
+                self.align.source_error = Some("No image source is recorded in Metadata.".into());
                 return true;
             }
         }
@@ -607,7 +587,11 @@ impl Desktop {
             self.scan_align_source();
             changed = true;
         }
-        if self.align.axes.is_some()
+        if self
+            .align
+            .axes
+            .as_ref()
+            .is_some_and(|axes| !axes.positions.is_empty())
             && self.align.frame.is_none()
             && !self.align.frame_loading
             && self.align.frame_error.is_none()
@@ -636,6 +620,8 @@ impl Desktop {
     }
 
     fn load_align_frame(&mut self) {
+        self.align.detection_token = 0;
+        self.align.variation.dismiss();
         self.align.sync_drift_fields();
         let Some(source) = self.align.source.clone() else {
             return;
@@ -653,8 +639,16 @@ impl Desktop {
         );
     }
 
-    pub fn set_align_shape(&mut self, shape: lisca_native::GridShapeV1) {
-        self.align.shape = shape;
+    pub(crate) fn preview_variation(&mut self) {
+        let Some((frame, patterns)) = self.align.variation_input() else {
+            return;
+        };
+        let token = self.token();
+        self.align.variation.token = Some(token);
+        if let Err(message) = self.worker.submit(token, Op::Variation { frame, patterns }) {
+            self.align.variation.dismiss();
+            self.align.save_error = Some(message);
+        }
     }
 
     pub fn detect_align_grid(&mut self) {
@@ -672,7 +666,7 @@ impl Desktop {
             source,
             options: lisca_native::DetectGridOptionsV1 {
                 frame: self.align.frame_index(),
-                shape: Some(self.align.shape),
+                shape: self.align.detect_shape,
                 ..Default::default()
             },
         };
@@ -688,7 +682,7 @@ impl Desktop {
         };
         let Some(input) = self.align.save_input(&workspace) else {
             self.align.save_error =
-                Some("Detect or load a lattice before saving alignment.".to_string());
+                Some("No visible ROIs to save. Check the grid spacing and selection.".to_string());
             return;
         };
         let frame_size = self
@@ -697,7 +691,7 @@ impl Desktop {
             .as_ref()
             .map(|frame| (frame.width, frame.height));
         let shift = self.align.bbox_shift();
-        let reuse_bbox = self.align.detection.is_none();
+        let reuse_bbox = self.align.reuse_bbox();
         let token = self.token();
         self.align.save_token = token;
         self.align.save_error = None;
@@ -720,26 +714,11 @@ impl Desktop {
         };
         match self.core.load_align_state(&workspace, self.align.pos) {
             Ok(saved) => {
-                let changed = self.align.saved_state != saved;
-                self.align.saved_state = saved;
-                if changed {
-                    self.align.sync_drift_fields();
-                }
+                self.align.load_snapshot(saved);
                 self.align.save_error = None;
             }
             Err(error) => self.align.save_error = Some(error.to_string()),
         }
-    }
-
-    pub fn align_clear_exclusions(&mut self) {
-        if !self.align.excluded.is_empty() {
-            self.align.excluded.clear();
-            self.align.mark_grid_dirty();
-        }
-    }
-
-    pub fn align_toggle_pattern(&mut self, x: f32, y: f32, w: f32, h: f32) {
-        self.align.toggle_pattern_at(x, y, w, h);
     }
 
     pub fn adjust_contrast(&mut self, low: bool, delta: u32) {
@@ -747,118 +726,46 @@ impl Desktop {
     }
 
     pub(crate) fn align_step_position(&mut self, forward: bool) {
-        if !self.confirm_leave(Destination::AlignPosition(forward)) {
-            self.move_align_position(forward);
+        let tags = self.align.axis_tags(crate::align::Axis::Position);
+        if let Some(pos) = shortcuts::adjacent_tag(tags, self.align.pos, forward) {
+            self.choose_align_axis(crate::align::Axis::Position, pos);
         }
     }
 
-    fn move_align_position(&mut self, forward: bool) {
-        let positions = self
-            .align
-            .axes
-            .as_ref()
-            .map(|axes| axes.positions.clone())
-            .unwrap_or_default();
-        if positions.is_empty() {
-            return;
-        }
-        let index = positions
-            .iter()
-            .position(|pos| *pos == self.align.pos)
-            .unwrap_or(0);
-        let index = if forward {
-            (index + 1) % positions.len()
-        } else {
-            index.checked_sub(1).unwrap_or(positions.len() - 1)
-        };
-        self.align.pos = positions[index];
-        self.align.discard_grid_draft();
-        self.align.saved_state = None;
-        self.align.frame = None;
-        self.align.frame_error = None;
-        self.load_saved_align();
+    fn move_align_position(&mut self, pos: u32) {
+        self.align.begin_position(pos);
         self.load_align_frame();
     }
 
     pub(crate) fn align_step_time(&mut self, forward: bool) {
-        let times = self
-            .align
-            .axes
-            .as_ref()
-            .map(|axes| axes.times.clone())
-            .unwrap_or_default();
-        if times.is_empty() {
+        let tags = self.align.axis_tags(crate::align::Axis::Frame);
+        if let Some(time) = shortcuts::adjacent_tag(tags, self.align.time, forward) {
+            self.choose_align_axis(crate::align::Axis::Frame, time);
+        }
+    }
+
+    pub(crate) fn choose_align_axis(&mut self, axis: crate::align::Axis, tag: u32) {
+        use crate::align::Axis;
+        self.align.close_picker();
+        if self.align.saving
+            || self.align.crop.active()
+            || !self.align.axis_tags(axis).contains(&tag)
+        {
             return;
         }
-        let index = times
-            .iter()
-            .position(|time| *time == self.align.time)
-            .unwrap_or(0);
-        let index = if forward {
-            (index + 1) % times.len()
-        } else {
-            index.checked_sub(1).unwrap_or(times.len() - 1)
-        };
-        self.align.time = times[index];
+        match axis {
+            Axis::Position => {
+                if self.align.pos != tag && !self.confirm_leave(Destination::AlignPosition(tag)) {
+                    self.move_align_position(tag);
+                }
+                return;
+            }
+            Axis::Channel if self.align.channel != tag => self.align.channel = tag,
+            Axis::Frame if self.align.time != tag => self.align.time = tag,
+            Axis::Plane if self.align.z != tag => self.align.z = tag,
+            _ => return,
+        }
         self.load_align_frame();
-    }
-
-    pub(crate) fn align_seek_time(&mut self, x: f32, width: f32) {
-        let Some(axes) = self.align.axes.as_ref() else {
-            return;
-        };
-        if width <= 0.0 || axes.times.is_empty() {
-            return;
-        }
-        let index = ((x / width).clamp(0.0, 1.0) * (axes.times.len() - 1) as f32).round() as usize;
-        let time = axes.times[index];
-        if self.align.time != time {
-            self.align.time = time;
-            self.load_align_frame();
-        }
-    }
-
-    pub(crate) fn align_step_channel(&mut self, forward: bool) {
-        let channels = self
-            .align
-            .axes
-            .as_ref()
-            .map(|axes| axes.channels.clone())
-            .unwrap_or_default();
-        if channels.is_empty() {
-            return;
-        }
-        let index = channels
-            .iter()
-            .position(|channel| *channel == self.align.channel)
-            .unwrap_or(0);
-        let next = if forward {
-            (index + 1).min(channels.len() - 1)
-        } else {
-            index.saturating_sub(1)
-        };
-        if next != index {
-            self.align.channel = channels[next];
-            self.load_align_frame();
-        }
-    }
-
-    pub(crate) fn align_step_z(&mut self, forward: bool) {
-        let Some(axes) = self.align.axes.as_ref() else {
-            return;
-        };
-        let Some(index) = axes.z_slices.iter().position(|z| *z == self.align.z) else {
-            return;
-        };
-        let next = if forward {
-            (index + 1).min(axes.z_slices.len() - 1)
-        } else {
-            index.saturating_sub(1)
-        };
-        if next != index {
-            self.align.z = axes.z_slices[next];
-            self.load_align_frame();
-        }
     }
 
     pub fn start_crop(&mut self) {
@@ -1039,11 +946,7 @@ impl Desktop {
     }
 
     pub(crate) fn reload_annotate_frame(&mut self) {
-        self.annotate.points.clear();
-        self.annotate.dirty = false;
-        // A Smart segment request for the previous frame must not land after
-        // navigation; the reply token is the fence.
-        self.annotate.smart_token = 0;
+        self.annotate.begin_frame_change();
         self.load_annotate_frame();
         self.load_annotate_annotation();
     }
@@ -1053,36 +956,35 @@ impl Desktop {
         self.reload_annotate_frame();
     }
 
-    pub(crate) fn step_annotate_roi(&mut self, forward: bool) {
-        let rois = self
-            .annotate
-            .scan
-            .as_ref()
-            .and_then(|scan| scan.positions.iter().find(|p| p.pos == self.annotate.pos))
-            .map(|position| position.rois.iter().map(|roi| roi.roi).collect::<Vec<_>>())
-            .unwrap_or_default();
-        if rois.is_empty() {
-            return;
+    pub(crate) fn choose_annotate_axis(&mut self, axis: NavigationAxis, index: usize) {
+        if self.annotate.smart_token == 0
+            && !self.confirm_leave(Destination::AnnotationAxis(axis, index))
+        {
+            self.move_annotate_axis(axis, index);
         }
-        let index = rois
-            .iter()
-            .position(|roi| *roi == self.annotate.roi)
-            .unwrap_or(0);
-        let index = if forward {
-            (index + 1) % rois.len()
-        } else {
-            index.checked_sub(1).unwrap_or(rois.len() - 1)
+    }
+
+    fn move_annotate_axis(&mut self, axis: NavigationAxis, index: usize) {
+        if self.annotate.choose_axis_index(axis, index) {
+            self.reload_annotate_frame();
+        }
+    }
+
+    pub(crate) fn step_annotate_roi(&mut self, forward: bool) {
+        let Some((pos, roi)) = self.annotate.adjacent_roi(forward) else {
+            return;
         };
-        self.annotate.roi = rois[index];
+        if !self.confirm_leave(Destination::AnnotationSite(pos, roi)) {
+            self.move_annotate_site(pos, roi);
+        }
+    }
+
+    fn move_annotate_site(&mut self, pos: u32, roi: u32) {
+        if self.annotate.pos != pos {
+            self.annotate.set_position(pos);
+        }
+        self.annotate.roi = roi;
         self.reload_annotate_frame();
-    }
-
-    pub fn set_annotate_tool(&mut self, tool: crate::annotate::Tool) {
-        self.annotate.tool = tool;
-    }
-
-    pub fn adjust_brush(&mut self, delta: f32) {
-        self.annotate.brush_size = (self.annotate.brush_size + delta * 2.0).clamp(2.0, 48.0);
     }
 
     pub fn annotate_interact(&mut self, x: f32, y: f32, w: f32, h: f32) {
@@ -1133,12 +1035,9 @@ impl Desktop {
         self.submit(token, Op::SmartSegment { input });
     }
 
-    pub fn clear_smart_points(&mut self) {
-        self.annotate.points.clear();
-    }
-
     pub fn select_annotate_label(&mut self, id: String) {
-        self.annotate.selected_label = Some(id);
+        self.annotate.selected_label =
+            (self.annotate.selected_label.as_ref() != Some(&id)).then_some(id);
         self.annotate.mark_dirty();
     }
 
@@ -1163,16 +1062,18 @@ impl Desktop {
             return false;
         }
         let mut changed = false;
-        if !self.analysis.latest_loaded && self.analysis.error.is_none() {
+        if self.analysis.latest_token == 0
+            && !self.analysis.latest_loaded
+            && self.analysis.error.is_none()
+        {
             self.load_analysis_latest();
             changed = true;
         }
-        if !self.analysis.manifest_loaded && self.analysis.manifest_error.is_none() {
+        if self.analysis.manifest_token == 0
+            && !self.analysis.manifest_loaded
+            && self.analysis.manifest_error.is_none()
+        {
             self.refresh_analysis_results();
-            changed = true;
-        }
-        if self.analysis.inference.is_none() && self.analysis.inference_error.is_none() {
-            self.check_inference_health();
             changed = true;
         }
         changed
@@ -1204,6 +1105,71 @@ impl Desktop {
         let token = self.token();
         self.analysis.manifest_token = token;
         self.submit(token, Op::AnalysisRunManifest { path });
+    }
+
+    pub(crate) fn can_analyze(&self) -> bool {
+        self.analysis.can_start(self.workspace_path().is_some())
+            && !self.align.crop.active()
+            && self.annotate.ready()
+    }
+
+    pub(crate) fn analyze_from_annotate(&mut self) {
+        if self.can_analyze() && !self.confirm_leave(Destination::Analyze) {
+            self.begin_analysis();
+        }
+    }
+
+    fn begin_analysis(&mut self) {
+        self.select_route(Route::Analysis);
+        self.start_analysis();
+        self.open_tasks();
+    }
+
+    pub(crate) fn save_result_pdf(&mut self, tx: &mut Tx) {
+        let Some(workspace) = self.workspace_path() else {
+            return;
+        };
+        if self.analysis.export_token.is_some() || self.analysis.active() {
+            return;
+        }
+        let pages = crate::analysis::pdf::pages(&self.analysis);
+        if pages.is_empty() {
+            return;
+        }
+        let token = self.token();
+        self.analysis.export_token = Some(token);
+        self.analysis.export_error = None;
+        self.analysis.export_path = None;
+        let options = FileDialogOptions {
+            title: "Save PDF".into(),
+            file_name: Some("results.pdf".into()),
+            directory: Some(PathBuf::from(&workspace).join("results")),
+            ..Default::default()
+        }
+        .filter("PDF", &["pdf"]);
+        tx.save_file(options, move |s: &mut Desktop, result, _| {
+            if s.analysis.export_token != Some(token) {
+                return;
+            }
+            match result {
+                Ok(Some(path)) => {
+                    let op = Op::SaveResultPdf {
+                        workspace,
+                        path,
+                        pages,
+                    };
+                    if let Err(message) = s.worker.submit(token, op) {
+                        s.analysis.export_token = None;
+                        s.analysis.export_error = Some(message);
+                    }
+                }
+                Ok(None) => s.analysis.export_token = None,
+                Err(error) => {
+                    s.analysis.export_token = None;
+                    s.analysis.export_error = Some(error.to_string());
+                }
+            }
+        });
     }
 
     pub fn start_analysis(&mut self) {
@@ -1246,7 +1212,6 @@ impl Desktop {
 
     pub fn check_inference_health(&mut self) {
         let token = self.token();
-        self.analysis.health_token = token;
         self.inference_settings.health_token = token;
         self.submit(token, Op::InferenceHealth);
     }
@@ -1445,23 +1410,6 @@ impl Desktop {
                     let accepted = self.workspace.accept_summary(token, summary);
                     if accepted {
                         self.notice = None;
-                        if self.workspace_source_path.text.trim().is_empty() {
-                            if let Some(source) = self.workspace.source() {
-                                self.workspace_source_path =
-                                    TextEdit::new(source.path().to_string());
-                                if let SourceDescriptorV1::Folder {
-                                    subfolder_template,
-                                    filename_template,
-                                    ..
-                                } = source
-                                {
-                                    self.workspace_source_subfolder =
-                                        TextEdit::new(subfolder_template.clone());
-                                    self.workspace_source_filename =
-                                        TextEdit::new(filename_template.clone());
-                                }
-                            }
-                        }
                         let desired = self.workspace.source().cloned();
                         if self.align.source != desired && self.align.can_change_source() {
                             match desired {
@@ -1495,23 +1443,20 @@ impl Desktop {
             ReplyKind::MetadataSource(result) => self.metadata.accept_inspection(token, result),
             ReplyKind::SaveAssay(result) => match result {
                 Ok(saved) => {
+                    let output = self.metadata.output_folder.clone();
                     let accepted = self.metadata.accept_saved(token, saved);
                     if accepted {
+                        if let Some(path) = output {
+                            self.workspace.path = Some(path);
+                        }
                         self.align.invalidate_source_scope();
                         self.shell.crop_prompt = None;
                         self.refresh_workspace();
                         self.complete_leave_save(token, !self.metadata.dirty);
-                        if self.metadata.continue_after_save {
-                            self.metadata.continue_after_save = false;
-                            if !self.metadata.dirty {
-                                self.select_route(Route::Align);
-                            }
-                        }
                     }
                     accepted
                 }
                 Err(error) => {
-                    self.metadata.continue_after_save = false;
                     self.complete_leave_save(token, false);
                     self.metadata.accept_save_error(token, error.to_string())
                 }
@@ -1548,27 +1493,23 @@ impl Desktop {
             },
             ReplyKind::Frame(result) => match result {
                 Ok(frame) => {
+                    let initial_frame = self.align.frame.is_none();
                     let accepted = self.align.accept_frame(token, frame);
-                    if accepted {
+                    if accepted && initial_frame && self.align.saved_state.is_none() {
                         self.load_saved_align();
                     }
                     accepted
                 }
                 Err(error) => self.align.accept_frame_error(token, error.to_string()),
             },
+            ReplyKind::Variation(scores) => self.align.variation.accept(token, scores),
             ReplyKind::Detection(result) => match result {
                 Ok(detection) => self.align.accept_detection(token, detection),
                 Err(error) => self.align.accept_detection_error(token, error.to_string()),
             },
             ReplyKind::SaveBbox(result) => match result {
                 Ok(_) => {
-                    let count = self
-                        .align
-                        .detection
-                        .as_ref()
-                        .map(|detection| detection.count as usize)
-                        .unwrap_or(0);
-                    let accepted = self.align.accept_saved(token, count);
+                    let accepted = self.align.accept_saved(token);
                     if accepted {
                         self.load_saved_align();
                         self.refresh_workspace();
@@ -1584,7 +1525,7 @@ impl Desktop {
             ReplyKind::RoiScan(result) => match result {
                 Ok(scan) => {
                     let accepted = self.annotate.accept_scan(token, scan);
-                    if accepted {
+                    if accepted && self.annotate.roi_size().is_some() {
                         self.annotate.dirty = false;
                         self.load_annotate_frame();
                         self.load_annotate_annotation();
@@ -1598,6 +1539,7 @@ impl Desktop {
                 Ok(frame) => self.annotate.accept_frame(token, frame),
                 Err(error) => self.annotate.accept_frame_error(token, error.to_string()),
             },
+            ReplyKind::Annotation(_) if token != self.annotate.load_token => false,
             ReplyKind::Annotation(result) => match result {
                 Ok(loaded) => {
                     let mask = match loaded.mask {
@@ -1621,8 +1563,9 @@ impl Desktop {
                     )
                 }
                 Err(error) => {
+                    self.annotate.load_token = 0;
                     self.annotate.error = Some(error.to_string());
-                    false
+                    true
                 }
             },
             ReplyKind::SaveAnnotation(result) => match result {
@@ -1639,6 +1582,7 @@ impl Desktop {
                     self.annotate.accept_save_error(token, error.to_string())
                 }
             },
+            ReplyKind::Labels(_) if token != self.annotate.labels_token => false,
             ReplyKind::Labels(result) => match result {
                 Ok(labels) => self.annotate.accept_labels(token, labels),
                 Err(error) => {
@@ -1646,6 +1590,7 @@ impl Desktop {
                     false
                 }
             },
+            ReplyKind::SaveLabels(_) if token != self.annotate.labels_save_token => false,
             ReplyKind::SaveLabels(result) => match result {
                 Ok(labels) => {
                     let accepted = self.annotate.accept_saved_labels(token, labels);
@@ -1687,7 +1632,12 @@ impl Desktop {
                 Ok(progress) => {
                     let request_id = progress.request_id.clone();
                     let accepted = self.analysis.accept_start(token, progress);
-                    if !accepted {
+                    if accepted {
+                        self.refresh_tasks();
+                        if !self.analysis.active() {
+                            self.refresh_analysis_results();
+                        }
+                    } else {
                         // Late after a workspace switch: do not leave the
                         // native analysis running with no UI owner.
                         let _ = self.core.cancel_analysis(&request_id);
@@ -1728,31 +1678,22 @@ impl Desktop {
                     .accept_manifest_error(token, error.to_string()),
             },
             ReplyKind::AnalysisPlotPreview(result) => self.analysis.accept_preview(token, result),
+            ReplyKind::ResultPdf(result) => {
+                if self.analysis.export_token != Some(token) {
+                    return false;
+                }
+                self.analysis.export_token = None;
+                match result {
+                    Ok(path) => self.analysis.export_path = Some(path),
+                    Err(message) => self.analysis.export_error = Some(message),
+                }
+                true
+            }
             ReplyKind::InferenceHealth(result) => match result {
-                Ok(health) => {
-                    let analysis = self.analysis.accept_health(token, Ok(health.clone()));
-                    let settings = self.inference_settings.accept_health(token, health);
-                    if (analysis || settings)
-                        && self
-                            .inference_settings
-                            .health
-                            .as_ref()
-                            .map(|health| health.configured)
-                            == Some(false)
-                    {
-                        self.notice = Some(
-                            "Label-free inference has no provider configured; no labels will be invented."
-                                .to_string(),
-                        );
-                    }
-                    analysis || settings
-                }
-                Err(error) => {
-                    let message = error.to_string();
-                    let analysis = self.analysis.accept_health(token, Err(message.clone()));
-                    let settings = self.inference_settings.accept_health_error(token, message);
-                    analysis || settings
-                }
+                Ok(health) => self.inference_settings.accept_health(token, health),
+                Err(error) => self
+                    .inference_settings
+                    .accept_health_error(token, error.to_string()),
             },
             ReplyKind::InferenceConfigured(result) => match result {
                 Ok(health) => {
@@ -1795,6 +1736,10 @@ impl Desktop {
                 );
                 let changed = self.align.accept_crop_progress(progress);
                 if changed && terminal {
+                    // A previous visit to Annotate may have cached an empty ROI scan.
+                    if !self.annotate.dirty {
+                        self.annotate.reset();
+                    }
                     self.refresh_workspace();
                 }
                 changed
@@ -1836,8 +1781,28 @@ impl Desktop {
     }
 
     fn ensure_route(&mut self) -> bool {
+        if self.workspace.opening()
+            || (self.workspace.summary.is_none() && self.workspace.error.is_some())
+        {
+            return false;
+        }
+        if matches!(
+            self.route(),
+            Route::Align | Route::Annotate | Route::Analysis
+        ) && self
+            .workspace
+            .summary
+            .as_ref()
+            .is_some_and(|s| s.assay.is_none())
+        {
+            return false;
+        }
         match self.route() {
             Route::Metadata => {
+                if self.workspace.path.is_none() {
+                    self.metadata.prepare_draft(self.workspace.assay_choice);
+                    return false;
+                }
                 if self.metadata.document.is_none()
                     && !self.metadata.loading
                     && self.metadata.error.is_none()
@@ -2034,6 +1999,9 @@ pub fn view(s: &Desktop, cx: &mut Cx<Desktop>) -> El {
     if let Some(prompt) = &s.shell.crop_prompt {
         body = body.child(crop_dialog(p, prompt));
     }
+    if let Some(dialog) = s.align.variation.dialog(p) {
+        body = body.child(modal_scrim("align-variation-scrim", dialog));
+    }
     col()
         .key("shell")
         .w_full()
@@ -2072,31 +2040,26 @@ impl Desktop {
 }
 
 fn stage_view(s: &Desktop, p: Paint) -> ui::Stage {
-    match s.route() {
+    let mut stage = match s.route() {
         Route::Assay => crate::workspace::stage(&s.workspace, p),
         Route::Metadata => crate::metadata::stage(&s.metadata, p, s.workspace_path().is_some()),
-        Route::Align => crate::align::stage(
-            s,
-            p,
-            s.workspace_path().as_deref(),
-            s.workspace_stage().as_deref(),
-            s.shell.expert,
-        ),
+        Route::Align => crate::align::stage(&s.align, p, s.shell.expert),
         Route::Annotate => crate::annotate::stage(
             &s.annotate,
             p,
             s.workspace_path().as_deref(),
             s.shell.expert,
+            s.can_analyze(),
         ),
         Route::Analysis => crate::analysis::stage(
             &s.analysis,
             p,
-            s.workspace_path().as_deref(),
             s.workspace
                 .summary
                 .as_ref()
                 .and_then(|summary| summary.assay.as_ref())
                 .map(|assay| assay.assay_type.as_str()),
+            s.shell.expert,
         ),
         Route::Tasks => ui::Stage::document(crate::tasks::page(&s.tasks, p)),
         Route::Settings => ui::Stage::document(crate::settings::page(
@@ -2105,7 +2068,11 @@ fn stage_view(s: &Desktop, p: Paint) -> ui::Stage {
             p,
             s.workspace_path().as_deref(),
         )),
+    };
+    if let Some(message) = s.workspace.stage_placeholder(p, s.route()) {
+        stage.main = message;
     }
+    stage
 }
 
 fn top_bar(s: &Desktop, p: Paint, has_right: bool) -> El {
@@ -2304,7 +2271,7 @@ fn leave_dialog(s: &Desktop, p: Paint, leave: &LeavePrompt) -> El {
             s.metadata.error.as_deref(),
         ),
         Route::Align => (
-            workspace && s.align.detection.is_some(),
+            workspace && s.align.can_save_grid(),
             s.align.saving,
             s.align.save_error.as_deref(),
         ),
@@ -2502,30 +2469,13 @@ mod tests {
     }
 
     #[test]
-    fn folder_templates_come_from_the_visible_fields() {
+    fn late_source_picker_cannot_override_the_assay_after_navigation() {
         let mut desktop = Desktop::new();
-        desktop.workspace_source_subfolder = TextEdit::new("Well{w}");
-        desktop.workspace_source_filename = TextEdit::new("frame_{t}.png");
-        desktop.apply_source_path(PathBuf::from("/fixtures/source"), true);
-        match &desktop.workspace.source_override {
-            Some(SourceDescriptorV1::Folder {
-                subfolder_template,
-                filename_template,
-                ..
-            }) => {
-                assert_eq!(subfolder_template, "Well{w}");
-                assert_eq!(filename_template, "frame_{t}.png");
-            }
-            other => panic!("expected a folder source, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn source_text_requires_an_acquisition_path() {
-        let mut desktop = Desktop::new();
-        desktop.workspace_source_path = TextEdit::new("");
-        desktop.apply_source_text();
-        assert!(desktop.workspace.error.is_some());
+        desktop.select_route(Route::Align);
+        desktop.apply_source_path(PathBuf::from("late.nd2"), false);
+        assert!(desktop.workspace.source().is_none());
+        assert!(desktop.align.source.is_none());
+        assert!(!desktop.metadata.dirty);
     }
 
     #[test]

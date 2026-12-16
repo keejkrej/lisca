@@ -6,7 +6,7 @@
 //! survive both structured edits and the advanced JSON editor.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rune::tok::{space, type_};
 use rune::{col, row, text, text_input, Align, Color, El, ScrollSpec, TextEdit, TextStyle};
@@ -386,13 +386,12 @@ pub struct MetadataState {
     inspection: Option<PositionInspection>,
     position_picker: Option<usize>,
     position_error: Option<String>,
-    pub(crate) pending_assay: Option<AssayChoice>,
+    pub(crate) output_folder: Option<PathBuf>,
     pub dirty: bool,
     pub loading: bool,
     pub saving: bool,
     pub error: Option<String>,
     pub saved: Option<SaveAssayResultV2>,
-    pub continue_after_save: bool,
     pub load_token: u64,
     pub save_token: u64,
     /// Monotonic edit counter and the revision/text captured when the current
@@ -407,6 +406,45 @@ impl MetadataState {
     pub fn reset(&mut self) {
         *self = Self::default();
         self.draft = TextEdit::new("");
+    }
+
+    pub(crate) fn prepare_draft(&mut self, assay: AssayChoice) {
+        if self.document.is_some() || self.dirty || self.loading {
+            return;
+        }
+        self.init_form(assay, Path::new(""));
+    }
+
+    fn init_form(&mut self, assay: AssayChoice, workspace: &Path) {
+        let initial = json!({
+            "type": assay.id(),
+            "name": "",
+            "data": {
+                "type": "folder",
+                "path": "",
+                "template": { "subfolder": SUBFOLDER_TEMPLATE, "filename": FILENAME_TEMPLATE }
+            },
+            "workspace": { "path": workspace },
+            "interval": { "value": null, "unit": "second" },
+            "positionIndexVersion": POSITION_INDEX_VERSION,
+            "samples": [],
+        });
+        let text = serde_json::to_string_pretty(&initial).expect("serialize initial assay");
+        self.form = MetadataForm::parse(&text);
+        self.show_json = false;
+        self.draft = TextEdit::new(text);
+    }
+
+    pub(crate) fn choose_output(&mut self, path: PathBuf) {
+        if self.saving || self.document.is_some() {
+            return;
+        }
+        if let Some(form) = &mut self.form {
+            form.document["workspace"]["path"] = json!(path);
+            self.output_folder = Some(path);
+            self.error = None;
+            self.commit_form();
+        }
     }
 
     pub fn accept_document(&mut self, token: u64, document: AssayDocumentV2) -> bool {
@@ -427,32 +465,12 @@ impl MetadataState {
         self.inspection = None;
         self.position_picker = None;
         self.position_error = None;
-        if let Some(assay) = self
-            .pending_assay
-            .take()
-            .filter(|_| document.json.is_empty())
-        {
+        self.output_folder = None;
+        if document.json.is_empty() {
             let workspace = Path::new(&document.path)
                 .parent()
                 .unwrap_or_else(|| Path::new(""));
-            let initial = json!({
-                "type": assay.id(),
-                "name": "",
-                "data": {
-                    "type": "folder",
-                    "path": "",
-                    "template": { "subfolder": SUBFOLDER_TEMPLATE, "filename": FILENAME_TEMPLATE }
-                },
-                "workspace": { "path": workspace },
-                "interval": { "value": null, "unit": "second" },
-                "positionIndexVersion": POSITION_INDEX_VERSION,
-                "samples": [],
-            });
-            let text = serde_json::to_string_pretty(&initial).expect("serialize initial assay");
-            self.form = MetadataForm::parse(&text);
-            self.show_json = false;
-            self.draft = TextEdit::new(text);
-            self.mark_dirty();
+            self.init_form(AssayChoice::default(), workspace);
         }
         self.document = Some(document);
         true
@@ -473,6 +491,17 @@ impl MetadataState {
         }
         self.saving = false;
         self.error = None;
+        self.output_folder = None;
+        if self.document.is_none() {
+            self.document = Some(AssayDocumentV2 {
+                version: saved.version,
+                path: saved.path.clone(),
+                valid: true,
+                errors: Vec::new(),
+                summary: Some(saved.summary.clone()),
+                json: self.submitted_text.clone(),
+            });
+        }
         if let Some(document) = &mut self.document {
             document.path = saved.path.clone();
             document.valid = true;
@@ -502,7 +531,7 @@ impl MetadataState {
     }
 
     pub fn can_save(&self, workspace: bool) -> bool {
-        workspace
+        (workspace || self.output_folder.is_some())
             && !self.saving
             && !self.loading
             && !self.draft.text.trim().is_empty()
@@ -706,6 +735,23 @@ impl MetadataState {
         }
     }
 
+    pub(crate) fn folder_source(&self, path: String) -> SourceDescriptorV1 {
+        let template = |field, default: &str| {
+            self.form
+                .as_ref()
+                .filter(|form| form.document["data"]["type"] == "folder")
+                .map_or_else(
+                    || default.to_owned(),
+                    |form| form.fields[&field].text.trim().to_owned(),
+                )
+        };
+        SourceDescriptorV1::Folder {
+            path,
+            subfolder_template: template(Field::Subfolder, SUBFOLDER_TEMPLATE),
+            filename_template: template(Field::Filename, FILENAME_TEMPLATE),
+        }
+    }
+
     pub(crate) fn apply_source(&mut self, source: &SourceDescriptorV1) -> bool {
         if self.show_json {
             return false;
@@ -898,21 +944,7 @@ fn structured(s: &MetadataState, form: &MetadataForm, p: Paint) -> El {
                         true,
                         false,
                     ),
-                    |s, tx| {
-                        if let Some(form) = &s.metadata.form {
-                            let subfolder = form.fields[&Field::Subfolder].text.trim();
-                            let filename = form.fields[&Field::Filename].text.trim();
-                            if !subfolder.is_empty() {
-                                s.workspace_source_subfolder
-                                    .replace_text(subfolder.to_string());
-                            }
-                            if !filename.is_empty() {
-                                s.workspace_source_filename
-                                    .replace_text(filename.to_string());
-                            }
-                        }
-                        s.open_source_folder_dialog(tx);
-                    },
+                    |s, tx| s.open_source_folder_dialog(tx),
                 )),
         );
         if form.document["data"]["type"].as_str() == Some("folder") {
@@ -929,6 +961,7 @@ fn structured(s: &MetadataState, form: &MetadataForm, p: Paint) -> El {
         .document
         .as_ref()
         .and_then(|document| Path::new(&document.path).parent())
+        .or(s.output_folder.as_deref())
         .map_or_else(String::new, |path| path.display().to_string());
     let display_path = if let Some(unc) = output_path.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{unc}")
@@ -987,7 +1020,9 @@ fn structured(s: &MetadataState, form: &MetadataForm, p: Paint) -> El {
         .child(input(form, Field::Name, p))
         .child(source)
         .child(
-            col().w_full().gap(space::S2)
+            col()
+                .w_full()
+                .gap(space::S2)
                 .child(ui::body(p, "Output folder"))
                 .child(field_group(
                     p,
@@ -1001,11 +1036,25 @@ fn structured(s: &MetadataState, form: &MetadataForm, p: Paint) -> El {
                         .px(12.0)
                         .color(p.t.text)
                         .truncate_middle(),
-                    field_action(p, "metadata-output-copy", "Copy path")
-                        .label("Copy output folder path")
-                        .on_press_tx(move |_: &mut crate::Desktop, tx| tx.copy(output_path.clone())),
+                    if s.document.is_some() {
+                        field_action(p, "metadata-output-copy", "Copy path")
+                            .label("Copy output folder path")
+                            .on_press_tx(move |_: &mut crate::Desktop, tx| {
+                                tx.copy(output_path.clone())
+                            })
+                    } else {
+                        ui::press_if(
+                            !s.saving,
+                            field_action(p, "metadata-output-browse", "Browse")
+                                .label("Choose output folder"),
+                            |s, tx| s.choose_output_folder(tx),
+                        )
+                    },
                 ))
-                .child(ui::dim(p, "LiSCA writes alignment, ROI crops, and analysis here. Choose an output folder when creating a workspace.")),
+                .child(ui::dim(
+                    p,
+                    "LiSCA saves alignment, cropped ROIs, and results in this folder.",
+                )),
         )
         .child(interval);
 
@@ -1165,10 +1214,7 @@ fn view(s: &MetadataState, p: Paint, workspace: bool) -> El {
                 .child(text("Name the assay and choose its image source. The output folder is the workspace where LiSCA saves alignment, ROI crops, and analysis.")
                     .font(ui::BODY).color(p.t.text_secondary).wrap()),
         );
-    if !workspace {
-        return content.child(ui::dim(p, "Open a workspace in the Assay stage first."));
-    }
-    if s.loading {
+    if s.loading || (workspace && s.document.is_none() && s.error.is_none()) {
         return content.child(ui::dim(p, "Loading metadata…"));
     }
     if s.show_json || s.form.is_none() {
@@ -1194,7 +1240,7 @@ fn view(s: &MetadataState, p: Paint, workspace: bool) -> El {
     }
 
     if let Some(document) = &s.document {
-        if !s.dirty && !document.valid && !document.errors.is_empty() {
+        if !s.dirty && !document.json.is_empty() && !document.valid && !document.errors.is_empty() {
             content = content.child(ui::error(
                 p,
                 "metadata-errors",
@@ -1213,31 +1259,22 @@ fn view(s: &MetadataState, p: Paint, workspace: bool) -> El {
         content = content.child(ui::error(p, "metadata-error", error.clone()));
     }
 
-    content.child(editor_controls(s, p))
+    if s.document.is_some() {
+        content.child(editor_controls(s, p))
+    } else {
+        content
+    }
 }
 
 fn actions(s: &MetadataState, p: Paint, workspace: bool) -> El {
-    let continue_label = if s.dirty {
-        "Save & Continue to Align"
-    } else {
-        "Next: Align"
-    };
-    ui::rail_section(p, "metadata-actions-section", "Action")
-        .child(ui::press_if(
-            s.can_save(workspace),
-            ui::button(p, "metadata-save", "Save", !s.saving, true)
-                .w_full()
-                .shortcut_hint(ui::command_hint("S"))
-                .center(),
-            |s, _| s.save_metadata(),
-        ))
-        .child(ui::press_if(
-            workspace && !s.saving && (!s.dirty || s.can_save(workspace)),
-            ui::button(p, "metadata-continue", continue_label, !s.saving, !s.dirty)
-                .w_full()
-                .center(),
-            |s, _| s.continue_metadata_to_align(),
-        ))
+    ui::rail_section(p, "metadata-actions-section", "Action").child(ui::press_if(
+        s.can_save(workspace),
+        ui::button(p, "metadata-save", "Save", !s.saving, true)
+            .w_full()
+            .shortcut_hint(ui::command_hint("S"))
+            .center(),
+        |s, _| s.save_metadata(),
+    ))
 }
 
 fn editor_controls(s: &MetadataState, p: Paint) -> El {
@@ -1409,17 +1446,20 @@ mod tests {
     }
 
     #[test]
-    fn new_assay_initializes_only_a_missing_document() {
+    fn new_assay_does_not_replace_a_loaded_document_or_a_dirty_draft() {
         let mut state = MetadataState::default();
-        state.pending_assay = Some(AssayChoice::Binding);
-        assert!(state.accept_document(0, document("")));
+        state.prepare_draft(AssayChoice::Binding);
         assert!(!state.show_json);
+        assert!(!state.dirty);
+        assert!(state.draft.text.contains("\"lnp-binding\""));
+        state.choose_output(PathBuf::from("output"));
+        state.prepare_draft(AssayChoice::Transfection);
         assert!(state.dirty);
         assert!(state.draft.text.contains("\"lnp-binding\""));
 
         let existing = structured_document().to_string();
-        state.pending_assay = Some(AssayChoice::Binding);
         assert!(state.accept_document(0, document(&existing)));
+        state.prepare_draft(AssayChoice::Binding);
         assert_eq!(state.draft.text, existing);
         assert!(!state.dirty);
     }

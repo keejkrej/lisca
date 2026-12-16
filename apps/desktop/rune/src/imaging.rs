@@ -25,13 +25,13 @@ pub fn frame_rgba(frame: &FrameV1, window: ContrastRangeV1) -> Vec<u8> {
     rgba
 }
 
-/// A frame with a class mask composited over it: every non-zero mask pixel is
-/// tinted green. The mask and frame must share dimensions; a mismatch is a
-/// caller error and paints the frame alone.
+/// Composite the visible label colors without changing the saved class bytes.
 pub fn frame_rgba_with_mask(
     frame: &FrameV1,
     window: ContrastRangeV1,
     mask: Option<&MaskBuf>,
+    colors: &[[u8; 3]],
+    opacity: f32,
 ) -> Vec<u8> {
     let mut rgba = frame_rgba(frame, window);
     let Some(mask) = mask else {
@@ -41,11 +41,18 @@ pub fn frame_rgba_with_mask(
         return rgba;
     }
     let (pixels, _) = rgba.as_chunks_mut::<4>();
+    let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u16;
     for (pixel, &class) in pixels.iter_mut().zip(&mask.pixels) {
-        if class != 0 {
-            pixel[0] = ((u16::from(pixel[0]) * 45 + u16::from(34u8) * 210) / 255) as u8;
-            pixel[1] = ((u16::from(pixel[1]) * 45 + u16::from(197u8) * 210) / 255) as u8;
-            pixel[2] = ((u16::from(pixel[2]) * 45 + u16::from(94u8) * 210) / 255) as u8;
+        if class == 0 {
+            continue;
+        }
+        let color = colors
+            .get(usize::from(class - 1))
+            .copied()
+            .unwrap_or([34, 197, 94]);
+        for (channel, component) in pixel.iter_mut().zip(color) {
+            *channel = ((u16::from(*channel) * (255 - alpha) + u16::from(component) * alpha + 127)
+                / 255) as u8;
         }
     }
     rgba
@@ -74,40 +81,44 @@ impl MaskBuf {
 
     /// Paint a filled circle at image coordinates. `radius` is in pixels.
     pub fn brush(&mut self, x: f32, y: f32, radius: f32, class: u8) {
-        let width = self.width as i32;
-        let height = self.height as i32;
-        let radius = radius.max(0.5);
-        let cx = x.round() as i32;
-        let cy = y.round() as i32;
-        let r = radius.ceil() as i32;
-        let r2 = radius * radius;
-        for dy in -r..=r {
-            for dx in -r..=r {
-                let dxf = dx as f32;
-                let dyf = dy as f32;
-                if dxf * dxf + dyf * dyf > r2 {
-                    continue;
+        let radius = radius.round().max(1.0);
+        let left = (x - radius).floor().max(0.0) as u32;
+        let right = ((x + radius).ceil() as u32).min(self.width.saturating_sub(1));
+        let top = (y - radius).floor().max(0.0) as u32;
+        let bottom = ((y + radius).ceil() as u32).min(self.height.saturating_sub(1));
+        for py in top..=bottom {
+            for px in left..=right {
+                if (px as f32 - x).powi(2) + (py as f32 - y).powi(2) <= radius * radius {
+                    self.pixels[py as usize * self.width as usize + px as usize] = class;
                 }
-                let px = cx + dx;
-                let py = cy + dy;
-                if px < 0 || py < 0 || px >= width || py >= height {
-                    continue;
-                }
-                let index = py as usize * self.width as usize + px as usize;
-                self.pixels[index] = class;
             }
         }
     }
 
-    /// Turn one ROI-local point in element points into the mask pixel and paint.
-    pub fn paint_local(&mut self, x: f32, y: f32, w: f32, h: f32, radius_pt: f32, class: u8) {
-        if w <= 0.0 || h <= 0.0 {
+    /// Fill pixel centers inside a closed freehand path using the even-odd rule.
+    pub fn polygon(&mut self, points: &[[f32; 2]], class: u8) {
+        if points.len() < 3 {
             return;
         }
-        let x = x / w * self.width as f32;
-        let y = y / h * self.height as f32;
-        let scale = (self.width as f32 / w + self.height as f32 / h) * 0.5;
-        self.brush(x, y, radius_pt * scale, class);
+        let mut crossings = Vec::new();
+        for row in 0..self.height {
+            let y = row as f32 + 0.5;
+            crossings.clear();
+            let mut last = points[points.len() - 1];
+            for &[x1, y1] in points {
+                let [x0, y0] = last;
+                if (y0 > y) != (y1 > y) {
+                    crossings.push(x0 + (y - y0) * (x1 - x0) / (y1 - y0));
+                }
+                last = [x1, y1];
+            }
+            crossings.sort_unstable_by(f32::total_cmp);
+            let start = row as usize * self.width as usize;
+            for pair in crossings.as_chunks::<2>().0 {
+                let column = |x: f32| ((x - 0.5).ceil() as usize).min(self.width as usize);
+                self.pixels[start + column(pair[0])..start + column(pair[1])].fill(class);
+            }
+        }
     }
 
     pub fn png(&self) -> Result<Vec<u8>, String> {

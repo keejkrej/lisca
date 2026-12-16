@@ -47,10 +47,20 @@ fn focus_is_editing_annotation(tx: &Tx) -> bool {
     )
 }
 
-fn focus_is_editing_source(tx: &Tx) -> bool {
+fn focus_is_editing_align(tx: &Tx) -> bool {
     matches!(
         tx.focused(),
-        Some("workspace-source-path" | "workspace-source-subfolder" | "workspace-source-filename")
+        Some(
+            "align-offset-x"
+                | "align-offset-y"
+                | "align-rotation"
+                | "align-spacing-x"
+                | "align-spacing-y"
+                | "align-pattern-width"
+                | "align-pattern-height"
+                | "drift-dx"
+                | "drift-dy"
+        )
     )
 }
 
@@ -102,36 +112,31 @@ impl Desktop {
             (_, 'e', _) => |s, _| s.shell.expert = !s.shell.expert,
             (_, 't', _) if tasks => |s, _| s.open_tasks(),
             (Route::Assay, 'o', _) if !self.workspace.loading => Self::open_workspace_dialog,
-            (Route::Assay, 'n', _) if !self.workspace.loading => Self::open_new_assay_dialog,
+            (Route::Assay, 'n', _) if !self.workspace.loading => |s, _| s.new_assay(),
             (Route::Metadata, 's', _) if self.metadata.can_save(self.workspace.path.is_some()) => {
                 |s, _| s.save_metadata()
             }
             (Route::Align, 's', _) if self.align.can_save_grid() => |s, _| s.save_alignment(),
             (Route::Align, 'c', _)
-                if !focus_is_editing_source(tx) && self.align.can_begin_crop() =>
+                if !focus_is_editing_align(tx) && self.align.can_begin_crop() =>
             {
                 |s, _| s.start_crop()
             }
             (Route::Align, _, Some(false))
-                if !focus_is_editing_source(tx) && self.align.can_step_position(false) =>
+                if !focus_is_editing_align(tx) && self.align.can_step_position(false) =>
             {
                 |s, _| s.align_step_position(false)
             }
             (Route::Align, _, Some(true))
-                if !focus_is_editing_source(tx) && self.align.can_step_position(true) =>
+                if !focus_is_editing_align(tx) && self.align.can_step_position(true) =>
             {
                 |s, _| s.align_step_position(true)
             }
             (Route::Annotate, 's', _) if self.annotate.can_save(self.workspace.path.is_some()) => {
                 |s, _| s.save_annotation()
             }
-            (Route::Annotate, 'a', _)
-                if !focus_is_editing_annotation(tx)
-                    && self.workspace.path.is_some()
-                    && self.annotate.scan.is_some()
-                    && !self.annotate.dirty =>
-            {
-                |s, _| s.select_workflow_step(Route::Analysis)
+            (Route::Annotate, 'a', _) if !focus_is_editing_annotation(tx) && self.can_analyze() => {
+                |s, _| s.analyze_from_annotate()
             }
             (Route::Annotate, _, Some(false))
                 if !focus_is_editing_annotation(tx) && self.annotate.can_step_roi(false) =>
@@ -169,7 +174,7 @@ impl Desktop {
         }
         let route = self.route();
         if (route == Route::Annotate && focus_is_editing_annotation(tx))
-            || (route == Route::Align && focus_is_editing_source(tx))
+            || (route == Route::Align && focus_is_editing_align(tx))
         {
             return false;
         }
@@ -219,6 +224,7 @@ impl Desktop {
         self.shell.dialog.is_some()
             || self.shell.leave.is_some()
             || self.shell.crop_prompt.is_some()
+            || self.align.variation.preview.is_some()
             || self.workspace.dialog.is_some()
     }
 }

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use rune::tok::space;
-use rune::{col, el, row, text, text_input, El, ScrollSpec, TextStyle};
+use rune::{col, el, row, text, El, ScrollSpec, TextStyle};
 
 use lisca_native::{SourceDescriptorV1, WorkspaceSummaryV1};
 
@@ -87,9 +87,6 @@ pub struct WorkspaceState {
     pub loading: bool,
     pub error: Option<String>,
     pub summary_token: u64,
-    /// A source chosen in this session when the assay has none (or to preview
-    /// another acquisition without rewriting the assay).
-    pub source_override: Option<SourceDescriptorV1>,
     pub dialog: Option<DialogRequest>,
     pub(crate) assay_choice: AssayChoice,
 }
@@ -128,22 +125,53 @@ impl WorkspaceState {
         true
     }
 
-    pub fn stage(&self) -> Option<&str> {
-        self.summary.as_ref().map(|summary| summary.stage.as_str())
-    }
-
-    /// The assay's own source, unless this session chose another.
     pub fn source(&self) -> Option<&SourceDescriptorV1> {
-        self.source_override
-            .as_ref()
-            .or_else(|| self.summary.as_ref()?.assay.as_ref()?.source.as_ref())
+        self.summary.as_ref()?.assay.as_ref()?.source.as_ref()
     }
 
-    pub fn source_label(&self) -> String {
-        match self.source() {
-            Some(source) => format!("{} · {}", source.kind(), source.path()),
-            None => "not recorded".to_string(),
+    pub(crate) fn opening(&self) -> bool {
+        self.loading && self.summary.is_none()
+    }
+
+    pub(crate) fn stage_placeholder(&self, p: Paint, route: crate::Route) -> Option<El> {
+        use crate::Route;
+        let (page, detail) = match route {
+            Route::Metadata => ("metadata-page", ""),
+            Route::Align => (
+                "align-page",
+                "Align uses the image source saved in Metadata.",
+            ),
+            Route::Annotate => (
+                "annotate-page",
+                "Annotate uses the cropped ROIs from an assay.",
+            ),
+            Route::Analysis => ("analysis-page", "Analysis shows the plots from an assay."),
+            _ => return None,
+        };
+        if self.opening() {
+            return Some(ui::stage_message(p, page, "Opening workspace…", "", None));
         }
+        if self.summary.is_none() && self.error.is_some() {
+            return Some(ui::stage_message(
+                p,
+                page,
+                "Data not found",
+                "Open the workspace again from Assay.",
+                Some(Route::Assay),
+            ));
+        }
+        if route != Route::Metadata
+            && (self.path.is_none() || self.summary.as_ref().is_some_and(|s| s.assay.is_none()))
+        {
+            return Some(ui::stage_message(
+                p,
+                page,
+                "No assay loaded",
+                detail,
+                Some(Route::Metadata),
+            ));
+        }
+        None
     }
 
     /// A source picked from the native dialog. File dialogs fence their answer
@@ -157,81 +185,32 @@ impl WorkspaceState {
             _ => false,
         }
     }
-
-    pub fn choose_source(&mut self, source: SourceDescriptorV1) {
-        self.error = None;
-        self.source_override = Some(source);
-    }
 }
 
-pub(crate) fn source_preview_fields(state: &crate::Desktop, p: Paint, enabled: bool) -> El {
-    col()
-        .w_full()
-        .gap(space::S2)
-        .child(source_field(
-            p,
-            "workspace-source-path",
-            "Source path",
-            &state.workspace_source_path,
-            |s| &mut s.workspace_source_path,
-        ))
-        .child(source_field(
-            p,
-            "workspace-source-subfolder",
-            "Position folder template",
-            &state.workspace_source_subfolder,
-            |s| &mut s.workspace_source_subfolder,
-        ))
-        .child(source_field(
-            p,
-            "workspace-source-filename",
-            "Frame filename template",
-            &state.workspace_source_filename,
-            |s| &mut s.workspace_source_filename,
-        ))
-        .child(ui::press_if(
-            enabled,
-            ui::button(
-                p,
-                "workspace-source-apply",
-                "Use preview source",
-                enabled,
-                false,
-            )
-            .w_full(),
-            |s, _| s.apply_source_text(),
-        ))
-        .child(ui::press_if(
-            enabled,
-            ui::button(p, "workspace-refresh", "Refresh workspace", enabled, false).w_full(),
-            |s, _| s.refresh_workspace(),
-        ))
+pub(crate) fn missing_data(message: &str) -> bool {
+    let message = message.to_lowercase();
+    [
+        "source not found",
+        "no such file",
+        "cannot find the file",
+        "cannot find the path",
+        "not a directory",
+        "file error",
+        "os error 2)",
+        "os error 3)",
+    ]
+    .iter()
+    .any(|phrase| message.contains(phrase))
 }
 
-fn source_field(
-    p: Paint,
-    key: &'static str,
-    label: &'static str,
-    draft: &rune::TextEdit,
-    access: impl for<'a> Fn(&'a mut crate::Desktop) -> &'a mut rune::TextEdit + 'static,
-) -> El {
-    col()
-        .w_full()
-        .gap(space::S1)
-        .child(ui::dim(p, label))
-        .child(
-            text_input(draft, ui::BODY.mono())
-                .key(key)
-                .label(label)
-                .single_line()
-                .w_full()
-                .h(32.0)
-                .px(8.0)
-                .fill(p.t.card)
-                .color(p.t.text)
-                .border(1.0, p.t.card_border)
-                .on_edit(access),
-        )
+pub(crate) fn missing_data_view(p: Paint, page: &'static str) -> El {
+    ui::stage_message(
+        p,
+        page,
+        "Data not found",
+        "Check the paths in Metadata and make sure the files are still there.",
+        Some(crate::Route::Metadata),
+    )
 }
 
 fn assay_selector(s: &WorkspaceState, p: Paint) -> El {
@@ -405,7 +384,7 @@ fn actions(s: &WorkspaceState, p: Paint) -> El {
                 .label("New")
                 .shortcut_hint(ui::command_hint("N"))
                 .center(),
-            |state, tx| state.open_new_assay_dialog(tx),
+            |state, _| state.new_assay(),
         ))
 }
 
@@ -468,14 +447,11 @@ mod tests {
     }
 
     #[test]
-    fn an_override_source_wins_over_the_assay_source() {
+    fn the_saved_assay_owns_the_source() {
         let assay = SourceDescriptorV1::Nd2 {
             path: "assay.nd2".to_string(),
         };
-        let override_source = SourceDescriptorV1::Czi {
-            path: "chosen.czi".to_string(),
-        };
-        let mut state = WorkspaceState {
+        let state = WorkspaceState {
             summary: Some(WorkspaceSummaryV1 {
                 version: lisca_native::INTERFACE_VERSION,
                 path: "/w".to_string(),
@@ -498,8 +474,6 @@ mod tests {
             }),
             ..WorkspaceState::default()
         };
-        assert!(state.source_label().contains("assay.nd2"));
-        state.choose_source(override_source);
-        assert!(state.source_label().contains("chosen.czi"));
+        assert_eq!(state.source().unwrap().path(), "assay.nd2");
     }
 }
