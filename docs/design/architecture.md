@@ -15,6 +15,36 @@ LiSCA owns its components and uses [Effect UI](https://ui.effect.website/) (`@ef
 
 The analysis crate and the `lisca-analyze` and `lisca-crop` binaries stay in `lisca`. Other shared crates stay in `crates/`.
 
+### Desktop and web stages
+
+The Rune window draws its own controls in Rust. The browser renders the stages in
+`packages/web-app/src/fullstack` with Effect UI. Sharing `lisca-native` keeps the
+workspace operations in common, but each client decides when to show a frame,
+enable a button, or prompt about unsaved edits.
+
+The workflow follows [SolidJS Studio](https://github.com/keejkrej/lisca/tree/441d7182/apps/studio/web/src)
+and the [Effect UI app on Tauri](https://github.com/keejkrej/lisca/tree/e26afb70/apps/web/src).
+The left navigation uses the current LiSCA layout.
+
+| Stage    | Right panel and workspace behavior                                                                                                                              |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Assay    | Open an existing assay or start a new one in Metadata.                                                                                                          |
+| Metadata | Edit the source, output and samples in the main view. Save commits the draft.                                                                                   |
+| Align    | Use the saved source. Square supports different spacing on each axis. Hex is the other grid. Expert adds Position, Z, Geometry and Drift.                       |
+| Annotate | Read cropped ROIs from the assay. Classification and Segmentation share labels and actions. Segmentation adds tools and brush controls. Analyze starts the run. |
+| Analysis | Show the run and its plots. View switches available plot sections. Save PDF exports all available plot sections.                                                |
+
+With no assay, keep the stage controls visible and inactive, and put guidance in
+the center. Missing data points to Metadata, missing crops to Align, and a lack of
+plots to Annotate. Align and Annotate use the current assay throughout.
+
+The same fixture shows [Align with a saved grid](./assets/rune-align-grid.png)
+and [Annotate before cropping](./assets/rune-annotate-before-crop.png) in Rune.
+
+The Rune window tests in `apps/desktop/rune/src/tests.rs` and the hydration and
+placeholder tests in `packages/web-app/test` cover these transitions. Check both
+when changing a stage.
+
 ### Native runtime
 
 The native runtime has its own map: [native-runtime.md](./native-runtime.md).
