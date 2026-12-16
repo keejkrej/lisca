@@ -55,10 +55,10 @@ describe("fullstack dev ports", () => {
 describe("native addon artifact", () => {
   it("uses the loader's platform-arch name", () => {
     expect(nativeArtifactPath("/repo", "linux", "x64")).toBe(
-      path.join("/repo", "packages", "native", "lisca_napi.linux-x64.node"),
+      path.resolve("/repo", "packages", "native", "lisca_napi.linux-x64.node"),
     );
     expect(nativeArtifactPath("/repo", "darwin", "arm64")).toBe(
-      path.join("/repo", "packages", "native", "lisca_napi.darwin-arm64.node"),
+      path.resolve("/repo", "packages", "native", "lisca_napi.darwin-arm64.node"),
     );
   });
 

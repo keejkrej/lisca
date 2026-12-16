@@ -110,10 +110,9 @@ mod tests {
 
     #[test]
     fn workspace_keys_are_trimmed_even_when_the_path_does_not_exist() {
-        assert_eq!(
-            normalize_workspace_path("  /does/not/exist  "),
-            "/does/not/exist"
-        );
+        let missing = normalize_workspace_path("/does/not/exist");
+        assert!(std::path::Path::new(&missing).ends_with("does/not/exist"));
+        assert_eq!(normalize_workspace_path("  /does/not/exist  "), missing);
         assert_eq!(normalize_workspace_path("  "), "");
     }
 

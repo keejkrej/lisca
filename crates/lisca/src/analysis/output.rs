@@ -262,7 +262,7 @@ mod tests {
             .iter()
             .find(|file| file.file_name == "traces.png")
             .unwrap();
-        assert!(traces.path.ends_with("results/A431_aiLNP/traces.png"));
+        assert!(std::path::Path::new(&traces.path).ends_with("results/A431_aiLNP/traces.png"));
         assert!(manifest
             .iter()
             .all(|file| file.file_name != "traces.png.bak"));

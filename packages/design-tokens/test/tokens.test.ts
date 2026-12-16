@@ -13,7 +13,7 @@ const repoRoot = resolve(packageRoot, "../..");
 describe("design tokens", () => {
   it("matches the generated stylesheet", () => {
     const generated = readFileSync(resolve(packageRoot, "generated/variables.css"), "utf8");
-    expect(generated).toBe(renderVariablesCss());
+    expect(generated.replaceAll("\r\n", "\n")).toBe(renderVariablesCss());
   });
 
   it("uses the OpenCode accent and scheme-specific focus colors", () => {
