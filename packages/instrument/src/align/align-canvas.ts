@@ -2,7 +2,11 @@ import { Component, Mount } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import type { AlignGridPatternCoord, AlignGridState } from "@lisca/contracts";
 import { cn } from "@lisca/ui/cn";
-import { createFrameViewController, type CanvasStatusMessage } from "@lisca/ui-headless";
+import {
+  createAlignCanvasPointerHandlers,
+  createFrameViewController,
+  type CanvasStatusMessage,
+} from "@lisca/ui-headless";
 import type {
   AlignCanvasFramePoint,
   AlignCanvasPointerEvent,
@@ -14,11 +18,12 @@ import {
   frameViewWheelFactor,
   prepareFrameRgba,
   type AlignGridToolMode,
+  type AlignGridPointerIntent,
   type AlignGridWheelViewport,
   type FrameLayout,
   type FrameResult,
 } from "@lisca/utils";
-import { Effect, Schema, Stream } from "effect";
+import { Effect, Queue, Schema, Stream } from "effect";
 
 import { CanvasStatusMessageStack, CanvasToastStack } from "../canvas/canvas-status";
 import { observeCanvasThemeRerender, resolvedCanvasBackground } from "../canvas/canvas-theme";
@@ -41,7 +46,28 @@ export type AlignCanvasWheelEvent = {
   preventDefault: () => void;
 };
 
-export type AlignCanvasOptions = {
+type GridEditorOptions = {
+  readonly disabled: boolean;
+  readonly manualExclusionEnabled: boolean;
+  readonly spacingZoomLocked: boolean;
+  readonly patternZoomLocked: boolean;
+};
+
+type GridEdit =
+  | {
+      readonly _tag: "GridCommitted";
+      readonly grid: AlignGridState;
+      readonly intent: AlignGridPointerIntent;
+      readonly start: AlignGridState;
+    }
+  | { readonly _tag: "SelectionChanged"; readonly patterns: AlignGridPatternCoord[] };
+
+export type AlignCanvasOptions<M = never> = {
+  readonly editor?: GridEditorOptions | undefined;
+  readonly onGridCommit?:
+    | ((grid: AlignGridState, intent: AlignGridPointerIntent, start: AlignGridState) => M)
+    | undefined;
+  readonly onExcludedPatternsChange?: ((patterns: AlignGridPatternCoord[]) => M) | undefined;
   readonly frame: FrameResult | null;
   readonly grid: AlignGridState;
   readonly previewGridRef?: { current: AlignGridState | null } | undefined;
@@ -168,6 +194,7 @@ function drawGridOverlayFromScene(
 }
 
 type AlignCanvasMountArgs = {
+  readonly editor: GridEditorOptions | undefined;
   readonly frame: FrameResult | null;
   readonly grid: AlignGridState;
   readonly excludedPatterns: Iterable<AlignGridPatternCoord> | undefined;
@@ -181,12 +208,13 @@ type AlignCanvasMountArgs = {
   readonly onVirtualWheel: ((event: AlignCanvasWheelEvent) => void) | undefined;
 };
 
-const MountAlignCanvas = Mount.make(
+const MountAlignCanvas = Mount.makeStream(
   "LiscaAlignCanvasMount",
   {
     args: {
       frame: Schema.Any,
       grid: Schema.Any,
+      editor: Schema.Any,
       excludedPatterns: Schema.Any,
       previewGridRef: Schema.Any,
       previewRedrawRef: Schema.Any,
@@ -199,7 +227,7 @@ const MountAlignCanvas = Mount.make(
     },
   },
   (viewport: HTMLDivElement, initialRaw, changes) =>
-    Effect.scoped(
+    Stream.callback<GridEdit>((queue) =>
       Effect.gen(function* () {
         let current = initialRaw as AlignCanvasMountArgs;
 
@@ -215,6 +243,26 @@ const MountAlignCanvas = Mount.make(
         let resizeRaf: number | null = null;
         let excludedPatternKeys = new Set<string>();
         const frameView = createFrameViewController();
+        // Keep a gesture and its local preview alive while the page re-renders.
+        const gestures = createAlignCanvasPointerHandlers(() => ({
+          grid: current.grid,
+          frame: current.frame,
+          toolMode: current.toolMode ?? "pan",
+          disabled: !current.editor || current.editor.disabled || current.frame === null,
+          manualExclusionEnabled: current.editor?.manualExclusionEnabled ?? false,
+          spacingZoomLocked: current.editor?.spacingZoomLocked,
+          patternZoomLocked: current.editor?.patternZoomLocked,
+          excludedPatterns: Array.from(current.excludedPatterns ?? []),
+          onPreviewGridChange: () => scheduleOverlayRender(),
+          onCommit: (grid, intent, start) => {
+            if (current.editor && !current.editor.disabled)
+              Queue.offerUnsafe(queue, { _tag: "GridCommitted", grid, intent, start });
+          },
+          onExcludedPatternsChange: (patterns) => {
+            if (current.editor && !current.editor.disabled)
+              Queue.offerUnsafe(queue, { _tag: "SelectionChanged", patterns });
+          },
+        }));
 
         const syncExcluded = (excluded: Iterable<AlignGridPatternCoord> | undefined) => {
           excludedPatternKeys = new Set(
@@ -263,7 +311,8 @@ const MountAlignCanvas = Mount.make(
           const currentFrame = current.frame;
           const cssWidth = viewport.clientWidth;
           const cssHeight = viewport.clientHeight;
-          const activeGrid = current.previewGridRef?.current ?? current.grid;
+          const activeGrid =
+            gestures.previewGridRef.current ?? current.previewGridRef?.current ?? current.grid;
           ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
           if (!currentFrame) return;
           ctx.save();
@@ -413,7 +462,9 @@ const MountAlignCanvas = Mount.make(
         };
 
         const onPointerCancel = (event: Event) => {
-          current.onVirtualPointerCancel?.(toVirtualPointerEvent(event as PointerEvent));
+          const virtualEvent = toVirtualPointerEvent(event as PointerEvent);
+          gestures.handlePointerCancel(virtualEvent);
+          current.onVirtualPointerCancel?.(virtualEvent);
         };
 
         const onPointerDown = (event: Event) => {
@@ -429,20 +480,25 @@ const MountAlignCanvas = Mount.make(
             );
             return;
           }
+          if (current.editor) gestures.handlePointerDown(virtualEvent);
           current.onVirtualPointerDown?.(virtualEvent);
         };
 
         const onPointerMove = (event: Event) => {
           if (current.toolMode === "magnifier") return;
-          current.onVirtualPointerMove?.(toVirtualPointerEvent(event as PointerEvent));
+          const virtualEvent = toVirtualPointerEvent(event as PointerEvent);
+          if (current.editor) gestures.handlePointerMove(virtualEvent);
+          current.onVirtualPointerMove?.(virtualEvent);
         };
 
         const onPointerUp = (event: Event) => {
           const virtualEvent = toVirtualPointerEvent(event as PointerEvent);
           if (current.toolMode === "magnifier") {
+            gestures.handlePointerCancel(virtualEvent);
             current.onVirtualPointerCancel?.(virtualEvent);
             return;
           }
+          gestures.handlePointerEnd(virtualEvent);
           current.onVirtualPointerUp?.(virtualEvent);
         };
 
@@ -580,20 +636,19 @@ const MountAlignCanvas = Mount.make(
               scheduleOverlayRender();
             }
           }),
-        );
-
-        return Component.noop;
+        ).pipe(Effect.forkScoped);
       }),
     ),
 );
 
-export function AlignCanvas<M>(h: Html.H<M>, options: AlignCanvasOptions) {
+export function AlignCanvas<M>(h: Html.H<M>, options: AlignCanvasOptions<M>) {
   return h.div
     .class(cn("relative h-full min-h-0 w-full flex-1 overflow-hidden bg-paper", options.class))
     .onMount(
       MountAlignCanvas({
         frame: options.frame,
         grid: options.grid,
+        editor: options.editor,
         excludedPatterns: options.excludedPatterns,
         previewGridRef: options.previewGridRef,
         previewRedrawRef: options.previewRedrawRef,
@@ -603,14 +658,22 @@ export function AlignCanvas<M>(h: Html.H<M>, options: AlignCanvasOptions) {
         onVirtualPointerUp: options.onVirtualPointerUp,
         onVirtualPointerCancel: options.onVirtualPointerCancel,
         onVirtualWheel: options.onVirtualWheel,
-      }),
+      }).pipe(
+        Mount.map((edit) =>
+          edit._tag === "GridCommitted"
+            ? (options.onGridCommit?.(edit.grid, edit.intent, edit.start) ?? Component.noop)
+            : (options.onExcludedPatternsChange?.(edit.patterns) ?? Component.noop),
+        ),
+      ),
     )
     .children(
-      !options.frame && options.emptyText
+      options.emptyText
         ? h.div
             .key("empty")
             .class(
-              "pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6 text-center text-sm text-muted-foreground",
+              options.frame
+                ? "hidden"
+                : "pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6 text-center text-sm text-muted-foreground",
             )
             .children(options.emptyText)
         : undefined,

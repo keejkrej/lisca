@@ -56,6 +56,20 @@ describe("fullstack Annotate SSR -> hydration", () => {
         label!.click();
         yield* TestHost.settle;
 
+        const button = (text: string) =>
+          Array.from(server.document.querySelectorAll<HTMLButtonElement>("button")).find(
+            (element) => element.textContent?.trim() === text,
+          )!;
+        button("Analyze").click();
+        yield* TestHost.settle;
+        expect(
+          server.document.querySelector('[aria-label="Unsaved annotation changes"]'),
+        ).not.toBeNull();
+        button("Cancel").click();
+        yield* TestHost.settle;
+        expect(fake.analysisRuns).toHaveLength(0);
+        expect(fake.annotationSaves).toHaveLength(0);
+
         const save = rightRail!.querySelector<HTMLButtonElement>(
           'button[aria-label="Save annotation"]',
         );

@@ -34,7 +34,12 @@ import {
   PendingAnnotationNavigation,
   type AnnotateMessage as AnnotateMessageType,
 } from "../annotate-messages";
-import { SaveAnnotationLabels, SaveRoiAnnotation, SmartSegment } from "../annotate-commands";
+import {
+  SaveAnnotationLabels,
+  SaveRoiAnnotation,
+  SmartSegment,
+  StartAnalysis,
+} from "../annotate-commands";
 import { ReadAnnotationLabels, ReadRoiWorkspace } from "../annotate-queries";
 import {
   annotationComparisonPage,
@@ -44,12 +49,20 @@ import {
 } from "../annotation-comparison";
 import { FullstackApi } from "../api";
 import { IdleAnnotateRailHostView } from "../components/idle-stage-shell";
+import {
+  StageMessage,
+  missingData,
+  isMissingData,
+  noAssay,
+  type StageMessageOptions,
+} from "../components/stage-message";
 import { ProductExpertMode, ProductShell } from "../components/product-shell";
 import { AnnotationCanvas } from "../instrument";
 import { decodeMaskPng } from "../mask-png";
 import { ReadAssayDocument } from "../queries";
 import { FullstackRoute } from "../routes";
 import { commitSmartMask } from "../smart-mask";
+import { stageShortcuts } from "../stage-shortcuts";
 import { guardUnsavedEdits } from "../unsaved-edits";
 import {
   type AnnotationLabel,
@@ -65,6 +78,7 @@ const AnnotateModelSchema = Schema.Struct({
   time: Schema.Number,
   z: Schema.Number,
   frame: Schema.NullOr(Schema.Unknown),
+  frameError: Schema.NullOr(Schema.String),
   labels: Schema.Array(Schema.Unknown),
   activeLabelId: Schema.NullOr(Schema.String),
   classificationLabelId: Schema.NullOr(Schema.String),
@@ -88,6 +102,7 @@ const AnnotateModelSchema = Schema.Struct({
   dirty: Schema.Boolean,
   annotationDirty: Schema.Boolean,
   saving: Schema.Boolean,
+  startingAnalysis: Schema.Boolean,
   labelDialogOpen: Schema.Boolean,
   labelError: Schema.NullOr(Schema.String),
   savingLabels: Schema.Boolean,
@@ -100,6 +115,44 @@ const AnnotateModelSchema = Schema.Struct({
 });
 
 type AnnotateModel = typeof AnnotateModelSchema.Type;
+
+const annotationBusy = (model: AnnotateModel) =>
+  model.frame === null || model.saving || model.smartLoading || model.startingAnalysis;
+
+function annotationNavigation(scan: RoiWorkspaceScan, model: AnnotateModel) {
+  const sites = scan.positions.flatMap(({ pos, rois }) => rois.map(({ roi }) => ({ pos, roi })));
+  const site = sites.findIndex((entry) => entry.pos === model.pos && entry.roi === model.roi);
+  const selectFrame = (patch: Partial<RoiFrameSelection>): AnnotateMessageType => {
+    const next = scan.positions.find((entry) => entry.pos === (patch.pos ?? model.pos));
+    if (next === undefined) return AnnotateMessage.Notice({ text: "No ROI position selected." });
+    const roi = patch.roi === null ? next.rois[0]?.roi : (patch.roi ?? model.roi);
+    const channel = patch.channel ?? model.channel;
+    return AnnotateMessage.SelectionChanged({
+      pos: next.pos,
+      roi: next.rois.find((entry) => entry.roi === roi)?.roi ?? next.rois[0]?.roi ?? 0,
+      channel: next.channels.includes(channel) ? channel : (next.channels[0] ?? 0),
+      time: next.times[patch.timeIndex ?? selectedIndex(next.times, model.time)] ?? 0,
+      z: next.zSlices[patch.zIndex ?? selectedIndex(next.zSlices, model.z)] ?? 0,
+    });
+  };
+  const previous = sites[site - 1];
+  const next = sites[site + 1];
+
+  return { selectFrame, previous, next };
+}
+
+function annotationShortcuts(scan: RoiWorkspaceScan, model: AnnotateModel) {
+  const { selectFrame, previous, next } = annotationNavigation(scan, model);
+  return stageShortcuts<AnnotateMessageType>(
+    {
+      s: model.annotationDirty ? AnnotateMessage.SaveRequested() : undefined,
+      a: AnnotateMessage.RequestedAnalysis(),
+      ArrowLeft: previous ? selectFrame(previous) : undefined,
+      ArrowRight: next ? selectFrame(next) : undefined,
+    },
+    !annotationBusy(model) && !model.pending && !model.labelDialogOpen && !model.comparing,
+  );
+}
 
 const frameDisplay = (frame: LoadedFrame | null, contrast: AnnotateModel["contrast"] = null) => {
   if (frame === null) return null;
@@ -146,6 +199,7 @@ const chooseFrame = (
   ...(openEditor ? closeComparison : {}),
   comparisonPage: frame.pos === model.pos && frame.roi === model.roi ? model.comparisonPage : null,
   frame: null,
+  frameError: null,
   contrast: contrastForFrameChange(
     model.contrast,
     model.contrastLocked,
@@ -169,12 +223,12 @@ export const AnnotateWorkspaceNoDeps = Html.component({
     workspacePath: Schema.String,
     scan: Schema.Unknown,
     labels: Schema.Array(Schema.Unknown),
-    initialMode: AnnotationModeSchema,
     initialPos: Schema.optional(Schema.Number),
     initialRoi: Schema.optional(Schema.Number),
   }),
   model: AnnotateModelSchema,
   message: AnnotateMessage,
+  restore: (model) => ({ ...model, startingAnalysis: false, leaveApproved: false }),
   reads: { expertMode: { owner: ProductExpertMode, optional: true } },
 }).make({
   init: ($) => {
@@ -197,13 +251,14 @@ export const AnnotateWorkspaceNoDeps = Html.component({
       time: first?.times[0] ?? 0,
       z: first?.zSlices[0] ?? 0,
       frame: null,
+      frameError: null,
       labels,
       activeLabelId: labels[0]?.id ?? null,
       classificationLabelId: null,
-      mode: $.props.initialMode,
+      mode: "classification" as const,
       tool: "brush",
-      brushSize: 12,
-      opacity: 0.45,
+      brushSize: 4,
+      opacity: 0.35,
       contrast: null,
       contrastLocked: false,
       comparing: false,
@@ -218,6 +273,7 @@ export const AnnotateWorkspaceNoDeps = Html.component({
       dirty: false,
       annotationDirty: false,
       saving: false,
+      startingAnalysis: false,
       labelDialogOpen: false,
       labelError: null,
       savingLabels: false,
@@ -232,7 +288,7 @@ export const AnnotateWorkspaceNoDeps = Html.component({
   },
   update: {
     SelectionChanged: ($, { pos, roi, channel, time, z, openEditor = false }) => {
-      if ($.model.saving || $.model.smartLoading) return $.model;
+      if ($.model.saving || $.model.smartLoading || $.model.startingAnalysis) return $.model;
       const current = $.model;
       if (
         pos === current.pos &&
@@ -256,14 +312,44 @@ export const AnnotateWorkspaceNoDeps = Html.component({
       $.model.comparing && key === comparisonPageFor($.props.scan as RoiWorkspaceScan, $.model).key
         ? $.evolve({ comparisonResult: { key, tiles } })
         : $.model,
+    RequestedAnalysis: ($) => {
+      if (
+        $.model.startingAnalysis ||
+        $.model.frame === null ||
+        $.model.saving ||
+        $.model.smartLoading
+      )
+        return $.model;
+      if ($.model.annotationDirty) return $.evolve({ pending: { kind: "analyze" as const } });
+      return $.evolve({ startingAnalysis: true, notice: "Starting analysis…" }).run(
+        StartAnalysis.make({ workspacePath: $.props.workspacePath }),
+      );
+    },
+    SucceededStartAnalysis: ($) =>
+      $.evolve({ startingAnalysis: false, leaveApproved: true, notice: "" }).run(
+        Router.push(
+          FullstackRoute,
+          FullstackRoute.Analysis({ search: { workspace: $.props.workspacePath } }),
+        ).pipe(Command.map(() => AnnotateMessage.LeaveFinished())),
+      ),
+    FailedStartAnalysis: ($, { reason }) => $.evolve({ startingAnalysis: false, notice: reason }),
     PageRequested: ($, { route }) =>
-      $.model.annotationDirty || $.model.saving || $.model.smartLoading
-        ? $.evolve({ pending: { kind: "page" as const, route } })
-        : $.run(Router.push(FullstackRoute, route).pipe(Command.asNoop)),
+      $.model.startingAnalysis
+        ? $.model
+        : $.model.annotationDirty || $.model.saving || $.model.smartLoading
+          ? $.evolve({ pending: { kind: "page" as const, route } })
+          : $.run(Router.push(FullstackRoute, route).pipe(Command.asNoop)),
     NavigationCancelled: ($) => $.evolve({ pending: null }),
     LeaveWithoutSaving: ($) => {
       const pending = $.model.pending;
       if (pending === null || $.model.saving || $.model.smartLoading) return $.model;
+      if (pending.kind === "analyze") {
+        return $.evolve({
+          startingAnalysis: true,
+          pending: null,
+          notice: "Starting analysis…",
+        }).run(StartAnalysis.make({ workspacePath: $.props.workspacePath }));
+      }
       return pending.kind === "frame"
         ? $.evolve(chooseFrame($.model, pending.frame, pending.openEditor))
         : $.evolve({ pending: null, leaveApproved: true }).run(
@@ -280,7 +366,7 @@ export const AnnotateWorkspaceNoDeps = Html.component({
         isMask(current) && current.length === typed.width * typed.height
           ? current
           : emptyMask(typed);
-      return $.evolve({ frame: typed, mask, notice: "ROI frame loaded." });
+      return $.evolve({ frame: typed, frameError: null, mask, notice: "ROI frame loaded." });
     },
     AnnotationLoaded: ($, { annotation, mask }) => {
       const loadedMask = isMask(mask) ? mask : ($.model.mask as Uint8Array);
@@ -296,7 +382,7 @@ export const AnnotateWorkspaceNoDeps = Html.component({
         notice: "Annotation loaded.",
       });
     },
-    LoadFailed: ($, { reason }) => $.evolve({ notice: reason }),
+    LoadFailed: ($, { reason }) => $.evolve({ frame: null, frameError: reason, notice: reason }),
     MaskCommitted: ($, { mask }) => {
       if (!isMask(mask)) return $.model;
       return $.evolve({
@@ -430,6 +516,11 @@ export const AnnotateWorkspaceNoDeps = Html.component({
         notice: "Annotation saved.",
       });
       if (pending === null) return update;
+      if (pending.kind === "analyze") {
+        return update
+          .evolve({ startingAnalysis: true, notice: "Starting analysis…" })
+          .run(StartAnalysis.make({ workspacePath: $.props.workspacePath }));
+      }
       return pending.kind === "frame"
         ? update.evolve(chooseFrame($.model, pending.frame, pending.openEditor))
         : update.run(Router.push(FullstackRoute, pending.route).pipe(Command.asNoop));
@@ -502,6 +593,7 @@ export const AnnotateWorkspaceNoDeps = Html.component({
     Notice: ($, { text }) => $.evolve({ notice: text }),
   },
   subscriptions: ($) => [
+    annotationShortcuts($.props.scan as RoiWorkspaceScan, $.model),
     ...($.model.annotationDirty && !$.model.leaveApproved ? guardUnsavedEdits("annotation") : []),
     subscribeAnnotationComparison(
       $.props.workspacePath,
@@ -556,7 +648,7 @@ export const AnnotateWorkspaceNoDeps = Html.component({
       comparison === null ? frame : comparisonContrastFrame(tiles ?? [], model.contrast);
     const mask = model.mask as Uint8Array;
     const labels = model.labels as ReadonlyArray<AnnotationLabel>;
-    const busy = frame === null || model.saving || model.smartLoading;
+    const busy = annotationBusy(model);
     const segmentation = model.mode === "segmentation";
     const expert = h.reads.expertMode?.enabled ?? false;
     const controlScan = {
@@ -569,23 +661,7 @@ export const AnnotateWorkspaceNoDeps = Html.component({
       })),
     };
     const controlPosition = controlScan.positions.find((entry) => entry.pos === model.pos);
-    const sites = scan.positions.flatMap(({ pos, rois }) => rois.map(({ roi }) => ({ pos, roi })));
-    const site = sites.findIndex((entry) => entry.pos === model.pos && entry.roi === model.roi);
-    const selectFrame = (patch: Partial<RoiFrameSelection>): AnnotateMessageType => {
-      const next = scan.positions.find((entry) => entry.pos === (patch.pos ?? model.pos));
-      if (next === undefined) return AnnotateMessage.Notice({ text: "No ROI position selected." });
-      const roi = patch.roi === null ? next.rois[0]?.roi : (patch.roi ?? model.roi);
-      const channel = patch.channel ?? model.channel;
-      return AnnotateMessage.SelectionChanged({
-        pos: next.pos,
-        roi: next.rois.find((entry) => entry.roi === roi)?.roi ?? next.rois[0]?.roi ?? 0,
-        channel: next.channels.includes(channel) ? channel : (next.channels[0] ?? 0),
-        time: next.times[patch.timeIndex ?? selectedIndex(next.times, model.time)] ?? 0,
-        z: next.zSlices[patch.zIndex ?? selectedIndex(next.zSlices, model.z)] ?? 0,
-      });
-    };
-    const previous = sites[site - 1];
-    const next = sites[site + 1];
+    const { selectFrame, previous, next } = annotationNavigation(scan, model);
     const transientNotice = [
       "Loading ROI frame…",
       "ROI frame loaded.",
@@ -673,27 +749,42 @@ export const AnnotateWorkspaceNoDeps = Html.component({
                         };
                       }),
                     })
-                  : AnnotationCanvas(h, {
-                      key: "annotation-canvas",
-                      class: "h-full w-full",
-                      frame,
-                      labels,
-                      mask,
-                      activeLabelId: model.activeLabelId,
-                      tool: model.tool,
-                      brushSize: model.brushSize,
-                      overlayOpacity: model.opacity,
-                      disabled: busy || !segmentation,
-                      emptyText: "Loading ROI frame…",
-                      smartSegmentPrompts: (model.smartPrompts as readonly SmartSegmentPoint[]).map(
-                        (point) => ({ x: point.x, y: point.y, label: point.label === 0 ? 0 : 1 }),
-                      ),
-                      onMaskCommit: (next) => AnnotateMessage.MaskCommitted({ mask: next }),
-                      onSmartSegmentClick: ({ x, y, negative }) =>
-                        AnnotateMessage.SmartPromptClicked({ x, y, negative }),
-                      onSmartEraseClick: ({ x, y }) =>
-                        AnnotateMessage.SmartPromptClicked({ x, y, negative: true }),
-                    }),
+                  : model.frameError !== null
+                    ? StageMessage(h, {
+                        ...(isMissingData(model.frameError)
+                          ? missingData
+                          : {
+                              title: "Could not load ROIs",
+                              detail: model.frameError,
+                              action: "Align" as const,
+                            }),
+                        workspacePath: h.props.workspacePath,
+                      })
+                    : AnnotationCanvas(h, {
+                        key: "annotation-canvas",
+                        class: "h-full w-full",
+                        frame,
+                        labels,
+                        mask,
+                        activeLabelId: model.activeLabelId,
+                        tool: model.tool,
+                        brushSize: model.brushSize,
+                        overlayOpacity: model.opacity,
+                        disabled: busy || !segmentation,
+                        emptyText: "Loading ROI frame…",
+                        smartSegmentPrompts: (
+                          model.smartPrompts as readonly SmartSegmentPoint[]
+                        ).map((point) => ({
+                          x: point.x,
+                          y: point.y,
+                          label: point.label === 0 ? 0 : 1,
+                        })),
+                        onMaskCommit: (next) => AnnotateMessage.MaskCommitted({ mask: next }),
+                        onSmartSegmentClick: ({ x, y, negative }) =>
+                          AnnotateMessage.SmartPromptClicked({ x, y, negative }),
+                        onSmartEraseClick: ({ x, y }) =>
+                          AnnotateMessage.SmartPromptClicked({ x, y, negative: true }),
+                      }),
             }),
           ],
         }),
@@ -805,12 +896,8 @@ export const AnnotateWorkspaceNoDeps = Html.component({
                   class: "w-full justify-center",
                   size: "sm",
                   disabled: busy,
-                  onPress: AnnotateMessage.PageRequested({
-                    route: FullstackRoute.Analysis({
-                      search: { workspace: h.props.workspacePath },
-                    }),
-                  }),
-                }).children("Analyze"),
+                  onPress: AnnotateMessage.RequestedAnalysis(),
+                }).children(model.startingAnalysis ? "Starting…" : "Analyze"),
               ),
             }),
         ],
@@ -860,14 +947,29 @@ export const AnnotateWorkspaceNoDeps = Html.component({
   },
 });
 export const AnnotateWorkspace = AnnotateWorkspaceNoDeps.pipe(
-  Component.provide([SaveAnnotationLabels.layer, SaveRoiAnnotation.layer, SmartSegment.layer]),
+  Component.provide([
+    SaveAnnotationLabels.layer,
+    SaveRoiAnnotation.layer,
+    SmartSegment.layer,
+    StartAnalysis.layer,
+  ]),
 );
+
+function AnnotateStatus<M>(h: Html.H<M>, workspacePath: string, message: StageMessageOptions) {
+  return ProductShell(h, {
+    active: "annotate",
+    workspacePath,
+    showExpert: true,
+    contentClass: "h-full items-center justify-center",
+    right: IdleAnnotateRailHostView(h),
+    children: StageMessage(h, { ...message, workspacePath }),
+  });
+}
 
 const AnnotateSessionNoDeps = Html.component({
   name: "AnnotateSession",
   props: Schema.Struct({
     workspacePath: Schema.String,
-    initialMode: AnnotationModeSchema,
     initialPos: Schema.optional(Schema.Number),
     initialRoi: Schema.optional(Schema.Number),
   }),
@@ -887,15 +989,8 @@ const AnnotateSessionNoDeps = Html.component({
   init: () => ({}),
   update: ($) => $.model,
   view: (h) => {
-    const placeholder = (message: string) =>
-      ProductShell(h, {
-        active: "annotate",
-        workspacePath: h.props.workspacePath,
-        showExpert: true,
-        contentClass: "h-full items-center justify-center px-6 py-10",
-        right: IdleAnnotateRailHostView(h),
-        children: h.p.class("text-sm text-muted-foreground").children(message),
-      });
+    const placeholder = (message: StageMessageOptions) =>
+      AnnotateStatus(h, h.props.workspacePath, message);
     const scan = AsyncResult.match(h.queries.scan, {
       onInitial: () => ({ value: null as RoiWorkspaceScan | null, error: null as string | null }),
       onFailure: (failure) => ({
@@ -913,17 +1008,32 @@ const AnnotateSessionNoDeps = Html.component({
       onSuccess: ({ value }) => value as ReadonlyArray<AnnotationLabel>,
     });
     if (scan.error !== null) {
-      return placeholder(scan.error);
+      return placeholder(
+        isMissingData(scan.error)
+          ? missingData
+          : { title: "Could not load ROIs", detail: scan.error, action: "Align" },
+      );
     }
     if (scan.value === null) {
-      return placeholder("Scanning ROI workspace…");
+      return placeholder({ title: "Scanning ROI workspace…" });
     }
-    if (scan.value.positions.length === 0) {
-      return placeholder("No cropped ROI Positions. Run Align and Crop first.");
+    if (!scan.value.positions.some((pos) => pos.rois.length > 0)) {
+      return placeholder({
+        title: "No cropped ROIs",
+        detail: "Align the grid and crop ROI images first. Annotation needs those ROI stacks.",
+        action: "Align",
+      });
     }
     return AnnotateWorkspace(h, {
       key: `annotate-workspace-${h.props.workspacePath}-${labels.map((label) => label.id).join(",")}`,
-      props: { ...h.props, scan: scan.value, labels },
+      props: {
+        ...h.props,
+        scan: {
+          ...scan.value,
+          positions: scan.value.positions.filter((pos) => pos.rois.length > 0),
+        },
+        labels,
+      },
     });
   },
 });
@@ -951,35 +1061,32 @@ export const AnnotatePageNoDeps = Html.component({
   init: () => ({}),
   update: ($) => $.model,
   view: (h) => {
-    const placeholder = (message: string) =>
-      ProductShell(h, {
-        active: "annotate",
-        workspacePath: h.props.workspacePath,
-        showExpert: true,
-        contentClass: "h-full items-center justify-center px-6 py-10",
-        right: IdleAnnotateRailHostView(h),
-        children: h.p.class("text-sm text-muted-foreground").children(message),
-      });
+    const placeholder = (message: StageMessageOptions) =>
+      AnnotateStatus(h, h.props.workspacePath, message);
     return AsyncResult.match(h.queries.assay, {
-      onInitial: () => placeholder("Reading assay.json…"),
-      onFailure: (failure) =>
-        placeholder(
-          Option.match(AsyncResult.error(failure), {
-            onNone: () => "assay.json could not be read.",
-            onSome: (error) => error.reason,
-          }),
-        ),
+      onInitial: () => placeholder({ title: "Reading assay.json…" }),
+      onFailure: (failure) => {
+        const detail = Option.match(AsyncResult.error(failure), {
+          onNone: () => "assay.json could not be read.",
+          onSome: (error) => error.reason,
+        });
+        return placeholder(
+          isMissingData(detail)
+            ? missingData
+            : { title: "Could not load assay", detail, action: "Metadata" },
+        );
+      },
       onSuccess: ({ value }) =>
-        AnnotateSession(h, {
-          key: `annotate-session-${h.props.workspacePath}-${h.props.initialPos ?? ""}-${h.props.initialRoi ?? ""}`,
-          props: {
-            workspacePath: h.props.workspacePath,
-            initialMode:
-              value.summary?.analysis?.skipSegment === true ? "classification" : "segmentation",
-            ...(h.props.initialPos === undefined ? {} : { initialPos: h.props.initialPos }),
-            ...(h.props.initialRoi === undefined ? {} : { initialRoi: h.props.initialRoi }),
-          },
-        }),
+        !value.valid || !value.json.trim()
+          ? placeholder(noAssay("annotate"))
+          : AnnotateSession(h, {
+              key: `annotate-session-${h.props.workspacePath}-${h.props.initialPos ?? ""}-${h.props.initialRoi ?? ""}`,
+              props: {
+                workspacePath: h.props.workspacePath,
+                ...(h.props.initialPos === undefined ? {} : { initialPos: h.props.initialPos }),
+                ...(h.props.initialRoi === undefined ? {} : { initialRoi: h.props.initialRoi }),
+              },
+            }),
     });
   },
 });

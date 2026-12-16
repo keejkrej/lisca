@@ -28,6 +28,8 @@ describe("fullstack Metadata SSR -> hydration", () => {
         expect(server.adopted.some((path) => path.includes("MetadataPage"))).toBe(true);
         expect(server.adopted.some((path) => path.includes("MetadataEditor"))).toBe(true);
         expect(server.html).toContain("Demo assay");
+        expect(server.html).not.toContain("Save &amp; Continue to Align");
+        expect(server.html).not.toContain("Next: Align");
         expect(server.html).toContain('data-testid="metadata-editor"');
 
         // The hydrated document kept the server's input value.
