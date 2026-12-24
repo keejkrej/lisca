@@ -14,27 +14,27 @@ export const ONBOARDING_WORKFLOW = [
   {
     number: "I",
     title: "Assay",
-    body: "Name the biological question and pick the matching LiSCA workflow (transfection, binding, death reporter, or engagement).",
+    body: "Choose an assay and click New. To resume an existing workspace, click Open.",
   },
   {
     number: "II",
     title: "Metadata",
-    body: "Point LiSCA at the ND2, CZI, or image folder, set the frame interval, map segmentation and signal channels, and group positions into samples.",
+    body: "Choose the image source and workspace. Set the frame interval, channels and sample positions, then click Save.",
   },
   {
     number: "III",
     title: "Align",
-    body: "Fit the micropattern lattice on each position, turn off empty or double-occupied islands, then crop one ROI stack per kept pattern.",
+    body: "Check the grid at each position. Use Edit to exclude empty or crowded sites. Click Save at each position, then Crop.",
   },
   {
     number: "IV",
     title: "Annotate",
-    body: "Optionally review ROI frames and edit masks or labels when the automatic segmentation is not enough for your readout.",
+    body: "Use Channel and Frame to check a region. Next changes the ROI. Save any edits, then click Analyze.",
   },
   {
     number: "V",
     title: "Analysis",
-    body: "Run the assay kernel across every cropped ROI and open the per-cell traces, tables, and summary plots that answer the question from Assay.",
+    body: "In Traces, click Inspect sample traces. Enter Position and ROI, then open the crop in Annotate to check the images.",
   },
 ] as const;
 

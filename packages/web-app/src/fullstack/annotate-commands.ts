@@ -3,11 +3,17 @@ import { Effect, Schema } from "effect";
 import { newAttemptNonce, workspaceTag } from "@lisca/utils";
 
 import { AnnotateMessage } from "./annotate-messages";
+import { ReadAnalysisLatest, ReadAnalysisManifest, ReadAnalysisResults } from "./analysis-queries";
 import { FullstackApi } from "./api";
 
 export class StartAnalysis extends Command.Service<StartAnalysis>()("fullstack/StartAnalysis", {
   args: { workspacePath: Schema.String },
   success: AnnotateMessage,
+  invalidates: ({ workspacePath }) => [
+    ReadAnalysisLatest.entry({ workspacePath }),
+    ReadAnalysisManifest.entry({ workspacePath }),
+    ReadAnalysisResults.entry({ workspacePath }),
+  ],
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {

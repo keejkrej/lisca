@@ -112,18 +112,18 @@ export function resultSectionInstruction(
 ): string {
   if (section === "traces") {
     if (assay === "lnp-binding") {
-      return "Spot count and spot intensity for each cell from raw pixel data (viewer contrast never affects results). Background is the fitted spot offset; intensity is the amplitude sum from Picasso. Shared y uses one scale across samples.";
+      return "Each ROI has a spot count and a sum of fitted spot intensities per frame. Shared y uses one scale across samples.";
     }
     if (assay === "killing-engagement") {
       return "Integer engager counts per cell (T-cells inside each ROI square; Otsu tumour mask, median+8σ T-cell threshold, watershed split, 7–13 px size filter; measures exposure, not contact points). Shared y uses one scale across samples.";
     }
     return assay === "killing-death-reporter"
       ? "Background-corrected PI fluorescence per cell from raw pixels (viewer contrast never affects results; per-frame 10th-percentile crop background is subtracted). Shared y uses one scale across samples."
-      : "Background-corrected intensity per cell from raw pixels (viewer contrast never affects results; subtracts median intensity outside the Otsu cell mask, or 10th-percentile crop when Skip segmentation is on). Shared y uses one scale across samples.";
+      : "Background-corrected fluorescence for each ROI. With segmentation on, the background is the median outside the mask. Skip segmentation uses the 10th percentile of the whole crop. Shared y uses one scale across samples.";
   }
   if (section === "traces-summary") {
     if (assay === "lnp-binding") {
-      return "Shaded band = interquartile range (IQR, 25th–75th percentile), solid line = median, dashed line = mean of spot counts and spot intensity per sample.";
+      return "Each sample summarises spot counts or summed fitted intensities across ROIs. The solid line shows the median, the dashed line the mean, and the band the middle 50%.";
     }
     if (assay === "killing-engagement") {
       return "Shaded band = IQR (25th–75th percentile), solid line = median, dashed line = mean. Because each cell's count is an integer (0, 1, 2…), the median is often 0 or 1 while the mean is fractional.";
@@ -136,18 +136,18 @@ export function resultSectionInstruction(
     return "Automatic step-detector survival curve, viable counts, and death times from raw PI traces. Set a PI intensity threshold in Metadata and rerun Analysis for frame-by-frame dead and alive counts.";
   }
   if (section === "area") {
-    return "Total segmented cell area (pixels) inside each ROI from automatic Otsu phase-contrast segmentation—not the full crop area. Segmentation does not separate touching cells; exclude multi-cell spots in Align before Crop or set Max mask area in Metadata.";
+    return "Mask area counts foreground pixels in each ROI. If area and corrected fluorescence rise together, inspect the images for a change in the boundary or a second cell.";
   }
   if (section === "traces-fit") {
-    return "Simple translation–degradation overview (Müller 2024 Eq. 3 with β=0, no maturation). For another ODE, fit the corrected column in results/<sample>/traces.xlsx yourself. Shared y uses one scale across samples.";
+    return "The default fit estimates reporter onset and initial rate from the rise and any usable plateau (β=0, no maturation). Measured traces remain in traces.xlsx even if a fit fails.";
   }
   if (section === "auc") {
     return "Area under the observed corrected trace (trapezoidal), not under the fitted curve.";
   }
   if (section === "parameters-comparison") {
-    return "Expression rate m0 k_TL against onset time t0 and against mRNA lifetime τ_mRNA from the simple overview fit (β=0).";
+    return "Each point pairs the fitted initial rate (a.u./min) with reporter onset or functional mRNA half-life. The “mRNA lifetime” axis shows ln(2)/δ under the default model (β=0). Time is shown in hours on plots and minutes in fit tables.";
   }
-  return "Overview fit parameters: onset time t0, expression rate m0 k_TL, mRNA lifetime τ_mRNA, protein lifetime (0 = not estimated under β=0), and baseline intensity. Custom kinetics: refit traces.xlsx.";
+  return "The “mRNA lifetime” axis shows functional mRNA half-life, ln(2)/δ. Onset and half-life appear in hours here and minutes in fit tables. The default fit assumes negligible protein loss (β=0), so a zero for protein lifetime means it was not estimated.";
 }
 
 function guessPlotSection(fileName: string): ResultPlotSection {

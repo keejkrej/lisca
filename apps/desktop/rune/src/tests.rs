@@ -1174,7 +1174,6 @@ fn save_pdf_uses_the_gallery_groups_and_the_native_save_dialog() {
     let mut desktop = Desktop::with_core(core());
     desktop.nav.select(Route::Analysis);
     desktop.workspace.path = Some(dir.path().into());
-    let mut files = vec![];
     for path in [
         "results/B/traces.png",
         "results/A/traces.png",
@@ -1185,22 +1184,32 @@ fn save_pdf_uses_the_gallery_groups_and_the_native_save_dialog() {
         image::RgbaImage::from_pixel(8, 4, image::Rgba([255, 0, 45, 128]))
             .save(&abs)
             .unwrap();
-        files.push(lisca_native::runtime::AnalysisFileV1 {
-            csv: String::new(),
-            file_name: abs.file_name().unwrap().to_string_lossy().into(),
-            kind: "png".into(),
-            path: path.into(),
-        });
     }
-    desktop.analysis.accept_manifest(0, files);
-    desktop.load_analysis_preview(true);
+    desktop.load_analysis_latest();
+    pump_desktop_until(
+        &mut desktop,
+        |d| d.analysis.displayed_publication.is_some(),
+        "gallery",
+    );
     let mut rt = runtime(desktop);
     rt.set_viewport((1450.0, 1000.0), 1.0);
     rt.frame(0.1);
     assert!(rt.find("analysis-start").is_none());
     assert!(rt.find("analysis-view-0").is_some());
+    assert!(rt.elements().iter().any(|e| {
+        e.key.as_deref() == Some("analysis-result-status")
+            && e.text.as_deref() == Some("Using existing workspace results")
+    }));
+    let previous_load = rt.state.analysis.latest_token;
+    tap(&mut rt, "analysis-reload");
+    pump_until(
+        &mut rt,
+        |s| s.analysis.latest_token != previous_load && s.analysis.displayed_publication.is_some(),
+        "manual refresh of existing results",
+    );
     tap(&mut rt, "analysis-save-pdf");
     assert!(rt.file_dialog().is_some());
+    assert!(rt.find("analysis-reload").is_none());
     rt.resolve_file_dialog(None).unwrap();
     rt.frame(0.05);
     assert!(rt.state.analysis.export_token.is_none());
@@ -1217,6 +1226,43 @@ fn save_pdf_uses_the_gallery_groups_and_the_native_save_dialog() {
     assert_eq!(pdf.matches("/Subtype /Image").count(), 3);
     assert!(pdf.find("(A) Tj").unwrap() < pdf.find("(B) Tj").unwrap());
 
+    // Another window starts a rerun while this window still has a valid
+    // gallery and an open save dialog. Even a decodable replacement PNG
+    // must not be mixed into the existing report.
+    let workspace = dir.path().to_str().unwrap();
+    tap(&mut rt, "analysis-save-pdf");
+    assert!(rt.file_dialog().is_some());
+    lisca::analysis::invalidate_analysis(dir.path()).unwrap();
+    assert!(lisca::analysis::analysis_incomplete(dir.path()).unwrap());
+    image::RgbaImage::from_pixel(8, 4, image::Rgba([0, 0, 255, 255]))
+        .save(dir.path().join("results/auc.png"))
+        .unwrap();
+    rt.resolve_file_dialog(Some(file.clone())).unwrap();
+    rt.frame(0.05);
+    pump_until(
+        &mut rt,
+        |s| s.analysis.export_token.is_none(),
+        "blocked PDF",
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), data);
+    assert!(crate::analysis::pdf::pages(&rt.state.analysis).is_empty());
+    assert!(rt.find("analysis-view-0").is_none());
+    assert!(rt.find("analysis-save-pdf").is_none());
+    assert!(matches!(
+        crate::analysis::decode_plot(workspace, "results/auc.png"),
+        Err(error) if error.code() == lisca_native::NativeErrorCode::Conflict
+    ));
+
+    lisca::analysis::finish_analysis_update(dir.path()).unwrap();
+    tap(&mut rt, "analysis-reload");
+    pump_until(
+        &mut rt,
+        |s| s.analysis.displayed_publication.is_some(),
+        "published gallery",
+    );
+    assert_eq!(crate::analysis::pdf::pages(&rt.state.analysis).len(), 2);
+    assert!(crate::analysis::decode_plot(workspace, "results/auc.png").is_ok());
+
     std::fs::remove_file(dir.path().join("results/auc.png")).unwrap();
     tap(&mut rt, "analysis-save-pdf");
     rt.resolve_file_dialog(Some(file.clone())).unwrap();
@@ -1232,6 +1278,101 @@ fn save_pdf_uses_the_gallery_groups_and_the_native_save_dialog() {
         data,
         "failed export must preserve an existing PDF"
     );
+}
+
+#[test]
+fn cached_gallery_cannot_mix_successive_publications_of_the_same_paths() {
+    use lisca::analysis::{sample::SampleMapping, OutputSnapshot};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let results = root.join("results");
+    std::fs::create_dir(&results).unwrap();
+    let png = |value| image::RgbaImage::from_pixel(8, 4, image::Rgba([value, 2, 3, 255]));
+    png(0).save(results.join("retired.png")).unwrap();
+    let initial = OutputSnapshot::capture(root).unwrap();
+    let publish = |value, id: &str| {
+        for name in ["traces.png", "auc.png"] {
+            png(value).save(results.join(name)).unwrap();
+        }
+        initial
+            .publish(root, &SampleMapping::default(), id)
+            .unwrap();
+    };
+    let first = "00000000-0000-4000-8000-000000000001";
+    let second = "00000000-0000-4000-8000-000000000002";
+    let third = "00000000-0000-4000-8000-000000000003";
+    let fourth = "00000000-0000-4000-8000-000000000004";
+    publish(1, first);
+    let mut desktop = Desktop::with_core(core());
+    desktop.nav.select(Route::Analysis);
+    desktop.workspace.path = Some(root.into());
+    desktop.load_analysis_latest();
+    pump_desktop_until(
+        &mut desktop,
+        |d| d.analysis.displayed_publication.is_some(),
+        "first gallery",
+    );
+    assert_eq!(desktop.analysis.request_id.as_deref(), Some(first));
+    assert_eq!(desktop.analysis.manifest().len(), 2);
+    let mut rt = runtime(desktop);
+    rt.set_viewport((1450.0, 1000.0), 1.0);
+    rt.frame(0.1);
+    tap(&mut rt, "analysis-save-pdf");
+    assert!(rt.file_dialog().is_some());
+
+    // Both PNGs are valid members of the newer publication, but they no
+    // longer match the visible preview that the user chose to export.
+    publish(2, second);
+    let file = root.join("changed.pdf");
+    rt.resolve_file_dialog(Some(file.clone())).unwrap();
+    rt.frame(0.05);
+    pump_until(
+        &mut rt,
+        |s| s.analysis.export_token.is_none(),
+        "blocked PDF",
+    );
+    assert!(!file.exists());
+    assert!(rt.find("analysis-view-0").is_none());
+
+    // The other window begins another run before the user clicks Reload.
+    // A terminal error from the runtime must still allow a later refresh.
+    lisca::analysis::invalidate_analysis(root).unwrap();
+    tap(&mut rt, "analysis-reload");
+    pump_until(&mut rt, |s| s.analysis.latest_loaded, "incomplete gallery");
+    assert_eq!(
+        rt.state.analysis.progress.as_ref().unwrap().status,
+        lisca_native::runtime::AnalysisStatusV1::Error
+    );
+    assert!(!rt.state.analysis.active());
+    assert!(rt.find("analysis-reload").is_some());
+    assert!(rt.find("analysis-save-pdf").is_none());
+    assert!(crate::analysis::pdf::pages(&rt.state.analysis).is_empty());
+
+    publish(3, third);
+    lisca::analysis::finish_analysis_update(root).unwrap();
+    tap(&mut rt, "analysis-reload");
+    pump_until(
+        &mut rt,
+        |s| s.analysis.displayed_publication.is_some(),
+        "newly published gallery",
+    );
+    assert_eq!(rt.state.analysis.request_id.as_deref(), Some(third));
+    tap(&mut rt, "analysis-save-pdf");
+    rt.resolve_file_dialog(Some(file.clone())).unwrap();
+    rt.frame(0.05);
+    pump_until(&mut rt, |s| s.analysis.export_token.is_none(), "fresh PDF");
+    assert_eq!(rt.state.analysis.export_error, None);
+    assert!(std::fs::read(file).unwrap().starts_with(b"%PDF-"));
+
+    publish(4, fourth);
+    tap(&mut rt, "analysis-view-1");
+    pump_until(&mut rt, |s| s.analysis.error.is_some(), "changed preview");
+    assert!(rt.find("analysis-save-pdf").is_none());
+    assert!(rt.find("analysis-reload").is_some());
+    assert!(matches!(
+        crate::analysis::decode_plot(root.to_str().unwrap(), "results/retired.png"),
+        Err(error) if error.code() == lisca_native::NativeErrorCode::Conflict
+    ));
 }
 
 #[test]
@@ -1743,6 +1884,207 @@ fn annotate_paints_a_mask_and_saves_it_through_the_core() {
 }
 
 #[test]
+fn analysis_rerun_retires_historical_plots_even_when_it_fails() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path();
+    let host = core();
+    host.save_assay(SaveAssayInputV2 {
+        workspace_path: workspace.display().to_string(),
+        json: assay_json(workspace, workspace),
+    })
+    .unwrap();
+    let plot = workspace.join("results/traces.png");
+    std::fs::create_dir_all(plot.parent().unwrap()).unwrap();
+    image::RgbaImage::from_pixel(8, 4, image::Rgba([1, 2, 3, 255]))
+        .save(&plot)
+        .unwrap();
+    let mut desktop = Desktop::with_core(host);
+    desktop.open_workspace(workspace.into());
+    desktop.select_route(Route::Analysis);
+    pump_desktop_until(
+        &mut desktop,
+        |d| d.analysis.displayed_publication.is_some(),
+        "historical gallery",
+    );
+    let mut rt = runtime(desktop);
+    rt.set_viewport((1450.0, 1000.0), 1.0);
+    rt.frame(0.1);
+    assert!(rt.find("analysis-view-0").is_some());
+    tap(&mut rt, "analysis-save-pdf");
+    assert!(rt.file_dialog().is_some());
+
+    // The old PNG stays on disk throughout. The new run has no ROI data.
+    rt.state.start_analysis();
+    assert!(crate::analysis::pdf::pages(&rt.state.analysis).is_empty());
+    let report = workspace.join("stale.pdf");
+    rt.resolve_file_dialog(Some(report.clone())).unwrap();
+    assert!(rt.state.analysis.export_token.is_none());
+    pump_until(
+        &mut rt,
+        |d| {
+            d.analysis
+                .progress
+                .as_ref()
+                .is_some_and(|p| p.status == lisca_native::runtime::AnalysisStatusV1::Error)
+        },
+        "failed rerun",
+    );
+    // Reopen against the same scheduler, which still knows about that failure.
+    for reopen in [false, true] {
+        if reopen {
+            rt.state.open_workspace(workspace.into());
+            pump_until(&mut rt, |d| d.analysis.latest_loaded, "reopened analysis");
+        }
+        rt.frame(0.1);
+        assert!(rt.find("analysis-view-0").is_none());
+        assert!(rt.find("analysis-result-status").is_none());
+        assert!(rt
+            .elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Analysis failed")));
+        assert!(crate::analysis::pdf::pages(&rt.state.analysis).is_empty());
+        assert!(rt.find("analysis-reload").is_some());
+        assert!(rt.find("analysis-save-pdf").is_none());
+        assert!(rt.file_dialog().is_none());
+    }
+    assert!(plot.is_file());
+    assert!(!report.exists());
+
+    // A new runtime has no scheduler history, but the failed rerun
+    // must not turn its surviving PNG into a current, exportable report.
+    let mut restarted = Desktop::with_core(core());
+    restarted.open_workspace(workspace.into());
+    restarted.select_route(Route::Analysis);
+    pump_desktop_until(&mut restarted, |d| d.analysis.latest_loaded, "cold reopen");
+    assert!(!restarted.analysis.active());
+    assert_eq!(
+        restarted.analysis.progress.as_ref().unwrap().status,
+        lisca_native::runtime::AnalysisStatusV1::Error
+    );
+    assert!(crate::analysis::pdf::pages(&restarted.analysis).is_empty());
+}
+
+#[test]
+fn completed_analysis_with_unreadable_results_does_not_poll_forever() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let workspace_path = root.display().to_string();
+    let host = core();
+    host.save_assay(SaveAssayInputV2 {
+        workspace_path: workspace_path.clone(),
+        json: assay_json(root, root),
+    })
+    .unwrap();
+    let position = root.join("source/Pos0");
+    std::fs::create_dir_all(&position).unwrap();
+    for (time, intensity) in [10, 10, 70, 100, 115, 123, 127, 129, 130]
+        .into_iter()
+        .enumerate()
+    {
+        GrayImage::from_fn(8, 8, |x, _| Luma([if x < 4 { 2 } else { intensity }]))
+            .save(position.join(format!("img_channel0_position0_time{time}_z0.png")))
+            .unwrap();
+    }
+    std::fs::create_dir_all(root.join("bbox")).unwrap();
+    std::fs::write(root.join("bbox/Pos0.csv"), "roi,x,y,w,h\n0,0,0,8,8\n").unwrap();
+    lisca::aligner::crop_roi(
+        lisca::domain::CropRoiRequest {
+            request_id: "crop".into(),
+            workspace_path: workspace_path.clone(),
+            positions: vec![0],
+            source: lisca::domain::AlignerSource::Folder {
+                path: root.join("source").display().to_string(),
+                subfolder_template: "Pos{p}".into(),
+                filename_template: "img_channel{c}_position{p}_time{t}_z{z}.png".into(),
+            },
+            output_format: None,
+            overwrite: false,
+        },
+        &std::sync::atomic::AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap();
+    let started = host
+        .start_analysis(lisca_native::runtime::AnalysisStartRequestV1 {
+            request_id: "unreadable".into(),
+            workspace_path,
+        })
+        .unwrap();
+    let mut desktop = Desktop::with_core(host.clone());
+    desktop.workspace.path = Some(root.canonicalize().unwrap());
+    desktop.nav.select(Route::Analysis);
+    assert!(desktop.analysis.accept_start(0, started));
+    assert!(desktop.analysis.active());
+    let task_id = host.list_tasks().unwrap().remove(0).task_id;
+    wait_until(
+        || host.task(&task_id).unwrap().task.status.is_terminal(),
+        "completed analysis",
+    );
+    let task = host.task(&task_id).unwrap();
+    assert_eq!(task.task.status, TaskStatusV1::Completed, "{task:?}");
+
+    // Break the final directory listing after computation but before the
+    // desktop receives its terminal progress. A plain file works even as root.
+    let traces = root.join("traces");
+    if traces.exists() {
+        std::fs::rename(&traces, root.join("saved-traces")).unwrap();
+    }
+    std::fs::write(&traces, b"not a directory").unwrap();
+    assert_eq!(
+        host.analysis_progress("unreadable").unwrap_err().code(),
+        lisca_native::NativeErrorCode::Io
+    );
+    desktop.poll(1.0, &mut Tx::default());
+    assert!(!desktop.analysis.active());
+    assert!(desktop.analysis.can_start(true));
+    assert!(desktop
+        .analysis
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("traces"));
+    assert!(crate::analysis::pdf::pages(&desktop.analysis).is_empty());
+    std::fs::remove_file(&traces).unwrap();
+    if root.join("saved-traces").exists() {
+        std::fs::rename(root.join("saved-traces"), traces).unwrap();
+    }
+    desktop.poll(2.0, &mut Tx::default());
+    assert!(
+        desktop.analysis.error.is_some(),
+        "terminal error was polled again"
+    );
+    let mut rt = runtime(desktop);
+    rt.set_viewport((1450.0, 1000.0), 1.0);
+    rt.frame(0.1);
+    assert!(rt
+        .elements()
+        .iter()
+        .any(|e| e.text.as_deref() == Some("Could not load results")));
+    assert!(rt.find("analysis-save-pdf").is_none());
+    tap(&mut rt, "analysis-reload");
+    pump_until(&mut rt, |d| d.analysis.latest_loaded, "manual reload");
+    assert!(rt.state.analysis.error.is_none());
+    assert!(!crate::analysis::pdf::pages(&rt.state.analysis).is_empty());
+
+    host.dismiss_task(&task_id).unwrap();
+    rt.state.open_workspace(root.into());
+    pump_until(
+        &mut rt,
+        |d| d.analysis.displayed_publication.is_some(),
+        "dismissed successful analysis",
+    );
+    assert!(rt.state.analysis.error.is_none());
+    let generation = lisca::analysis::published_generation(root)
+        .unwrap()
+        .expect("completed analysis must have a published generation");
+    assert_eq!(
+        rt.state.analysis.request_id.as_deref(),
+        Some(generation.as_str())
+    );
+    assert!(!crate::analysis::pdf::pages(&rt.state.analysis).is_empty());
+}
+
+#[test]
 fn analysis_reports_real_missing_data_and_cancelable_task_state() {
     let temp = tempfile::tempdir().expect("temp");
     let workspace = temp.path().to_path_buf();
@@ -1790,7 +2132,8 @@ fn analysis_reports_real_missing_data_and_cancelable_task_state() {
         lisca_native::runtime::AnalysisStatusV1::Error
     );
     assert!(progress.error.is_some());
-    assert!(desktop.analysis.manifest.is_empty());
+    let first_request = progress.request_id.clone();
+    assert!(desktop.analysis.manifest().is_empty());
     assert_eq!(
         desktop.inference_settings.health_token, 0,
         "reviewing analysis should not probe the inference provider"
@@ -1799,35 +2142,109 @@ fn analysis_reports_real_missing_data_and_cancelable_task_state() {
     desktop.refresh_tasks();
     let tasks = host.list_tasks().expect("tasks");
     assert!(tasks.iter().any(|task| task.kind.starts_with("analysis")));
-    let task = tasks
+    let first_task = tasks
         .iter()
         .find(|task| task.kind.starts_with("analysis"))
         .expect("analysis task");
     assert!(matches!(
-        task.status,
+        first_task.status,
         TaskStatusV1::Failed | TaskStatusV1::PartiallyComplete
     ));
 
-    // A failed step can be retried through the same scheduler.
-    let failed_step = desktop
-        .analysis
-        .task
-        .as_ref()
-        .and_then(|detail| {
-            detail
-                .steps
-                .iter()
-                .find(|step| step.status == lisca_native::runtime::StepStatusV1::Failed)
-        })
-        .map(|step| step.step_id.clone());
-    if let Some(step_id) = failed_step {
-        desktop.retry_analysis_step(step_id);
+    let failed_step = |task_id: &str| {
+        host.task(task_id)
+            .unwrap()
+            .steps
+            .into_iter()
+            .find(|step| {
+                !step.dependencies.is_empty()
+                    && step.status == lisca_native::runtime::StepStatusV1::Failed
+            })
+            .expect("missing crops must fail a downstream step")
+            .step_id
+    };
+    let old_step = failed_step(&first_task.task_id);
+    // A downstream step from A cannot reuse intermediates after B takes
+    // over the workspace. A rejected retry must leave B selected.
+    desktop.start_analysis();
+    pump_desktop_until(
+        &mut desktop,
+        |d| {
+            d.analysis
+                .progress
+                .as_ref()
+                .is_some_and(|p| p.status.is_terminal())
+        },
+        "second analysis",
+    );
+    let request_id = desktop.analysis.request_id.clone().unwrap();
+    assert_ne!(request_id, first_request);
+    desktop.retry_task_step(old_step.clone());
+    assert!(desktop
+        .tasks
+        .error
+        .as_deref()
+        .is_some_and(|e| e.starts_with("conflict:")));
+    assert_eq!(host.step(&old_step).unwrap().attempts.len(), 1);
+    assert_eq!(desktop.analysis.request_id.as_ref(), Some(&request_id));
+    assert!(!desktop.analysis.active());
+
+    // Both retry paths must reattach to B, even if it finishes immediately.
+    let task = host
+        .list_tasks()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.kind.starts_with("analysis") && t.task_id != first_task.task_id)
+        .expect("second analysis task");
+    let step_id = failed_step(&task.task_id);
+    for (index, retry) in [Desktop::retry_task_step, Desktop::retry_analysis_step]
+        .into_iter()
+        .enumerate()
+    {
+        retry(&mut desktop, step_id.clone());
         assert!(
             desktop.analysis.error.is_none(),
             "{:?}",
             desktop.analysis.error
         );
+        assert!(desktop.tasks.error.is_none(), "{:?}", desktop.tasks.error);
+        assert!(
+            desktop.analysis.progress.is_none(),
+            "old failure must be retired on retry"
+        );
+        pump_desktop_until(
+            &mut desktop,
+            |d| {
+                d.analysis
+                    .progress
+                    .as_ref()
+                    .is_some_and(|p| p.status.is_terminal())
+            },
+            "retried analysis",
+        );
+        let progress = desktop.analysis.progress.as_ref().unwrap();
+        assert_eq!(progress.request_id, request_id);
+        assert_eq!(
+            progress.status,
+            lisca_native::runtime::AnalysisStatusV1::Error
+        );
+        assert_eq!(host.step(&step_id).unwrap().attempts.len(), index + 2);
+        desktop.open_workspace(workspace.clone());
+        pump_desktop_until(&mut desktop, |d| d.analysis.latest_loaded, "reopened retry");
+        assert_eq!(
+            desktop.analysis.request_id.as_deref(),
+            Some(request_id.as_str())
+        );
+        assert!(desktop.analysis.displayed_publication.is_none());
+        assert!(lisca::analysis::analysis_incomplete(&workspace).unwrap());
     }
+
+    // A redundant terminal poll after dismissal would turn the real failure
+    // into a task-not-found error.
+    host.dismiss_task(&task.task_id).unwrap();
+    assert!(host.analysis_progress(&request_id).is_err());
+    desktop.poll(1.0, &mut Tx::default());
+    assert!(desktop.analysis.error.is_none());
 }
 
 #[test]
@@ -1902,11 +2319,34 @@ fn one_window_carries_a_fixture_through_metadata_align_crop_annotation_and_analy
     let temp = tempfile::tempdir().expect("temp");
     let workspace = temp.path().to_path_buf();
     write_lattice(temp.path());
+    // Keep the alignment channel stable. A single time point has zero AUC,
+    // so give the signal channel a rising trace with a dark background.
+    let position = workspace.join("source/Pos0");
+    for (time, intensity) in [10, 10, 70, 100, 115, 123, 127, 129, 130]
+        .into_iter()
+        .enumerate()
+    {
+        if time > 0 {
+            std::fs::copy(
+                position.join("img_channel0_position0_time0_z0.png"),
+                position.join(format!("img_channel0_position0_time{time}_z0.png")),
+            )
+            .unwrap();
+        }
+        GrayImage::from_fn(512, 512, |x, _| {
+            Luma([if x % 4 == 0 { 2 } else { intensity }])
+        })
+        .save(position.join(format!("img_channel1_position0_time{time}_z0.png")))
+        .unwrap();
+    }
+    let mut assay: serde_json::Value =
+        serde_json::from_str(&assay_json(temp.path(), &workspace)).unwrap();
+    assay["analysis"]["channels"]["signal"] = serde_json::json!([1]);
     std::fs::create_dir_all(workspace.join("bbox")).expect("bbox");
     let host = core();
     host.save_assay(SaveAssayInputV2 {
         workspace_path: workspace.to_string_lossy().into_owned(),
-        json: assay_json(temp.path(), &workspace),
+        json: assay.to_string(),
     })
     .expect("assay");
 
@@ -2018,11 +2458,24 @@ fn one_window_carries_a_fixture_through_metadata_align_crop_annotation_and_analy
         "analysis terminal after the carried fixture",
     );
     let progress = desktop.analysis.progress.as_ref().expect("analysis");
-    assert!(
-        progress.error.is_some()
-            || progress.status == lisca_native::runtime::AnalysisStatusV1::Completed,
+    assert_eq!(
+        progress.status,
+        lisca_native::runtime::AnalysisStatusV1::Completed,
         "{progress:?}"
     );
+    assert!(progress.error.is_none());
+    lisca::analysis::published_generation(&workspace)
+        .unwrap()
+        .expect("completed analysis must have a published generation");
+    pump_desktop_until(
+        &mut desktop,
+        |d| d.analysis.displayed_publication.is_some(),
+        "published analysis plot",
+    );
+    assert!(!crate::analysis::pdf::pages(&desktop.analysis).is_empty());
+    let traces = std::fs::read_to_string(workspace.join("analysis/Pos0/ch1.csv"))
+        .expect("published signal measurements");
+    assert!(traces.lines().count() > 1, "empty trace table");
 }
 
 #[test]
@@ -2512,3 +2965,5 @@ fn settings_shows_an_available_update_with_an_explicit_install_control() {
     );
     assert!(!visible.contains("fixtures.invalid"), "{visible}");
 }
+
+mod acquisition;

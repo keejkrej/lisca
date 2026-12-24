@@ -1,3 +1,4 @@
+import { readTraceTable } from "@lisca/client/trace-table";
 import { Context, Effect, Layer, Schema } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
@@ -719,8 +720,8 @@ export const layerFullstackHttp = (
           ),
         );
 
-      const analysisLatest: HostApi["analysisLatest"] = (workspacePath) =>
-        get(`${API_PREFIX}/analysis/latest`, { workspace: workspacePath }).pipe(
+      const readAnalysis = (route: "latest" | "results", workspacePath: string) =>
+        get(`${API_PREFIX}/analysis/${route}`, { workspace: workspacePath }).pipe(
           Effect.flatMap((response) =>
             response.status === 200
               ? HttpClientResponse.schemaBodyJson(Schema.Unknown)(response).pipe(
@@ -749,7 +750,8 @@ export const layerFullstackHttp = (
           ),
         );
 
-      const analysisResults: HostApi["analysisResults"] = analysisLatest;
+      const analysisLatest: HostApi["analysisLatest"] = (path) => readAnalysis("latest", path);
+      const analysisResults: HostApi["analysisResults"] = (path) => readAnalysis("results", path);
       const analysisManifest: HostApi["analysisManifest"] = (workspacePath) =>
         get(`${API_PREFIX}/analysis/manifest`, { workspace: workspacePath }).pipe(
           Effect.flatMap((response) =>
@@ -809,11 +811,11 @@ export const layerFullstackHttp = (
           ),
         );
 
-      const saveExcludedRois: HostApi["saveExcludedRois"] = (workspacePath, document) =>
+      const saveExcludedRois: HostApi["saveExcludedRois"] = (workspacePath, document, expected) =>
         http
           .execute(
             HttpClientRequest.post(`${API_PREFIX}/analysis/excluded-rois`).pipe(
-              HttpClientRequest.bodyJsonUnsafe({ workspacePath, document }),
+              HttpClientRequest.bodyJsonUnsafe({ workspacePath, document, expected }),
             ),
           )
           .pipe(
@@ -1204,6 +1206,10 @@ export const layerFullstackHttp = (
         analysisLatest,
         analysisResults,
         analysisManifest,
+        readTraceTable: (workspacePath, run, path) =>
+          readTraceTable(http, `${API_PREFIX}/files`, workspacePath, run, path).pipe(
+            Effect.mapError((reason) => new AnalysisUnavailable({ workspacePath, reason })),
+          ),
         readExcludedRois,
         saveExcludedRois,
         listTasks,

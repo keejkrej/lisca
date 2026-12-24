@@ -16,14 +16,14 @@ export type ResearchFieldGuide = {
 export const RESEARCH_FIELDS = [
   {
     id: "lnp-delivery",
-    label: "LNP delivery",
-    lead: "RNA and lipid nanoparticle delivery on micropattern arrays.",
+    label: "Transfection and binding",
+    lead: "Follow reporter fluorescence or count fluorescent particle spots.",
     question:
-      "How fast does an mRNA payload enter a cell, how strongly does it express, and how long does that expression last — cell by cell, not as a well average?",
+      "When does the reporter signal rise in each region? How do particle counts and brightness change over time?",
     experiment:
-      "Seed cells on a micropattern array so each island holds roughly one cell. Deliver lipid nanoparticles (LNPs) carrying mRNA (or fluorescent particles), then acquire a multi-hour fluorescence time-lapse (ND2, CZI, or an image folder) with a phase or brightfield channel plus one or more fluorescence channels.",
+      "Choose Transfection for a reporter time series or LNP binding for fluorescent lipid nanoparticles. Each retained micropattern defines one region of interest (ROI) across frames.",
     background:
-      "Bulk plate readers collapse thousands of cells into one curve, so early onset, non-responders, and short-lived expression disappear. LiSCA keeps every pattern as its own ROI so you can compare formulations, doses, and timings on true single-cell kinetics and binding events.",
+      "A slow rise across a field can hide rapid responses that start at different times. Check the images before interpreting a region as one cell.",
     assays: [ASSAY_TYPE.TRANSFECTION, ASSAY_TYPE.LNP_BINDING],
   },
   {
@@ -55,34 +55,32 @@ export type AssayGuide = {
 /** Product copy shared by Assay cards and the onboarding explain step. */
 export const ASSAY_GUIDE = {
   [ASSAY_TYPE.TRANSFECTION]: {
-    title: "LNP transfection",
-    readout: "Gene expression timeseries",
-    summary: "Follow reporter fluorescence after mRNA delivery, one pattern at a time.",
+    title: "Transfection",
+    readout: "Reporter fluorescence",
+    summary: "Measure when the reporter signal rises and how fast.",
     question:
-      "After LNP–mRNA delivery, when does reporter expression start in each cell, how steep is the rise, and how quickly does the mRNA signal decay?",
+      "After mRNA transfection, when does reporter fluorescence start to rise in each region, and how steep is the rise?",
     experiment:
-      "Image a phase-contrast (or similar) channel for cell outlines and a fluorescence reporter channel on a fixed interval (often ~10 min). One Workspace holds the acquisition; samples group positions that share a formulation or dose.",
+      "In Metadata, select the reporter channel and frame interval. For segmentation, choose the phase-contrast channel.",
     background:
-      "Translation onset and mRNA lifetime differ across cells even under the same dose. Fitting each ROI’s corrected fluorescence rise recovers onset time, expression rate, and mRNA half-life without averaging away non-expressers.",
+      "Onset estimates when reporter fluorescence begins to rise. It cannot establish when RNA reached the cytosol.",
     measures:
-      "LiSCA segments (or optionally skips segmentation), subtracts local background, builds a corrected trace per ROI, and fits usable rises for onset, rate, mRNA half-life, and baseline.",
+      "With segmentation on, each frame gives a mask area and background-corrected fluorescence for each ROI.",
     outputs:
-      "Per-cell kinetic parameters, corrected traces, and sample-level expression summaries and plots you can cite beside the method papers.",
+      "Fits estimate reporter onset and initial rate. If the fit fails, the measured trace remains available.",
   },
   [ASSAY_TYPE.LNP_BINDING]: {
     title: "LNP binding",
-    readout: "Nanoparticle binding over time",
-    summary: "Count fluorescent particles binding to each cell across the time-lapse.",
+    readout: "Fluorescent spots",
+    summary: "Track spot counts and summed intensity in each region.",
     question:
-      "How many fluorescent nanoparticles attach to each cell over time, and when do new binding events appear?",
+      "How do spot counts and summed intensity change in each ROI? A spot alone cannot establish particle uptake.",
     experiment:
-      "Acquire a fluorescence channel where particles are bright against the cell, typically at a short interval (often ~1 min). Patterns stay registered so each ROI is the same island across frames.",
+      "In Metadata, select the particle fluorescence channel as the first signal and set the frame interval.",
     background:
-      "Binding precedes productive delivery. Counting spots per pattern separates formulations that never dock from those that bind but express poorly, which a bulk intensity curve cannot do.",
-    measures:
-      "Picasso-style net-gradient detection plus 2D Gaussian fits give spot_count, intensity_sum, and cumulative new binders (spots far enough from earlier ones) per ROI and frame.",
-    outputs:
-      "Spot tables, binding summaries, and per-sample binding plots ready for formulation comparison.",
+      "The whole ROI can include exposed substrate. Inspect the corresponding images to see where the spots appear.",
+    measures: "Each ROI and frame has a spot count and a sum of fitted spot intensities.",
+    outputs: "Open Traces in Analysis to compare counts and summed intensity across samples.",
   },
   [ASSAY_TYPE.KILLING_DEATH_REPORTER]: {
     title: "Killing (death reporter)",
@@ -115,20 +113,16 @@ export const ASSAY_GUIDE = {
   },
 } as const satisfies Record<AppAssayId, AssayGuide>;
 
-/**
- * LiSCA companion paper. Keep `url` null until the bioRxiv preprint is public;
- * onboarding then shows the in-preparation state instead of a dead link.
- */
+/** Keep the manuscript link hidden until a public version is available. */
 export const COMPANION_PAPER = {
-  title: "LiSCA: live-cell single-cell analysis on micropattern arrays",
+  title: "LiSCA companion manuscript",
   venue: "bioRxiv",
   status: "in-preparation" as const,
   url: null as string | null,
-  question:
-    "How do you turn a micropattern time-lapse into citable, per-cell measurements that another lab can reproduce?",
+  question: "Which images explain a sudden change in a trace?",
   background:
-    "The companion paper is the archival description of the LiSCA Workspace, stages, and assay readouts. Until the preprint is public, cite the assay method papers from the user manual and report the LiSCA version you ran.",
-  note: "A citable LiSCA companion preprint is in preparation on bioRxiv. This step will link it as soon as a DOI or bioRxiv URL is available.",
+    "Position and ROI identify the image stack. Frame, channel and focal plane identify the image to inspect.",
+  note: "The manuscript explains how to check a measurement against its images. For now, report the LiSCA version and cite the relevant method papers in the user manual.",
 } as const;
 
 export function fieldForAssay(assayId: AppAssayId): (typeof RESEARCH_FIELDS)[number] {

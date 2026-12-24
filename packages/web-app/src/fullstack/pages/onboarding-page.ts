@@ -52,19 +52,19 @@ const stepMeta: Record<
   field: {
     eyebrow: "Step 1 of 3 · Research field",
     title: "What biology are you imaging?",
-    lead: "Pick your research area so LiSCA shows the single-cell micropattern assays built for your experiment.",
+    lead: "Choose a field, then click See assays to compare the available measurements.",
     action: "See assays",
   },
   assays: {
     eyebrow: "Step 2 of 3 · Assays & readouts",
     title: "Choose an assay to see what LiSCA measures",
-    lead: "Each workflow takes your time-lapse microscopy on micropattern arrays and returns per-cell traces, tables, and plots.",
+    lead: "Select a card to preview the readout for each region of interest (ROI). Click Continue to keep that assay.",
     action: "Continue",
   },
   paper: {
     eyebrow: "Step 3 of 3 · Companion paper",
-    title: "Read & cite LiSCA",
-    lead: "If LiSCA helps with your analysis or figures, please cite the companion manuscript. You can start your first workspace right away.",
+    title: COMPANION_PAPER.question,
+    lead: COMPANION_PAPER.background,
     action: "Open Assay chooser",
   },
 };
@@ -311,11 +311,6 @@ export const OnboardingPage = Html.component({
             .class("flex flex-col gap-2.5 border border-border bg-card px-5 py-5")
             .children(
               h.span
-                .class(
-                  "font-mono text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground",
-                )
-                .children(COMPANION_PAPER.venue),
-              h.span
                 .class("text-lg font-semibold leading-6 text-foreground")
                 .children(COMPANION_PAPER.title),
               h.p.class("text-sm leading-6 text-muted-foreground").children(COMPANION_PAPER.note),
@@ -324,7 +319,7 @@ export const OnboardingPage = Html.component({
                     .class(
                       "mt-1 self-start border border-border bg-muted/50 px-2.5 py-1 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground",
                     )
-                    .children("bioRxiv preprint forthcoming")
+                    .children("In preparation")
                 : h.a
                     .class(
                       "mt-1 self-start text-sm font-medium text-lisca-accent-text hover:underline",
@@ -332,7 +327,7 @@ export const OnboardingPage = Html.component({
                     .attr("href", COMPANION_PAPER.url)
                     .attr("target", "_blank")
                     .attr("rel", "noopener noreferrer")
-                    .children("Read preprint on bioRxiv"),
+                    .children(`Read preprint on ${COMPANION_PAPER.venue}`),
             ),
           h.div
             .class("grid grid-cols-1 gap-3 sm:grid-cols-2")
@@ -340,12 +335,12 @@ export const OnboardingPage = Html.component({
               specCard(
                 h,
                 "Selected workflow",
-                `${assayGuide.title} (${field.label}). Click "Start ${assayGuide.title}" below to jump straight to Metadata.`,
+                `Click “Start ${assayGuide.title}” to set up Metadata. To reopen a workspace, click “Open Assay chooser”, then “Open”.`,
               ),
               specCard(
                 h,
-                "Need help anytime?",
-                "Click the (i) icon in the top bar on any stage for step instructions and field definitions, or open Usage guide on the Assay page.",
+                "Follow the workflow",
+                "Choose Usage guide on the Assay page for the five steps from the images to the results.",
               ),
             ),
         );

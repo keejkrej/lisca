@@ -82,16 +82,17 @@ uv sync --extra crop
 
 ## Use
 
-Start the LiSCA Bun + Effect host:
+From the repository root, start the LiSCA Bun + Effect host:
 
 ```sh
 pnpm dev
 ```
 
-The host listens on `127.0.0.1:18767` and opens `/assay`; pass
-`pnpm dev -- --workspace /path/to/workspace` to land on a run. It builds the
-`@lisca/native` addon first if it is missing. There is no Vite server or Axum
-backend.
+Open the printed URL (by default `http://127.0.0.1:18767/assay`) or run
+`pnpm dev -- --open` to launch a browser automatically. On first visit, choose
+**Skip** to go straight to the assay chooser. To open an existing run, use
+`pnpm dev -- --open --workspace /path/to/workspace`. The host builds the
+`@lisca/native` addon first if it is missing.
 
 Inspect LiSCA with a fixture workspace already open:
 
@@ -100,9 +101,9 @@ pnpm dev:mock
 pnpm dev:mock -- --assay killing-death-reporter --stage cropped
 ```
 
-That is the same fullstack host on port 18777. It writes a fixture workspace
-under `.mock/` and opens that run. `pnpm dev` does not load this fixture. See
-`docs/adr/0010-studio-browser-mock.md`.
+The same host opens the fixture on port 18777. Each default `pnpm dev:mock`
+launch replaces `.mock/`. Keep experiments outside that folder. See
+[ADR-0010](docs/adr/0010-studio-browser-mock.md).
 
 ```sh
 pnpm dev:desktop
@@ -116,6 +117,18 @@ host on the loopback dev port; Docker publishes nginx on loopback too. Remote
 access needs an SSH tunnel or an authenticated reverse proxy. `pnpm build` writes
 the client bundle with `Bun.build`. `pnpm dist` builds the Rune desktop app and
 packages the host OS installer (macOS `.app`/DMG, NSIS, or AppImage).
+
+### Recover a workspace
+
+- **A crop replacement is blocked.** A changed grid can assign the same ROI
+  number to different pixels. If LiSCA finds saved masks, annotations, exclusions
+  or extra files at that position, keep the workspace intact. Open the same
+  acquisition in a new workspace and crop there.
+- **Analysis is incomplete.** Keep the hidden workspace files intact. If another
+  window is analyzing the workspace, wait for it to finish, then refresh the
+  browser or choose **Reload results** on desktop. If the run was interrupted or
+  a step cannot be retried, resolve any reported input error and press
+  **Analyze** in **Annotate** to run the full analysis again.
 
 ### Native runtime
 

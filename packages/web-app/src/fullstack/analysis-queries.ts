@@ -2,7 +2,7 @@ import { Query } from "@effect/ui";
 import { Effect, Schema } from "effect";
 
 import { FullstackApi } from "./api";
-import { AnalysisUnavailable, NativeUnavailable } from "./types";
+import { AnalysisUnavailable, ExcludedRoisDocumentSchema, NativeUnavailable } from "./types";
 
 export class ReadAnalysisLatest extends Query.Service<ReadAnalysisLatest>()(
   "fullstack/ReadAnalysisLatest",
@@ -62,7 +62,7 @@ export class ReadExcludedRois extends Query.Service<ReadExcludedRois>()(
   "fullstack/ReadExcludedRois",
   {
     args: { workspacePath: Schema.String },
-    success: Schema.Unknown,
+    success: ExcludedRoisDocumentSchema,
     error: Schema.Union([AnalysisUnavailable, NativeUnavailable]),
     staleTime: "2 seconds",
   },

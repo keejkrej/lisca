@@ -9,7 +9,7 @@ use crate::domain::{DetectGridRequest, DetectGridResponse, FrameRequest, ImageSo
 pub use crate::image_source::{load_frame_payload, scan_source, CachedSourceReader};
 pub use crop::{
     crop_roi, crop_roi_position, crop_roi_position_with_progress, inspect_crop_position,
-    CropPositionError, CropPositionOutput,
+    lock_analysis_workspace, preflight_crop_replacements, CropPositionError, CropPositionOutput,
 };
 pub use detect::{detect_grid, pattern_csv, DetectOptions, GridDetection};
 pub use variation::{variation_scores, PatternScore};

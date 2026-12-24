@@ -57,7 +57,7 @@ impl AssayChoice {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Transfection => "LNP transfection",
+            Self::Transfection => "Transfection",
             Self::Binding => "LNP binding",
             Self::DeathReporter => "Killing (death reporter)",
             Self::Engagement => "Killing (engagement)",
@@ -66,8 +66,8 @@ impl AssayChoice {
 
     fn description(self) -> &'static str {
         match self {
-            Self::Transfection => "Gene expression timeseries",
-            Self::Binding => "Nanoparticle binding over time",
+            Self::Transfection => "Reporter fluorescence",
+            Self::Binding => "Spot counts and summed intensity",
             Self::DeathReporter => "Cytotoxicity timeseries",
             Self::Engagement => "Engager counts",
         }
@@ -218,7 +218,7 @@ fn assay_selector(s: &WorkspaceState, p: Paint) -> El {
     for (key, label, assay) in [
         (
             "workspace-research-lnp",
-            "LNP delivery",
+            "Transfection and binding",
             AssayChoice::Transfection,
         ),
         (

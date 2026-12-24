@@ -3,6 +3,7 @@ import { ssr } from "@effect/ui/html/testing";
 import { TestHost } from "@effect/ui/testing";
 import { FullstackApp, FullstackRoute } from "../src/fullstack/index";
 import { FullstackApi } from "../src/fullstack/api";
+import { CropUnavailable, type CropProgress } from "../src/fullstack/types";
 import {
   fakeFullstackApi,
   sampleAssayDocument,
@@ -23,6 +24,343 @@ const buttonByText = (root: ParentNode, text: string): HTMLButtonElement => {
 };
 
 describe("fullstack Align SSR -> hydration", () => {
+  it("reattaches a running crop, survives a read failure and cancels the right request", async () => {
+    const fake = fakeFullstackApi();
+    const current: CropProgress = {
+      requestId: "resumed",
+      status: "running",
+      completedPositions: 0,
+      totalPositions: 2,
+      completedRois: 0,
+      totalRois: 8,
+      skippedPositions: [],
+    };
+    const reads: string[] = [];
+    const cancellations: string[] = [];
+    let response: CropProgress | null = null;
+    const apiLayer = Layer.effect(
+      FullstackApi,
+      FullstackApi.pipe(
+        Effect.map((api) =>
+          FullstackApi.of({
+            ...api,
+            cropLatest: () => Effect.succeed(current),
+            cropProgress: (id) => {
+              reads.push(id);
+              return response === null
+                ? Effect.fail(
+                    new CropUnavailable({
+                      workspacePath: sampleWorkspacePath,
+                      reason: "Connection lost",
+                    }),
+                  )
+                : Effect.succeed(response);
+            },
+            cancelCrop: (id) => {
+              cancellations.push(id);
+              return Effect.succeed({ ...current, status: "cancelled" });
+            },
+          }),
+        ),
+      ),
+    ).pipe(Layer.provide(fake.layer));
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const page = yield* ssr(FullstackApp, Router.props(FullstackRoute), {
+          budget: "3 seconds",
+        });
+        const progress = () =>
+          page.document.querySelector('[data-testid="align-crop-progress"]')?.textContent;
+        const tick = TestClock.adjust("400 millis").pipe(Effect.andThen(TestHost.settle));
+        expect(progress()).toContain("running: 0/2");
+        expect(buttonByText(page.document, "Crop").disabled).toBe(true);
+        yield* tick;
+        expect(reads).toContain(current.requestId);
+        expect(page.document.body.textContent).toContain("Connection lost");
+        expect(buttonByText(page.document, "Crop").disabled).toBe(true);
+
+        response = { ...current, requestId: "old", status: "completed" };
+        yield* tick;
+        expect(progress()).toContain("running: 0/2");
+        response = { ...current, completedPositions: 1 };
+        yield* tick;
+        expect(progress()).toContain("running: 1/2");
+        expect(page.document.body.textContent).not.toContain("Connection lost");
+        buttonByText(page.document, "Cancel crop").click();
+        yield* TestHost.settle;
+        expect(cancellations).toEqual([current.requestId]);
+        expect(progress()).toContain("cancelled");
+        expect(buttonByText(page.document, "Crop").disabled).toBe(false);
+        expect(fake.cropRequests).toHaveLength(0);
+        const readCount = reads.length;
+        yield* tick;
+        expect(reads).toHaveLength(readCount);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            apiLayer,
+            Router.memory({ routes: FullstackRoute, url }),
+            TestHost.layer(),
+            TestClock.layer(),
+          ),
+        ),
+      ),
+    );
+  });
+
+  it("waits for the assigned crop ID and recovers when its host record disappears", async () => {
+    const fake = fakeFullstackApi({
+      assayJson: JSON.stringify({
+        ...sampleAssayDocument,
+        samples: [{ name: "A", positions: "0" }],
+      }),
+    });
+    const reads: string[] = [];
+    const starts: string[] = [];
+    const apiLayer = Layer.effect(
+      FullstackApi,
+      FullstackApi.pipe(
+        Effect.map((api) =>
+          FullstackApi.of({
+            ...api,
+            listSavedBboxPositions: () => Effect.succeed([1]),
+            readWorkspace: (path) =>
+              api
+                .readWorkspace(path)
+                .pipe(Effect.map((workspace) => ({ ...workspace, roiPositions: [] }))),
+            startCrop: ({ requestId }) => {
+              starts.push(requestId);
+              return Effect.succeed({
+                disposition: "attached",
+                requestId: "assigned-id",
+                status: "running",
+              }).pipe(Effect.delay("600 millis"));
+            },
+            cropProgress: (id) => {
+              reads.push(id);
+              return Effect.succeed(null);
+            },
+          }),
+        ),
+      ),
+    ).pipe(Layer.provide(fake.layer));
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const page = yield* ssr(FullstackApp, Router.props(FullstackRoute), {
+          budget: "3 seconds",
+        });
+        buttonByText(page.document, "Crop").click();
+        yield* TestHost.settle;
+        const start = buttonByText(page.document, "Start crop");
+        start.click();
+        start.click();
+        yield* TestHost.settle;
+        yield* TestClock.adjust("400 millis");
+        yield* TestHost.settle;
+        expect(starts).toHaveLength(1);
+        expect(reads).toEqual([]);
+        expect(buttonByText(page.document, "Crop").disabled).toBe(true);
+        yield* TestClock.adjust("800 millis");
+        yield* TestHost.settle;
+        expect(reads).toEqual(["assigned-id"]);
+        expect(page.document.body.textContent).toContain("Crop progress is no longer available");
+        expect(buttonByText(page.document, "Crop").disabled).toBe(false);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            apiLayer,
+            Router.memory({ routes: FullstackRoute, url }),
+            TestHost.layer(),
+            TestClock.layer(),
+          ),
+        ),
+      ),
+    );
+  });
+
+  it.each(["new", "resumed", "cancel-completion", "missing-cancel", "missing-poll"])(
+    "refreshes the annotation workspace after a %s crop",
+    async (kind) => {
+      const fake = fakeFullstackApi({
+        assayJson: JSON.stringify({
+          ...sampleAssayDocument,
+          samples: [{ name: "A", positions: "0" }],
+        }),
+      });
+      const resumed: CropProgress = {
+        requestId: "resumed",
+        status: "running",
+        completedPositions: 0,
+        completedRois: 0,
+        totalPositions: 1,
+        totalRois: 1,
+        skippedPositions: [],
+      };
+      const terminal = { ...resumed, status: "completed", completedPositions: 1, completedRois: 1 };
+      let completed = false;
+      const apiLayer = Layer.effect(
+        FullstackApi,
+        FullstackApi.pipe(
+          Effect.map((api) =>
+            FullstackApi.of({
+              ...api,
+              listSavedBboxPositions: () => Effect.succeed([1]),
+              readWorkspace: (path) =>
+                api
+                  .readWorkspace(path)
+                  .pipe(Effect.map((workspace) => ({ ...workspace, roiPositions: [] }))),
+              scanRoiWorkspace: (path) =>
+                completed
+                  ? api.scanRoiWorkspace(path)
+                  : Effect.succeed({ version: 1, positions: [] }),
+              cropLatest: (path) =>
+                kind !== "new" && !completed ? Effect.succeed(resumed) : api.cropLatest(path),
+              cancelCrop: (id) => {
+                expect(id).toBe(resumed.requestId);
+                completed = true;
+                return Effect.succeed(kind === "missing-cancel" ? null : terminal);
+              },
+              cropProgress: (id) => {
+                completed = true;
+                return id === resumed.requestId
+                  ? Effect.succeed(kind === "missing-poll" ? null : terminal)
+                  : api.cropProgress(id);
+              },
+            }),
+          ),
+        ),
+      ).pipe(Layer.provide(fake.layer));
+
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const page = yield* ssr(FullstackApp, Router.props(FullstackRoute), {
+            budget: "2 seconds",
+          });
+          expect(page.document.body.textContent).toContain("No cropped ROIs");
+          buttonByText(page.document, "Go to Align").click();
+          yield* TestHost.settle;
+          if (kind === "new") {
+            buttonByText(page.document, "Crop").click();
+            yield* TestHost.settle;
+            buttonByText(page.document, "Start crop").click();
+            yield* TestHost.settle;
+          }
+          if (kind === "cancel-completion" || kind === "missing-cancel") {
+            // Cancel resolves before the first poll can refresh the ROI workspace.
+            buttonByText(page.document, "Cancel crop").click();
+          } else {
+            yield* TestClock.adjust("400 millis");
+          }
+          yield* TestHost.settle;
+          expect(page.document.body.textContent).toContain(
+            kind.startsWith("missing")
+              ? "Crop progress is no longer available"
+              : "completed: 1/1 positions",
+          );
+          page.document.querySelector<HTMLAnchorElement>('a[data-section="annotate"]')!.click();
+          yield* TestHost.settle;
+          expect(page.document.body.textContent).toContain("Annotation loaded.");
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            Layer.mergeAll(
+              apiLayer,
+              Router.memory({
+                routes: FullstackRoute,
+                url: `/annotate?workspace=${encodeURIComponent(sampleWorkspacePath)}`,
+              }),
+              TestHost.layer(),
+              TestClock.layer(),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.each(["running", "idle", "navigated away"])(
+    "keeps Crop disabled until the initial status read recovers (%s)",
+    async (outcome) => {
+      const fake = fakeFullstackApi();
+      const task: CropProgress = {
+        requestId: "restored",
+        status: "running",
+        completedPositions: 1,
+        totalPositions: 2,
+        completedRois: 1,
+        totalRois: 2,
+        skippedPositions: [],
+      };
+      let online = false;
+      let latestReads = 0;
+      const apiLayer = Layer.effect(
+        FullstackApi,
+        FullstackApi.pipe(
+          Effect.map((api) =>
+            FullstackApi.of({
+              ...api,
+              cropLatest: (workspacePath) => {
+                latestReads++;
+                return online
+                  ? Effect.succeed(outcome === "running" ? task : null)
+                  : Effect.fail(new CropUnavailable({ workspacePath, reason: "Connection lost" }));
+              },
+              cropProgress: () => Effect.succeed(task),
+            }),
+          ),
+        ),
+      ).pipe(Layer.provide(fake.layer));
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const page = yield* ssr(FullstackApp, Router.props(FullstackRoute), {
+            budget: "2 seconds",
+          });
+          expect(buttonByText(page.document, "Crop").disabled).toBe(true);
+          expect(page.document.body.textContent).toContain("Connection lost");
+          const reads = latestReads;
+          if (outcome === "navigated away") {
+            const router = yield* Router.Router;
+            const link = page.document.querySelector<HTMLAnchorElement>(
+              'a[data-section="annotate"]',
+            )!;
+            yield* router.navigate(link.getAttribute("href")!);
+            yield* TestHost.settle;
+            expect(page.document.body.textContent).toContain("Annotation loaded.");
+          }
+          online = true;
+          yield* TestClock.adjust("3 seconds");
+          yield* TestHost.settle;
+          expect(fake.cropRequests).toHaveLength(0);
+          if (outcome === "navigated away") {
+            expect(latestReads).toBe(reads);
+            return;
+          }
+          expect(latestReads).toBeGreaterThan(reads);
+          expect(page.document.body.textContent).not.toContain("Connection lost");
+          expect(buttonByText(page.document, "Crop").disabled).toBe(outcome === "running");
+          if (outcome === "running") {
+            expect(page.document.body.textContent).toContain("running: 1/2");
+            expect(buttonByText(page.document, "Cancel crop").disabled).toBe(false);
+          }
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            Layer.mergeAll(
+              apiLayer,
+              Router.memory({ routes: FullstackRoute, url }),
+              TestHost.layer(),
+              TestClock.layer(),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
   it("uses one frame navigator and resolves slider indices to sparse time tags", async () => {
     const fake = fakeFullstackApi({
       assayJson: JSON.stringify({

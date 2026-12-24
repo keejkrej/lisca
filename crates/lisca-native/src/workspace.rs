@@ -227,15 +227,18 @@ impl Workspace {
     /// Reuse the `lisca` analysis output scanner rather than duplicating the
     /// manifest layout in the native core.
     pub fn analysis_manifest(&self) -> Result<AnalysisManifestV2, NativeError> {
-        let files = lisca::analysis::workspace_analysis_manifest(&self.root)
-            .map_err(NativeError::io)?
-            .into_iter()
-            .map(|file| AnalysisFileV2 {
-                kind: file.kind,
-                file_name: file.file_name,
-                path: file.path,
-            })
-            .collect();
+        let files = if lisca::analysis::analysis_incomplete(&self.root).map_err(NativeError::io)? {
+            Vec::new()
+        } else {
+            lisca::analysis::workspace_analysis_manifest(&self.root).map_err(NativeError::io)?
+        }
+        .into_iter()
+        .map(|file| AnalysisFileV2 {
+            kind: file.kind,
+            file_name: file.file_name,
+            path: file.path,
+        })
+        .collect();
         Ok(AnalysisManifestV2 {
             version: INTERFACE_VERSION,
             workspace_path: self.root.display().to_string(),
@@ -257,9 +260,11 @@ impl Workspace {
         let roi_count = count_roi_boxes(&self.root, &bbox_positions);
 
         let has_annotations = has_entries(&self.root.join("annotations"));
-        let has_analysis = has_entries(&analysis_dir(&self.root))
-            || has_entries(&results_dir(&self.root))
-            || has_entries(&mask_dir(&self.root));
+        let has_analysis = !lisca::analysis::analysis_incomplete(&self.root)
+            .map_err(NativeError::io)?
+            && (has_entries(&analysis_dir(&self.root))
+                || has_entries(&results_dir(&self.root))
+                || has_entries(&mask_dir(&self.root)));
 
         let stage = detect_stage(
             assay_present,
@@ -882,6 +887,15 @@ mod tests {
         assert!(names.contains(&"traces.png"));
         assert!(names.contains(&"auc.png"));
         assert_eq!(manifest.workspace_path, temp.path().display().to_string());
+
+        write(
+            temp.path(),
+            lisca::analysis::ANALYSIS_INCOMPLETE,
+            "interrupted",
+        );
+        let workspace = Workspace::open(temp.path()).unwrap();
+        assert!(workspace.analysis_manifest().unwrap().files.is_empty());
+        assert!(!workspace.summary().unwrap().has_analysis);
     }
 
     #[test]

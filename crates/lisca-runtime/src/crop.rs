@@ -1174,6 +1174,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn start_crop_preflights_saved_masks_before_scheduling_any_position() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path();
+        let runtime = runtime();
+        let request = workspace_request(workspace, "protected", vec![1, 2]);
+        fs::create_dir(workspace.join("bbox")).unwrap();
+        for pos in [1, 2] {
+            let source = workspace.join(format!("source/Pos{pos}"));
+            fs::create_dir_all(&source).unwrap();
+            GrayImage::from_pixel(4, 4, Luma([1]))
+                .save(source.join("img_0_0_0.png"))
+                .unwrap();
+            fs::write(
+                workspace.join(format!("bbox/Pos{pos}.csv")),
+                "roi,x,y,w,h\n1,0,0,2,2\n",
+            )
+            .unwrap();
+        }
+        fs::create_dir_all(workspace.join("mask/Pos2")).unwrap();
+        fs::write(workspace.join("mask/Pos2/Roi1.tif"), "saved mask").unwrap();
+        let error = runtime
+            .start_crop(request.clone())
+            .await
+            .expect_err("orphaned mask");
+        assert!(error.message().contains("mask/Pos2"));
+        assert!(runtime
+            .crop()
+            .peek_attach(runtime.scheduler(), &request.workspace_path, "protected")
+            .unwrap()
+            .is_none());
+        assert!(!workspace.join("roi/Pos1").exists());
+    }
+
+    #[tokio::test]
     async fn start_crop_attaches_when_source_scan_fails_under_non_terminal_crop() {
         let workspace = tempfile::tempdir().expect("workspace tempdir");
         let workspace_path = workspace.path().to_string_lossy().into_owned();

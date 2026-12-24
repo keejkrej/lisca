@@ -16,6 +16,7 @@ import {
 import { validateAssayForAnalysis } from "@lisca/client/app/assay-validation";
 import {
   assayChannelDefaultsFromAnalysis,
+  expandStoredPositions,
   formatSignalChannels,
   isValidStoredPositions,
   sampleRowFromDisk,
@@ -313,6 +314,35 @@ export const samplePositionIndices = (
   return resolved.ok
     ? { positions: resolved.positions, error: null }
     : { positions: "", error: resolved.error };
+};
+
+// Older results predate the native publication's sample map. Match
+// sample_pack_dirnames and resolve stored indices through the actual source.
+export const assaySampleOwnership = (form: MetadataForm, scan: SourceInspection) => {
+  const catalog = positionCatalogFromInspection(scan);
+  if (!catalog) return null;
+  const folders = form.samples.map(
+    ({ name }) =>
+      name
+        .trim()
+        .replace(/[<>:"/\\|?*\p{Cc}\p{White_Space}]+/gu, "_")
+        .replace(/^[_.]+|[_.]+$/g, "") || "sample",
+  );
+  const entries = new Map<string, number[]>();
+  const names = new Map<string, string>();
+  for (const [index, sample] of form.samples.entries()) {
+    const folder = folders[index]!;
+    const key =
+      folders.indexOf(folder) === folders.lastIndexOf(folder) ? folder : [index, folder].join("_");
+    const resolved = samplePositionIndices(sample.positions, form.positionIndexVersion, catalog);
+    if (resolved.error || entries.has(key)) return null;
+    names.set(key, sample.name.trim());
+    entries.set(
+      key,
+      expandStoredPositions(resolved.positions).map((i) => catalog.ids[i]!),
+    );
+  }
+  return { samples: Object.fromEntries(entries), names };
 };
 
 export const channelText = (value: number | ReadonlyArray<number> | null): string => {

@@ -185,9 +185,9 @@ describe("collectResultPlots", () => {
       "expression_rate_vs_onset_time.png",
       "expression_rate_vs_mrna_lifetime.png",
     ]);
-    expect(plots[1]?.title).toBe("Expression rate m0 k_TL vs onset time t0 (A431_aiLNP)");
+    expect(plots[1]?.title).toBe("Initial rate vs reporter onset (h) (A431_aiLNP)");
     expect(plots[1]?.section).toBe("parameters-comparison");
-    expect(plots[2]?.title).toBe("Expression rate m0 k_TL vs mRNA lifetime τ_mRNA (A431_aiLNP)");
+    expect(plots[2]?.title).toBe("Initial rate vs functional mRNA half-life (h) (A431_aiLNP)");
     expect(plots[2]?.section).toBe("parameters-comparison");
   });
 
@@ -357,6 +357,37 @@ describe("result sections", () => {
 });
 
 describe("resultSectionInstruction", () => {
+  it("distinguishes the fit table in minutes from the plot axes in hours", () => {
+    const [plot] = collectResultPlots([
+      { fileName: "mrna_lifetime.png", path: "/ws/results/mrna_lifetime.png" },
+    ]);
+    expect(plot?.title).toBe("Functional mRNA half-life (h)");
+    for (const section of ["parameters", "parameters-comparison"] as const) {
+      const instruction = resultSectionInstruction(section, "transfection");
+      expect(instruction).toMatch(/functional mRNA half-life/i);
+      expect(instruction).toContain("ln(2)/δ");
+      expect(instruction).toContain("minutes");
+      expect(instruction).toContain("hours");
+    }
+  });
+
+  it("identifies the sum within an ROI separately from the sample summary", () => {
+    const plots = collectResultPlots([
+      { fileName: "binding_intensity_traces.png", path: "/results/A/binding_intensity_traces.png" },
+      {
+        fileName: "binding_intensity_traces_summary.png",
+        path: "/results/A/binding_intensity_traces_summary.png",
+      },
+    ]);
+    expect(plots.map((plot) => plot.title)).toEqual([
+      "Summed spot intensity (A)",
+      "Summed spot intensity summary (A)",
+    ]);
+    expect(resultSectionInstruction("traces", "lnp-binding")).toMatch(
+      /sum.*fitted spot intensities/i,
+    );
+  });
+
   it("names background correction, overview fit, and engager counting", () => {
     expect(resultSectionInstruction("traces", "transfection")).toContain("Background-corrected");
     expect(resultSectionInstruction("traces", "killing-engagement")).toContain("Integer engager");
@@ -384,7 +415,7 @@ describe("groupResultPlots", () => {
     expect(groups.map((group) => [group.title, group.labels, group.layout])).toEqual([
       ["Intensity traces", ["A", "B"], "sample"],
       ["Mask area", ["A"], "sample"],
-      ["All samples", ["AUC", "Onset time t0"], "workspace"],
+      ["All samples", ["AUC", "Reporter onset (h)"], "workspace"],
     ]);
   });
 
@@ -413,7 +444,7 @@ describe("groupResultPlots", () => {
     );
     const [group] = groupResultPlots(plots);
     expect(group?.layout).toBe("workspace");
-    expect(group?.labels).toEqual(["AUC", "Expression rate m0 k_TL", "Onset time t0"]);
+    expect(group?.labels).toEqual(["AUC", "Initial rate (a.u./min)", "Reporter onset (h)"]);
     expect(resultGridColumns(group?.plots.length ?? 0, group?.layout)).toBe(1);
   });
 });

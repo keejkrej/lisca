@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Serialize agent and terminal runs against the current checkout.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/../.."
+if [[ $# != 1 || ! $1 =~ ^(smoke|full|nd2|czi)$ ]]; then
+  echo "usage: scripts/qa/run smoke|full|nd2|czi" >&2
+  exit 2
+fi
+config="${XDG_CONFIG_HOME:-$HOME/.config}/lisca-qa/environment"
+if [[ -f $config ]]; then source "$config"; fi
+export CI=1
+state="${XDG_STATE_HOME:-$HOME/.local/state}/lisca-qa"
+mkdir -p "$state/runs"
+exec 9>"$state/lock"
+flock -w 14400 9 || { echo "LiSCA QA lock timed out" >&2; exit 75; }
+find "$state/runs" -mindepth 1 -maxdepth 1 -type d -name '20*-*' -mtime +29 -exec rm -rf -- {} +
+export LISCA_QA_ARTIFACTS
+LISCA_QA_ARTIFACTS=$(mktemp -d "$state/runs/$(date -u +%Y%m%dT%H%M%SZ)-$1-XXXXXX")
+ln -sfn "$LISCA_QA_ARTIFACTS" "$state/latest-$1"
+echo "Report: $LISCA_QA_ARTIFACTS/report.json"
+
+exec python3 -u scripts/qa/report.py run "$1"

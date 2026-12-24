@@ -356,8 +356,10 @@ impl Desktop {
         if let Some(request_id) = self.align.crop.request_id.clone() {
             let _ = self.core.cancel_crop(&request_id);
         }
-        if let Some(request_id) = self.analysis.request_id.clone() {
-            let _ = self.core.cancel_analysis(&request_id);
+        if self.analysis.active() {
+            if let Some(request_id) = self.analysis.request_id.as_deref() {
+                let _ = self.core.cancel_analysis(request_id);
+            }
         }
         self.reset_workspace_views();
         self.workspace.reset();
@@ -1058,53 +1060,42 @@ impl Desktop {
     // -- Analysis ----------------------------------------------------------
 
     fn ensure_analysis(&mut self) -> bool {
-        if self.workspace_path().is_none() {
-            return false;
-        }
-        let mut changed = false;
-        if self.analysis.latest_token == 0
+        if self.workspace_path().is_some()
+            && !self.analysis.active()
+            && self.analysis.latest_token == 0
             && !self.analysis.latest_loaded
             && self.analysis.error.is_none()
         {
             self.load_analysis_latest();
-            changed = true;
+            return true;
         }
-        if self.analysis.manifest_token == 0
-            && !self.analysis.manifest_loaded
-            && self.analysis.manifest_error.is_none()
-        {
-            self.refresh_analysis_results();
-            changed = true;
-        }
-        changed
+        false
     }
 
     pub fn load_analysis_latest(&mut self) {
+        if self.analysis.active() {
+            return;
+        }
         let Some(path) = self.workspace_path() else {
             return;
         };
         let token = self.token();
+        self.analysis.reset();
         self.analysis.latest_token = token;
-        self.submit(token, Op::AnalysisLatest { path });
+        if let Err(message) = self.worker.submit(token, Op::AnalysisLatest { path }) {
+            self.analysis
+                .accept_latest(token, Err(lisca_native::NativeError::unavailable(message)));
+        }
     }
 
     pub fn refresh_analysis_results(&mut self) {
-        let Some(path) = self.workspace_path() else {
-            return;
-        };
-        let token = self.token();
-        self.analysis.results_token = token;
-        self.submit(token, Op::AnalysisResults { path: path.clone() });
-        self.refresh_analysis_manifest();
+        self.load_analysis_latest();
     }
 
-    fn refresh_analysis_manifest(&mut self) {
-        let Some(path) = self.workspace_path() else {
-            return;
-        };
-        let token = self.token();
-        self.analysis.manifest_token = token;
-        self.submit(token, Op::AnalysisRunManifest { path });
+    fn analysis_changed(&mut self) {
+        if !self.analysis.manifest().is_empty() {
+            self.load_analysis_preview(true);
+        }
     }
 
     pub(crate) fn can_analyze(&self) -> bool {
@@ -1120,13 +1111,16 @@ impl Desktop {
     }
 
     fn begin_analysis(&mut self) {
-        self.select_route(Route::Analysis);
         self.start_analysis();
+        self.select_route(Route::Analysis);
         self.open_tasks();
     }
 
     pub(crate) fn save_result_pdf(&mut self, tx: &mut Tx) {
         let Some(workspace) = self.workspace_path() else {
+            return;
+        };
+        let Some(publication) = self.analysis.displayed_publication.clone() else {
             return;
         };
         if self.analysis.export_token.is_some() || self.analysis.active() {
@@ -1155,6 +1149,7 @@ impl Desktop {
                 Ok(Some(path)) => {
                     let op = Op::SaveResultPdf {
                         workspace,
+                        publication,
                         path,
                         pages,
                     };
@@ -1173,15 +1168,17 @@ impl Desktop {
     }
 
     pub fn start_analysis(&mut self) {
+        if self.analysis.active() {
+            return;
+        }
         let Some(path) = self.workspace_path() else {
             return;
         };
         let token = self.token();
+        self.analysis.reset();
         self.analysis.start_token = token;
         self.analysis.starting = true;
-        self.analysis.error = None;
-        self.analysis.request_id = None;
-        self.submit(
+        if let Err(message) = self.worker.submit(
             token,
             Op::StartAnalysis {
                 request: lisca_native::runtime::AnalysisStartRequestV1 {
@@ -1190,7 +1187,9 @@ impl Desktop {
                 },
                 generation: self.worker.generation(),
             },
-        );
+        ) {
+            self.analysis.accept_start_error(token, message);
+        }
     }
 
     pub fn cancel_analysis(&mut self) {
@@ -1306,35 +1305,57 @@ impl Desktop {
     }
 
     fn refresh_analysis_task(&mut self) -> bool {
+        if let Some(detail) = &self.analysis.task {
+            return self
+                .analysis
+                .accept_task(self.core.task(&detail.task.task_id).ok());
+        }
         let Some(workspace) = self.workspace_path() else {
             return false;
         };
-        let mut best = None;
-        for task in self.core.list_tasks().unwrap_or_default() {
-            if task.kind.starts_with("analysis")
-                && task.workspace_path == workspace
-                && best
-                    .as_ref()
-                    .map(|best: &lisca_native::runtime::TaskSummaryV1| {
-                        task.created_at_ms > best.created_at_ms
-                    })
-                    .unwrap_or(true)
-            {
-                best = Some(task);
-            }
-        }
+        // A running retry can be older than another, already finished task.
+        let best = self
+            .core
+            .list_tasks()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|task| task.kind.starts_with("analysis/") && task.workspace_path == workspace)
+            .max_by_key(|task| (!task.status.is_terminal(), task.updated_at_ms));
         let detail = best.and_then(|task| self.core.task(&task.task_id).ok());
         self.analysis.accept_task(detail)
     }
 
     pub fn retry_analysis_step(&mut self, step_id: String) {
         match self.core.retry_step(&step_id) {
-            Ok(detail) => {
-                self.analysis.accept_task(Some(detail));
-                self.analysis.error = None;
-            }
+            Ok(detail) => self.follow_analysis_retry(&detail),
             Err(error) => self.analysis.error = Some(error.to_string()),
         }
+    }
+
+    // A terminal request is no longer polled. Retrying reactivates the task
+    // in the scheduler, so reattach both the stage and Task Center paths.
+    fn follow_analysis_retry(&mut self, detail: &lisca_native::runtime::TaskDetailV1) {
+        let task = &detail.task;
+        if !task.kind.starts_with("analysis/")
+            || self.workspace_path().as_deref() != Some(&task.workspace_path)
+        {
+            return;
+        }
+        // A retry can target an older run. The control register identifies
+        // that exact request while it owns the workspace.
+        if let Some(op) = self
+            .core
+            .control()
+            .and_then(|control| control.status(&task.workspace_path).operation)
+            .filter(|op| op.task_id.as_deref() == Some(&task.task_id))
+        {
+            self.analysis.reset();
+            self.analysis.request_id = Some(op.request_id);
+            self.analysis.latest_loaded = true;
+        } else {
+            self.load_analysis_latest();
+        }
+        self.analysis.accept_task(Some(detail.clone()));
     }
 
     // -- Task Center -------------------------------------------------------
@@ -1383,6 +1404,7 @@ impl Desktop {
     pub fn retry_task_step(&mut self, step_id: String) {
         match self.core.retry_step(&step_id) {
             Ok(detail) => {
+                self.follow_analysis_retry(&detail);
                 self.tasks.accept_task(detail);
                 self.refresh_tasks();
             }
@@ -1634,9 +1656,8 @@ impl Desktop {
                     let accepted = self.analysis.accept_start(token, progress);
                     if accepted {
                         self.refresh_tasks();
-                        if !self.analysis.active() {
-                            self.refresh_analysis_results();
-                        }
+                        self.refresh_analysis_task();
+                        self.analysis_changed();
                     } else {
                         // Late after a workspace switch: do not leave the
                         // native analysis running with no UI owner.
@@ -1647,36 +1668,22 @@ impl Desktop {
                 Err(error) => self.analysis.accept_start_error(token, error.to_string()),
             },
             ReplyKind::AnalysisCancelled(result) => match result {
-                Ok(progress) => self.analysis.accept_cancelled(token, progress),
-                Err(error) => self.analysis.accept_cancel_error(token, error.to_string()),
-            },
-            ReplyKind::AnalysisLatest(result) => match result {
-                Ok(progress) => self.analysis.accept_latest(token, progress),
-                Err(error) => {
-                    self.analysis.latest_loaded = true;
-                    self.analysis.error = Some(error.to_string());
-                    false
-                }
-            },
-            ReplyKind::AnalysisResults(result) => match result {
-                Ok(results) => self.analysis.accept_results(token, results),
-                Err(error) => {
-                    self.analysis.error = Some(error.to_string());
-                    false
-                }
-            },
-            ReplyKind::AnalysisRunManifest(result) => match result {
-                Ok(files) => {
-                    let accepted = self.analysis.accept_manifest(token, files);
+                Ok(progress) => {
+                    let accepted = self.analysis.accept_cancelled(token, progress);
                     if accepted {
-                        self.load_analysis_preview(true);
+                        self.analysis_changed();
                     }
                     accepted
                 }
-                Err(error) => self
-                    .analysis
-                    .accept_manifest_error(token, error.to_string()),
+                Err(error) => self.analysis.accept_cancel_error(token, error.to_string()),
             },
+            ReplyKind::AnalysisLatest(result) => {
+                let accepted = self.analysis.accept_latest(token, result);
+                if accepted {
+                    self.analysis_changed();
+                }
+                accepted
+            }
             ReplyKind::AnalysisPlotPreview(result) => self.analysis.accept_preview(token, result),
             ReplyKind::ResultPdf(result) => {
                 if self.analysis.export_token != Some(token) {
@@ -1685,7 +1692,10 @@ impl Desktop {
                 self.analysis.export_token = None;
                 match result {
                     Ok(path) => self.analysis.export_path = Some(path),
-                    Err(message) => self.analysis.export_error = Some(message),
+                    Err(error) if error.code() == lisca_native::NativeErrorCode::Conflict => {
+                        self.analysis.invalidate_results(error);
+                    }
+                    Err(error) => self.analysis.export_error = Some(error.message().to_owned()),
                 }
                 true
             }
@@ -1753,29 +1763,34 @@ impl Desktop {
     }
 
     fn poll_analysis(&mut self) -> bool {
+        if !self.analysis.active() {
+            return false;
+        }
         let Some(request_id) = self.analysis.request_id.clone() else {
             return false;
         };
         match self.core.analysis_progress(&request_id) {
             Ok(Some(progress)) => {
-                let terminal = !matches!(
-                    progress.status,
-                    lisca_native::runtime::AnalysisStatusV1::Queued
-                        | lisca_native::runtime::AnalysisStatusV1::Running
-                );
                 let changed = self.analysis.accept_progress(progress);
                 if changed {
                     self.refresh_analysis_task();
-                    if terminal {
-                        self.refresh_analysis_results();
-                    }
+                    self.analysis_changed();
                 }
                 changed
             }
-            Ok(None) => false,
+            Ok(None) => {
+                self.analysis.reset();
+                self.analysis.error = Some("The analysis task is no longer available.".into());
+                true
+            }
             Err(error) => {
-                self.analysis.error = Some(error.to_string());
-                false
+                if error.code() == lisca_native::NativeErrorCode::Io {
+                    // The native progress projection reads the result manifest
+                    // after the scheduler finishes. A failed directory listing
+                    // must not keep that completed task running in the window.
+                    self.refresh_analysis_task();
+                }
+                self.analysis.accept_poll_error(error)
             }
         }
     }
@@ -2476,6 +2491,42 @@ mod tests {
         assert!(desktop.workspace.source().is_none());
         assert!(desktop.align.source.is_none());
         assert!(!desktop.metadata.dirty);
+    }
+
+    #[test]
+    fn late_analysis_load_error_cannot_override_a_newer_request() {
+        let mut desktop = Desktop::new();
+        desktop.analysis.latest_token = 9;
+        assert!(!desktop.accept_reply(Reply {
+            token: 8,
+            kind: ReplyKind::AnalysisLatest(Err(lisca_native::NativeError::io("old workspace"))),
+        }));
+        assert!(!desktop.analysis.latest_loaded);
+        assert!(desktop.analysis.error.is_none());
+        assert!(desktop.accept_reply(Reply {
+            token: 9,
+            kind: ReplyKind::AnalysisLatest(Err(lisca_native::NativeError::io(
+                "current workspace"
+            ))),
+        }));
+        assert!(desktop.analysis.latest_loaded);
+        assert!(desktop
+            .analysis
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("current workspace"));
+    }
+
+    #[test]
+    fn a_missing_analysis_request_stops_polling_and_allows_restart() {
+        let mut desktop = Desktop::new();
+        desktop.analysis.request_id = Some("missing".into());
+        assert!(desktop.analysis.active());
+        assert!(desktop.poll_analysis());
+        assert!(desktop.analysis.error.is_some());
+        assert!(!desktop.poll_analysis());
+        assert!(desktop.analysis.can_start(true));
     }
 
     #[test]

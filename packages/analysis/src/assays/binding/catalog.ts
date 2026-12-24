@@ -16,32 +16,32 @@ export const BINDING_PLOTS: readonly BindingPlotSpec[] = [
   },
   {
     fileName: "binding_intensity_traces.png",
-    title: "Spot-intensity traces",
+    title: "Summed spot intensity",
     section: "traces",
   },
   {
     fileName: "binding_intensity_traces_shared_y.png",
-    title: "Spot-intensity traces (shared y)",
+    title: "Summed spot intensity (shared y)",
     section: "traces",
   },
   {
     fileName: "binding_traces_summary.png",
-    title: "Mean spot count",
+    title: "Spot count summary",
     section: "traces-summary",
   },
   {
     fileName: "binding_traces_summary_shared_y.png",
-    title: "Mean spot count (shared y)",
+    title: "Spot count summary (shared y)",
     section: "traces-summary",
   },
   {
     fileName: "binding_intensity_traces_summary.png",
-    title: "Mean spot intensity",
+    title: "Summed spot intensity summary",
     section: "traces-summary",
   },
   {
     fileName: "binding_intensity_traces_summary_shared_y.png",
-    title: "Mean spot intensity (shared y)",
+    title: "Summed spot intensity summary (shared y)",
     section: "traces-summary",
   },
 ] as const;

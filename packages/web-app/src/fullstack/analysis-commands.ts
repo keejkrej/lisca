@@ -9,11 +9,13 @@ import {
 import { Effect, Schema } from "effect";
 
 import { AnalysisMessage } from "./analysis-messages";
+import { ReadExcludedRois } from "./analysis-queries";
 import { FullstackApi } from "./api";
 import { API_PREFIX } from "./routes";
+import { ExcludedRoisDocumentSchema } from "./types";
 
-export const analysisFileUrl = (workspacePath: string, path: string) =>
-  `${API_PREFIX}/files?workspace=${encodeURIComponent(workspacePath)}&path=${encodeURIComponent(path)}`;
+export const analysisFileUrl = (workspacePath: string, path: string, requestId?: string) =>
+  `${API_PREFIX}/files?workspace=${encodeURIComponent(workspacePath)}&path=${encodeURIComponent(path)}${requestId ? `&run=${encodeURIComponent(requestId)}` : ""}`;
 
 const ResultPlotSchema = Schema.Struct({
   fileName: Schema.String,
@@ -25,12 +27,16 @@ const ResultPlotSchema = Schema.Struct({
 export class ExportResultsPdf extends Command.Service<ExportResultsPdf>()(
   "fullstack/ExportResultsPdf",
   {
-    args: { workspacePath: Schema.String, plots: Schema.Array(ResultPlotSchema) },
+    args: {
+      workspacePath: Schema.String,
+      requestId: Schema.optional(Schema.String),
+      plots: Schema.Array(ResultPlotSchema),
+    },
     success: AnalysisMessage,
   },
 ) {
   static readonly layer = this.toLayer(
-    Effect.succeed(({ workspacePath, plots }) =>
+    Effect.succeed(({ workspacePath, requestId, plots }) =>
       Effect.tryPromise({
         try: async (signal) => {
           const { buildResultPdf, RESULT_PDF_FILE_NAME } = await import("./save-result-pdf");
@@ -44,9 +50,13 @@ export class ExportResultsPdf extends Command.Service<ExportResultsPdf>()(
               // eslint-disable-next-line no-await-in-loop
               const images = await Promise.all(
                 group.plots.map(async (plot, index) => {
-                  const response = await fetch(analysisFileUrl(workspacePath, plot.path), {
-                    signal,
-                  });
+                  const response = await fetch(
+                    analysisFileUrl(workspacePath, plot.path, requestId),
+                    {
+                      signal,
+                      cache: "no-store",
+                    },
+                  );
                   if (!response.ok)
                     throw new Error(`Could not load ${plot.fileName} (${response.status}).`);
                   return {
@@ -93,44 +103,31 @@ export class ExportResultsPdf extends Command.Service<ExportResultsPdf>()(
   );
 }
 
-const ExcludedRoiArgSchema = Schema.Struct({
-  sample: Schema.String,
-  pos: Schema.Int,
-  roi: Schema.Int,
-  reason: Schema.optional(Schema.String),
-});
-
 export class SaveExcludedRois extends Command.Service<SaveExcludedRois>()(
   "fullstack/SaveExcludedRois",
   {
     args: {
       workspacePath: Schema.String,
-      document: Schema.Struct({
-        version: Schema.Literal(1),
-        excluded: Schema.Array(ExcludedRoiArgSchema),
-      }),
+      document: ExcludedRoisDocumentSchema,
+      expected: ExcludedRoisDocumentSchema,
     },
     success: AnalysisMessage,
     mode: "queue",
+    invalidates: ({ workspacePath }) => [ReadExcludedRois.entry({ workspacePath })],
+    writes: (result) =>
+      AnalysisMessage.is("ExcludedRoisLoaded")(result)
+        ? [ReadExcludedRois.set({ workspacePath: result.workspacePath }, result.document)]
+        : [],
   },
 ) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const api = yield* FullstackApi;
-      return (args: {
-        readonly workspacePath: string;
-        readonly document: {
-          readonly version: 1;
-          readonly excluded: ReadonlyArray<{
-            readonly sample: string;
-            readonly pos: number;
-            readonly roi: number;
-            readonly reason?: string | undefined;
-          }>;
-        };
-      }) =>
-        api.saveExcludedRois(args.workspacePath, args.document).pipe(
-          Effect.map((document) => AnalysisMessage.ExcludedRoisLoaded({ document })),
+      return (args) =>
+        api.saveExcludedRois(args.workspacePath, args.document, args.expected).pipe(
+          Effect.map((document) =>
+            AnalysisMessage.ExcludedRoisLoaded({ workspacePath: args.workspacePath, document }),
+          ),
           Effect.catch((error) =>
             Effect.succeed(AnalysisMessage.ExcludedRoisFailed({ reason: error.reason })),
           ),

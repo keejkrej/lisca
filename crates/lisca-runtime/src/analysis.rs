@@ -9,7 +9,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
 use lisca::{
@@ -25,6 +25,9 @@ use crate::{
     error::RuntimeError,
     scheduler::{SchedulerError, StepFailure, StepSpec, TaskScheduler, TaskSpec},
 };
+
+mod pending;
+use pending::{incomplete, PendingRun};
 
 /// Request/workspace index for analysis runs.
 #[derive(Clone)]
@@ -43,6 +46,8 @@ struct AnalysisRecord {
     request_id: String,
     workspace_path: String,
     task_id: String,
+    pending: Weak<PendingRun>,
+    generation: String,
 }
 
 impl AnalysisTasks {
@@ -55,12 +60,13 @@ impl AnalysisTasks {
     /// Run `create` once and register its task under `request_id`.
     pub fn submit<F>(
         &self,
+        scheduler: &TaskScheduler,
         request_id: &str,
         workspace_path: &str,
         create: F,
     ) -> Result<AnalysisProgressV1, RuntimeError>
     where
-        F: FnOnce() -> Result<TaskDetailV1, SchedulerError>,
+        F: FnOnce(&str) -> Result<TaskDetailV1, SchedulerError>,
     {
         let workspace_path = crate::normalize_workspace_path(workspace_path);
         let mut book = self.inner.lock().map_err(|_| RuntimeError::Poisoned)?;
@@ -69,12 +75,17 @@ impl AnalysisTasks {
                 "analysis request id already exists".to_string(),
             ));
         }
-        let detail = create().map_err(RuntimeError::from_scheduler)?;
+        let generation = uuid::Uuid::new_v4().to_string();
+        let run = PendingRun::acquire(&workspace_path, &generation, false)?;
+        let detail = create(&generation).map_err(RuntimeError::from_scheduler)?;
         let record = AnalysisRecord {
             request_id: request_id.to_string(),
             workspace_path: workspace_path.clone(),
             task_id: detail.task.task_id.clone(),
+            pending: Arc::downgrade(&run),
+            generation,
         };
+        run.track(scheduler, &record.task_id)?;
         book.latest_by_workspace
             .insert(workspace_path, request_id.to_string());
         book.by_request
@@ -103,9 +114,43 @@ impl AnalysisTasks {
         }
         let workspace = PathBuf::from(&workspace_path);
         let request_id = request_id.to_string();
-        self.submit(&request_id, &workspace_path, || {
-            build_analysis_task(scheduler, workspace, assay, &request_id)
+        self.submit(scheduler, &request_id, &workspace_path, |generation| {
+            build_analysis_task(scheduler, workspace, assay, generation)
         })
+    }
+
+    /// Retrying an older task makes it the latest writer again. Publish its
+    /// identity with acceptance, before a quick terminal task drops control.
+    pub(crate) fn retry(
+        &self,
+        scheduler: &TaskScheduler,
+        request_id: &str,
+        step_id: &str,
+    ) -> Result<TaskDetailV1, RuntimeError> {
+        let mut book = self.inner.lock().map_err(|_| RuntimeError::Poisoned)?;
+        let AnalysisBook {
+            by_request,
+            latest_by_workspace,
+        } = &mut *book;
+        let record = by_request
+            .get_mut(request_id)
+            .ok_or_else(|| RuntimeError::NotFound {
+                entity: "analysis".to_string(),
+                id: request_id.to_string(),
+            })?;
+        // A prepare step has no inputs written by the previous attempt. A
+        // later step cannot safely reuse dependencies a new run may replace.
+        let resume = !scheduler.step(step_id)?.dependencies.is_empty();
+        // A live sibling step may still hold this attempt's workspace lock.
+        let run = match record.pending.upgrade() {
+            Some(run) => run,
+            None => PendingRun::acquire(&record.workspace_path, &record.generation, resume)?,
+        };
+        let detail = scheduler.retry_step(step_id)?;
+        record.pending = Arc::downgrade(&run);
+        run.track(scheduler, &record.task_id)?;
+        latest_by_workspace.insert(record.workspace_path.clone(), request_id.to_string());
+        Ok(detail)
     }
 
     /// Scheduler task id for a request, while the analysis index holds it.
@@ -193,20 +238,34 @@ impl AnalysisTasks {
                 .cloned()
         };
         if let Some(record) = record {
-            return scheduler
-                .task(&record.task_id)
-                .map_err(RuntimeError::from_scheduler)
-                .and_then(|detail| project_progress(&record, &detail))
-                .map(Some);
+            match scheduler.task(&record.task_id) {
+                Ok(detail) => {
+                    if !detail.task.status.is_terminal()
+                        || incomplete(&workspace_path)?
+                        || published_generation(&workspace_path)?
+                            .is_none_or(|id| id == record.generation)
+                    {
+                        return project_progress(&record, &detail).map(Some);
+                    }
+                    // A different host has since published a newer attempt.
+                }
+                // Dismissed and history-evicted tasks use the same guarded
+                // disk projection as a newly opened workspace.
+                Err(SchedulerError::NotFound { .. }) => {}
+                Err(error) => return Err(RuntimeError::from_scheduler(error)),
+            }
         }
+        if incomplete(&workspace_path)? {
+            return Ok(Some(incomplete_progress(workspace_path)));
+        }
+        let id = published_generation(&workspace_path)?.unwrap_or_else(|| workspace_path.clone());
         manifest(&workspace_path).map(|files| {
-            (!files.is_empty()).then(|| {
-                synthetic_progress(workspace_path, files, "Using existing workspace results")
-            })
+            (!files.is_empty())
+                .then(|| synthetic_progress(id, files, "Using existing workspace results"))
         })
     }
 
-    /// Result files already on disk for a workspace, independent of live runs.
+    /// Published result files already on disk for a workspace.
     pub fn results(
         &self,
         workspace_path: &str,
@@ -217,15 +276,16 @@ impl AnalysisTasks {
                 "analysis workspace path is required",
             ));
         }
-        if !Path::new(&workspace_path).is_dir() {
+        if !Path::new(&workspace_path).is_dir() || incomplete(&workspace_path)? {
             return Ok(None);
         }
         // The pre-analysis results probe treats an unreadable manifest as "no
         // results", matching the legacy route instead of surfacing an error.
+        let id = published_generation(&workspace_path)?.unwrap_or_else(|| workspace_path.clone());
         Ok(manifest(&workspace_path)
             .ok()
             .filter(|files| !files.is_empty())
-            .map(|files| synthetic_progress(workspace_path, files, "Loaded workspace results")))
+            .map(|files| synthetic_progress(id, files, "Loaded workspace results")))
     }
 
     pub fn cancel(
@@ -253,6 +313,9 @@ impl AnalysisTasks {
     /// Read the workspace result manifest without a live run.
     pub fn manifest(&self, workspace_path: &str) -> Result<Vec<AnalysisFileV1>, RuntimeError> {
         let workspace_path = crate::normalize_workspace_path(workspace_path);
+        if incomplete(&workspace_path)? {
+            return Ok(Vec::new());
+        }
         manifest(&workspace_path)
     }
 }
@@ -299,7 +362,18 @@ fn project_progress(
     };
     let stage = stage_for_kind(active_kind, status);
     let result_files = if status == AnalysisStatusV1::Completed {
-        manifest(&record.workspace_path)?
+        if incomplete(&record.workspace_path)? {
+            return Ok(incomplete_progress(record.request_id.clone()));
+        }
+        let files = manifest(&record.workspace_path)?;
+        if published_generation(&record.workspace_path)?.is_some_and(|id| id != record.generation) {
+            return Ok(synthetic_progress(
+                record.request_id.clone(),
+                vec![],
+                "Superseded by another analysis",
+            ));
+        }
+        files
     } else {
         Vec::new()
     };
@@ -320,6 +394,18 @@ fn project_progress(
         result_files,
         error,
     })
+}
+
+fn incomplete_progress(request_id: String) -> AnalysisProgressV1 {
+    AnalysisProgressV1 {
+        request_id,
+        status: AnalysisStatusV1::Error,
+        stage: AnalysisStageV1::Preparing,
+        progress: 0.0,
+        message: None,
+        result_files: vec![],
+        error: Some("Analysis is incomplete or running in another window. Reload after it finishes, or start a fresh analysis if interrupted.".to_string()),
+    }
 }
 
 fn synthetic_progress(
@@ -354,6 +440,10 @@ fn stage_for_kind(kind: Option<&str>, status: AnalysisStatusV1) -> AnalysisStage
     } else {
         AnalysisStageV1::Preparing
     }
+}
+
+fn published_generation(workspace_path: &str) -> Result<Option<String>, RuntimeError> {
+    analysis::published_generation(Path::new(workspace_path)).map_err(RuntimeError::Io)
 }
 
 fn manifest(workspace_path: &str) -> Result<Vec<AnalysisFileV1>, RuntimeError> {
@@ -407,6 +497,45 @@ fn analysis_step(
     .with_dependencies(dependencies)
 }
 
+fn prepare_analysis(
+    kind: &str,
+    assay: AssayType,
+    workspace: &Path,
+    mapping: &Arc<lisca::analysis::sample::SampleMapping>,
+    generation: &str,
+) -> (StepSpec, AnalysisStepRun) {
+    let before = Arc::new(Mutex::new(None));
+    let prepare = {
+        let before = before.clone();
+        let workspace = workspace.to_path_buf();
+        let mapping = Arc::clone(mapping);
+        analysis_step(
+            kind,
+            Vec::new(),
+            Arc::new(move || {
+                analysis::excluded_rois::load_for_mapping(&workspace, &mapping)?;
+                let snapshot = analysis::OutputSnapshot::capture(&workspace)?;
+                snapshot.validate_inputs(&workspace, &mapping, assay)?;
+                *before.lock().map_err(|_| "Analysis snapshot unavailable")? = Some(snapshot);
+                Ok(())
+            }),
+        )
+    };
+    let workspace = workspace.to_path_buf();
+    let mapping = Arc::clone(mapping);
+    let generation = generation.to_owned();
+    let publish = Arc::new(move || {
+        let mut snapshot = before.lock().map_err(|_| "Analysis snapshot unavailable")?;
+        snapshot
+            .as_ref()
+            .ok_or("Missing analysis snapshot")?
+            .publish(&workspace, &mapping, &generation)?;
+        *snapshot = None;
+        Ok(())
+    });
+    (prepare, publish)
+}
+
 /// The one exclusion gate in every assay DAG: after the per-Position
 /// measurement steps, before every summary/plot step. It drops excluded-ROI
 /// rows from the `analysis/Pos{n}/` CSVs all downstream stages read, so a
@@ -414,6 +543,7 @@ fn analysis_step(
 /// an `analysis/excluded-rois.json` it is a no-op.
 fn apply_exclusions_step(
     prefix: &str,
+    assay: AssayType,
     workspace: PathBuf,
     mapping: Arc<lisca::analysis::sample::SampleMapping>,
     dependencies: Vec<String>,
@@ -422,7 +552,7 @@ fn apply_exclusions_step(
         format!("{prefix}/apply-exclusions"),
         dependencies,
         Arc::new(move || {
-            lisca::analysis::excluded_rois::apply_to_workspace(&workspace, &mapping)
+            lisca::analysis::excluded_rois::apply_tables(&workspace, &mapping, Some(assay))
                 .map(|_dropped| ())
         }),
     )
@@ -433,17 +563,17 @@ pub fn build_analysis_task(
     scheduler: &TaskScheduler,
     workspace: PathBuf,
     assay: AssayJsonFile,
-    request_id: &str,
+    generation: &str,
 ) -> Result<TaskDetailV1, SchedulerError> {
     match assay.type_ {
-        AssayType::Transfection => build_transfection_task(scheduler, workspace, assay),
+        AssayType::Transfection => build_transfection_task(scheduler, workspace, assay, generation),
         AssayType::KillingDeathReporter => {
-            build_killing_task(scheduler, workspace, assay, request_id)
+            build_killing_task(scheduler, workspace, assay, generation)
         }
         AssayType::KillingEngagement => {
-            build_engagement_task(scheduler, workspace, assay, request_id)
+            build_engagement_task(scheduler, workspace, assay, generation)
         }
-        AssayType::LnpBinding => build_binding_task(scheduler, workspace, assay, request_id),
+        AssayType::LnpBinding => build_binding_task(scheduler, workspace, assay, generation),
     }
 }
 
@@ -451,6 +581,7 @@ fn build_transfection_task(
     scheduler: &TaskScheduler,
     workspace: PathBuf,
     assay: AssayJsonFile,
+    generation: &str,
 ) -> Result<TaskDetailV1, SchedulerError> {
     use lisca::analysis::{assays::transfection, sample::build_sample_mapping};
 
@@ -477,10 +608,12 @@ fn build_transfection_task(
     let full_frame = transfection::skip_segment(&assay);
     let mut steps = Vec::new();
 
-    let prepare = analysis_step(
+    let (prepare, publish) = prepare_analysis(
         "analysis/transfection/prepare",
-        Vec::new(),
-        Arc::new(move || Ok(())),
+        assay.type_,
+        &workspace,
+        &mapping,
+        generation,
     );
     let prepare_id = prepare.step_id().to_string();
     steps.push(prepare);
@@ -525,6 +658,7 @@ fn build_transfection_task(
 
     let apply_exclusions = apply_exclusions_step(
         "analysis/transfection",
+        assay.type_,
         workspace.clone(),
         mapping.clone(),
         trace_ids.clone(),
@@ -610,11 +744,10 @@ fn build_transfection_task(
     let plot_fit_id = plot_fit.step_id().to_string();
     steps.push(plot_fit);
 
-    let finalize_workspace = workspace.clone();
     steps.push(analysis_step(
         "analysis/transfection/finalize",
         vec![plot_traces_id, plot_auc_id, plot_fit_id],
-        Arc::new(move || analysis::workspace_analysis_manifest(&finalize_workspace).map(|_| ())),
+        publish,
     ));
 
     scheduler.submit(TaskSpec::new(
@@ -629,7 +762,7 @@ fn build_killing_task(
     scheduler: &TaskScheduler,
     workspace: PathBuf,
     assay: AssayJsonFile,
-    _request_id: &str,
+    generation: &str,
 ) -> Result<TaskDetailV1, SchedulerError> {
     use lisca::analysis::{
         assays::killing::death_reporter as killing,
@@ -657,10 +790,12 @@ fn build_killing_task(
     let threshold = killing::pi_intensity_threshold(&assay);
     let mut steps = Vec::new();
 
-    let prepare = analysis_step(
+    let (prepare, publish) = prepare_analysis(
         "analysis/killing/prepare",
-        Vec::new(),
-        Arc::new(move || Ok(())),
+        assay.type_,
+        &workspace,
+        &mapping,
+        generation,
     );
     let prepare_id = prepare.step_id().to_string();
     steps.push(prepare);
@@ -682,6 +817,7 @@ fn build_killing_task(
 
     let apply_exclusions = apply_exclusions_step(
         "analysis/killing",
+        assay.type_,
         workspace.clone(),
         Arc::clone(&mapping),
         trace_ids.clone(),
@@ -731,11 +867,10 @@ fn build_killing_task(
     let viability_id = viability.step_id().to_string();
     steps.push(viability);
 
-    let finalize_workspace = workspace.clone();
     steps.push(analysis_step(
         "analysis/killing/finalize",
         vec![plot_traces_id, viability_id],
-        Arc::new(move || analysis::workspace_analysis_manifest(&finalize_workspace).map(|_| ())),
+        publish,
     ));
 
     scheduler.submit(TaskSpec::new(
@@ -750,7 +885,7 @@ fn build_engagement_task(
     scheduler: &TaskScheduler,
     workspace: PathBuf,
     assay: AssayJsonFile,
-    _request_id: &str,
+    generation: &str,
 ) -> Result<TaskDetailV1, SchedulerError> {
     use lisca::analysis::{
         assays::killing::engagement as killing_engagement,
@@ -776,10 +911,12 @@ fn build_engagement_task(
     let interval = parse_interval_minutes(assay.interval.value, Some(assay.interval.unit.as_str()))
         .unwrap_or(1.0);
     let mut steps = Vec::new();
-    let prepare = analysis_step(
+    let (prepare, publish) = prepare_analysis(
         "analysis/killing-engagement/prepare",
-        Vec::new(),
-        Arc::new(move || Ok(())),
+        assay.type_,
+        &workspace,
+        &mapping,
+        generation,
     );
     let prepare_id = prepare.step_id().to_string();
     steps.push(prepare);
@@ -822,6 +959,7 @@ fn build_engagement_task(
 
     let apply_exclusions = apply_exclusions_step(
         "analysis/killing-engagement",
+        assay.type_,
         workspace.clone(),
         Arc::clone(&mapping),
         count_ids,
@@ -848,7 +986,7 @@ fn build_engagement_task(
         vec![plot_id],
         Arc::new(move || {
             killing_engagement::write_summary(&summary_workspace, &summary_mapping)?;
-            analysis::workspace_analysis_manifest(&summary_workspace).map(|_| ())
+            publish()
         }),
     ));
     scheduler.submit(TaskSpec::new(
@@ -863,7 +1001,7 @@ fn build_binding_task(
     scheduler: &TaskScheduler,
     workspace: PathBuf,
     assay: AssayJsonFile,
-    _request_id: &str,
+    generation: &str,
 ) -> Result<TaskDetailV1, SchedulerError> {
     use lisca::analysis::{
         assays::binding,
@@ -920,10 +1058,12 @@ fn build_binding_task(
             }
         };
     let mut steps = Vec::new();
-    let prepare = analysis_step(
+    let (prepare, publish) = prepare_analysis(
         "analysis/lnp-binding/prepare",
-        Vec::new(),
-        Arc::new(move || Ok(())),
+        assay.type_,
+        &workspace,
+        &mapping,
+        generation,
     );
     let prepare_id = prepare.step_id().to_string();
     steps.push(prepare);
@@ -967,6 +1107,7 @@ fn build_binding_task(
 
     let apply_exclusions = apply_exclusions_step(
         "analysis/lnp-binding",
+        assay.type_,
         workspace.clone(),
         Arc::clone(&mapping),
         detect_ids,
@@ -991,7 +1132,7 @@ fn build_binding_task(
         vec![plot_id],
         Arc::new(move || {
             binding::write_summary(&summary_workspace, &summary_mapping)?;
-            analysis::workspace_analysis_manifest(&summary_workspace).map(|_| ())
+            publish()
         }),
     ));
     scheduler.submit(TaskSpec::new(
@@ -1323,6 +1464,7 @@ mod tests {
         );
         let step = apply_exclusions_step(
             "analysis/transfection",
+            assay.type_,
             workspace.clone(),
             mapping,
             Vec::new(),

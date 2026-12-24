@@ -61,6 +61,13 @@ export const FrameIndexValueSchema = Schema.Int.check(
   Schema.isLessThanOrEqualTo(4_294_967_295),
 );
 
+const validCropIndex = Schema.is(FrameIndexValueSchema);
+
+export const parseCropIndex = (text: string): number | null => {
+  const value = Number(text);
+  return /^\d+$/.test(text.trim()) && validCropIndex(value) ? value : null;
+};
+
 export const FrameIndexSchema = Schema.Struct({
   pos: FrameIndexValueSchema,
   channel: FrameIndexValueSchema,
@@ -414,6 +421,8 @@ export interface CropRequest {
   readonly workspacePath: string;
 }
 
+export { TRACE_PREVIEW_BYTES } from "@lisca/client/trace-table";
+
 export interface AnalysisFile {
   readonly kind: string;
   readonly fileName: string;
@@ -421,7 +430,18 @@ export interface AnalysisFile {
   readonly csv?: string | undefined;
 }
 
+export type SamplePositions = Readonly<Record<string, readonly number[]>>;
+
+// A Position shared by two samples would filter the same CSV for both.
+export const sampleOwnsPosition = (positions: SamplePositions, sample: string, pos: number) => {
+  const owners = Object.keys(positions).filter((folder) => positions[folder]?.includes(pos));
+  return owners.length === 1 && owners[0] === sample;
+};
+
 export interface AnalysisProgress {
+  /** Authorized canonical root used for the native publication's absolute paths. */
+  readonly publishedWorkspace?: string;
+  readonly samplePositions?: SamplePositions;
   readonly requestId: string;
   readonly status: string;
   readonly stage: string;
@@ -438,9 +458,9 @@ export interface AnalysisManifest {
 }
 
 export const ExcludedRoiSchema = Schema.Struct({
-  sample: Schema.String,
-  pos: Schema.Int,
-  roi: Schema.Int,
+  sample: Schema.String.check(Schema.isPattern(/\S/)),
+  pos: Schema.Number.check(Schema.isUint32()),
+  roi: Schema.Number.check(Schema.isUint32()),
   reason: Schema.optional(Schema.String),
 });
 export type ExcludedRoi = typeof ExcludedRoiSchema.Type;
@@ -528,6 +548,17 @@ export class AnalysisUnavailable extends Schema.TaggedError<AnalysisUnavailable>
 export class TaskUnavailable extends Schema.TaggedError<TaskUnavailable>()("TaskUnavailable", {
   reason: Schema.String,
 }) {}
+
+export const MeasuredFrameSchema = Schema.Struct({
+  run: Schema.String,
+  sample: Schema.String,
+  pos: FrameIndexValueSchema,
+  roi: FrameIndexValueSchema,
+  channel: FrameIndexValueSchema,
+  time: FrameIndexValueSchema,
+  z: Schema.Literal(0),
+});
+export type MeasuredFrame = typeof MeasuredFrameSchema.Type;
 
 export interface RoiFrameIndex {
   readonly pos: number;

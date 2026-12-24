@@ -15,6 +15,7 @@ import {
   FullstackApi,
   FullstackApp,
   FullstackRoute,
+  TRACE_PREVIEW_BYTES,
   type FrameIndex,
   type SourceDescriptor,
 } from "./shared";
@@ -487,6 +488,7 @@ const analysisApi = (api: ApiShape) =>
           const body = (yield* HttpServerRequest.schemaBodyJson(Schema.Unknown)) as {
             readonly workspacePath?: unknown;
             readonly document?: unknown;
+            readonly expected?: unknown;
           };
           if (
             typeof body.workspacePath !== "string" ||
@@ -499,6 +501,7 @@ const analysisApi = (api: ApiShape) =>
             .saveExcludedRois(
               body.workspacePath,
               body.document as Parameters<ApiShape["saveExcludedRois"]>[1],
+              body.expected as Parameters<ApiShape["saveExcludedRois"]>[2],
             )
             .pipe(
               Effect.map((document) => json(document)),
@@ -860,7 +863,7 @@ const annotateApi = (api: ApiShape) =>
     }),
   );
 
-const filesApi = (policy: FsRootPolicy) =>
+const filesApi = (policy: FsRootPolicy, api: ApiShape) =>
   HttpRouter.use((router) =>
     router.add(
       "GET",
@@ -891,9 +894,40 @@ const filesApi = (policy: FsRootPolicy) =>
         const file = Bun.file(resolution.canonicalPath);
         const exists = yield* Effect.promise(() => file.exists());
         if (!exists) return failure(404, "FileUnreadable", "The requested file does not exist.");
-        const bytes = new Uint8Array(yield* Effect.promise(() => file.arrayBuffer()));
+        const inspect = params.get("inspect") === "trace";
+        const run = params.get("run");
+        if (inspect && (!run || relativePath !== resolution.canonicalPath))
+          return failure(409, "FileUnreadable", "The published trace path or run has changed.");
+        // Bound both the advertised size and the actual read in case the file
+        // changes after stat. Keep ordinary downloads and PDF export unlimited.
+        if (inspect && file.size > TRACE_PREVIEW_BYTES)
+          return failure(413, "FileUnreadable", "Table exceeds the 4 MiB inspector limit.");
+        const blob = inspect ? file.slice(0, TRACE_PREVIEW_BYTES + 1) : file;
+        const bytes = new Uint8Array(yield* Effect.promise(() => blob.arrayBuffer()));
+        if (inspect && bytes.length > TRACE_PREVIEW_BYTES)
+          return failure(413, "FileUnreadable", "Table exceeds the 4 MiB inspector limit.");
+        // A plot path can be reused by a different run while a tab or PDF
+        // exporter still holds the old URL. Check after reading the bytes.
+        if (run !== null) {
+          const current = yield* api.analysisLatest(workspacePath).pipe(
+            Effect.map(
+              (latest) =>
+                latest?.status === "completed" &&
+                latest.requestId === run &&
+                latest.resultFiles.some((result) => result.path === resolution.canonicalPath),
+            ),
+            Effect.catch(() => Effect.succeed(false)),
+          );
+          if (!current)
+            return failure(
+              409,
+              "FileUnreadable",
+              "Analysis changed. Refresh the results before exporting.",
+            );
+        }
         return HttpServerResponse.uint8Array(bytes, {
           contentType: file.type || "application/octet-stream",
+          headers: { "cache-control": "no-store" },
         });
       }),
     ),
@@ -1077,7 +1111,7 @@ export const makeRoutes = (api: ApiShape, options?: FullstackHandlerOptions) => 
     analysisApi(api),
     tasksApi(api),
     annotateApi(api),
-    filesApi(fsPolicy),
+    filesApi(fsPolicy, api),
     frameApi(api),
     clientApi(options),
     onboardingAssetsApi,

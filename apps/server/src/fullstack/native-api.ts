@@ -1,10 +1,17 @@
-import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { Effect, Layer, Schema } from "effect";
+import {
+  assayJsonForOwnership,
+  publishedOwnership,
+  readExclusions,
+  saveExclusions,
+} from "./roi-exclusions";
 
 import {
   assertPathAuthorized,
+  authorizeExistingPath,
   assertSourcePathAuthorized,
   defaultFsRootPolicy,
   FsAccessError,
@@ -16,6 +23,10 @@ import {
   AssaySaveRejected,
   AssayUnreadable,
   documentFromJson,
+  formFromDocument,
+  assaySampleOwnership,
+  sampleOwnsPosition,
+  sourceDescriptorFromForm,
   FrameUnreadable,
   FullstackApi,
   HostUnavailable,
@@ -47,7 +58,6 @@ import {
   type AnalysisProgress,
   type AnalysisManifest,
   ExcludedRoisDocumentSchema,
-  type ExcludedRoisDocument,
   type TaskSummary,
   type TaskDetail,
   type StepDetail,
@@ -458,7 +468,11 @@ const makeLayer = (
    */
   const guardPath = <E>(path: string, makeError: (reason: string) => E): Effect.Effect<string, E> =>
     Effect.tryPromise({
-      try: () => assertPathAuthorized(policy, path),
+      try: async () => {
+        const resolution = await authorizeExistingPath(policy, path);
+        if (resolution.kind !== "ok") throw new FsAccessError(resolution.kind);
+        return resolution.canonicalPath;
+      },
       catch: (cause) =>
         makeError(
           cause instanceof FsAccessError && cause.kind === "notFound"
@@ -521,6 +535,63 @@ const makeLayer = (
           : undefined;
       if (typeof sourcePath !== "string" || sourcePath.trim() === "") return;
       yield* guardSourcePath(sourcePath, makeError);
+    });
+
+  const inspectSource = (source: SourceDescriptor) =>
+    Effect.gen(function* () {
+      yield* guardSourcePath(
+        source.path,
+        (reason) => new SourceUnreadable({ sourcePath: source.path, reason }),
+      );
+      const binding = yield* load;
+      if (binding.inspectSource === undefined) {
+        return yield* Effect.fail(
+          new NativeUnavailable({ reason: "@lisca/native does not expose inspectSource." }),
+        );
+      }
+      const raw = yield* Effect.tryPromise({
+        try: () => Promise.resolve(binding.inspectSource!(source)),
+        catch: (cause) =>
+          new SourceUnreadable({ sourcePath: source.path, reason: readableReason(cause) }),
+      });
+      return yield* decodeSourceInspection(source, raw);
+    });
+
+  const readExcludedRois = (workspacePath: string) =>
+    Effect.gen(function* () {
+      const failure = (reason: string) => new AnalysisUnavailable({ workspacePath, reason });
+      const workspace = yield* guardPath(workspacePath, failure);
+      return yield* Effect.tryPromise({
+        try: () => readExclusions(workspace),
+        catch: (cause) => failure(readableReason(cause)),
+      });
+    });
+
+  const sampleOwnership = (workspacePath: string, checkCurrent: boolean) =>
+    Effect.gen(function* () {
+      const failure = (reason: string) => new AnalysisUnavailable({ workspacePath, reason });
+      const published = yield* Effect.tryPromise({
+        try: () => publishedOwnership(workspacePath),
+        catch: (cause) => failure(readableReason(cause)),
+      });
+      // The gallery describes the published run. A new exclusion also affects
+      // the next run, whose assay may have changed since publication.
+      if (!checkCurrent) return { published, current: undefined };
+      const text = yield* Effect.tryPromise({
+        try: () => assayJsonForOwnership(workspacePath),
+        catch: () => failure("Could not read assay.json to verify sample ownership."),
+      });
+      if (text === undefined) return { published, current: undefined };
+      const form = formFromDocument(documentFromJson(workspacePath, text));
+      const source = sourceDescriptorFromForm(form);
+      const unavailable = failure(
+        "Could not verify sample positions. Check the acquisition in Metadata before saving.",
+      );
+      if (!source) return yield* Effect.fail(unavailable);
+      const scan = yield* inspectSource(source).pipe(Effect.mapError(() => unavailable));
+      const current = assaySampleOwnership(form, scan);
+      if (!current) return yield* Effect.fail(unavailable);
+      return { published, current };
     });
 
   return Layer.succeed(
@@ -647,25 +718,7 @@ const makeLayer = (
           return { path: workspacePath, summary: document.summary } satisfies SaveAssayResult;
         }),
 
-      inspectSource: (source) =>
-        Effect.gen(function* () {
-          yield* guardSourcePath(
-            source.path,
-            (reason) => new SourceUnreadable({ sourcePath: source.path, reason }),
-          );
-          const binding = yield* load;
-          if (binding.inspectSource === undefined) {
-            return yield* Effect.fail(
-              new NativeUnavailable({ reason: "@lisca/native does not expose inspectSource." }),
-            );
-          }
-          const raw = yield* Effect.tryPromise({
-            try: () => Promise.resolve(binding.inspectSource!(source)),
-            catch: (cause) =>
-              new SourceUnreadable({ sourcePath: source.path, reason: readableReason(cause) }),
-          });
-          return yield* decodeSourceInspection(source, raw);
-        }),
+      inspectSource,
 
       listDirectory: (path) =>
         Effect.tryPromise({
@@ -833,10 +886,13 @@ const makeLayer = (
               new NativeUnavailable({ reason: "@lisca/native does not expose saveBbox." }),
             );
           }
+          // Align sends null when drift is cleared. The addon expects an omitted object.
+          const { drift, ...alignState } = input.alignState ?? {};
           const nativeInput = {
             ...input,
             alignState: {
-              ...input.alignState,
+              ...alignState,
+              ...(drift === null || drift === undefined ? {} : { drift }),
               workspacePath: input.workspacePath,
               pos: input.pos,
             },
@@ -1012,7 +1068,7 @@ const makeLayer = (
 
       analysisLatest: (workspacePath) =>
         Effect.gen(function* () {
-          yield* guardPath(
+          const workspace = yield* guardPath(
             workspacePath,
             (reason) => new AnalysisUnavailable({ workspacePath, reason }),
           );
@@ -1023,11 +1079,16 @@ const makeLayer = (
             );
           }
           const raw = yield* Effect.tryPromise({
-            try: () => Promise.resolve(binding.analysisLatest!(workspacePath)),
+            try: () => Promise.resolve(binding.analysisLatest!(workspace)),
             catch: (cause) =>
               new AnalysisUnavailable({ workspacePath, reason: readableReason(cause) }),
           });
-          return (raw ?? null) as AnalysisProgress | null;
+          const progress = (raw ?? null) as AnalysisProgress | null;
+          if (progress?.status !== "completed") return progress;
+          const { published } = yield* sampleOwnership(workspace, false);
+          return published
+            ? { ...progress, publishedWorkspace: workspace, samplePositions: published.samples }
+            : progress;
         }),
 
       analysisResults: (workspacePath) =>
@@ -1070,59 +1131,64 @@ const makeLayer = (
           return raw as AnalysisManifest;
         }),
 
-      readExcludedRois: (workspacePath) =>
-        Effect.gen(function* () {
-          yield* guardPath(
-            workspacePath,
-            (reason) => new AnalysisUnavailable({ workspacePath, reason }),
-          );
-          const path = join(workspacePath, "analysis", "excluded-rois.json");
-          const text = yield* Effect.promise(() => readFile(path, "utf8").catch(() => undefined));
-          if (text === undefined) return { version: 1, excluded: [] } as ExcludedRoisDocument;
-          let json: unknown;
-          try {
-            json = JSON.parse(text);
-          } catch {
-            return { version: 1, excluded: [] } as ExcludedRoisDocument;
-          }
-          return yield* Schema.decodeUnknownEffect(ExcludedRoisDocumentSchema)(json).pipe(
-            Effect.catch(() =>
-              Effect.succeed({ version: 1, excluded: [] } as ExcludedRoisDocument),
-            ),
-          );
-        }),
+      // Inspector subscriptions start after hydration. The browser reads through
+      // the host's workspace- and publication-checked files endpoint.
+      readTraceTable: () =>
+        Effect.fail(new NativeUnavailable({ reason: "Trace inspection requires the browser." })),
 
-      saveExcludedRois: (workspacePath, document) =>
+      readExcludedRois,
+
+      saveExcludedRois: (workspacePath, document, expected = { version: 1, excluded: [] }) =>
         Effect.gen(function* () {
-          yield* guardPath(
-            workspacePath,
-            (reason) => new AnalysisUnavailable({ workspacePath, reason }),
+          const failure = (reason: string) => new AnalysisUnavailable({ workspacePath, reason });
+          const workspace = yield* guardPath(workspacePath, failure);
+          const input = yield* Schema.decodeUnknownEffect(
+            Schema.Struct({
+              document: ExcludedRoisDocumentSchema,
+              expected: ExcludedRoisDocumentSchema,
+            }),
+          )({ document, expected }).pipe(
+            Effect.mapError(() => failure("Excluded ROIs document is invalid.")),
           );
-          const decoded = yield* Schema.decodeUnknownEffect(ExcludedRoisDocumentSchema)(
-            document,
-          ).pipe(
-            Effect.mapError(
-              () =>
-                new AnalysisUnavailable({
-                  workspacePath,
-                  reason: "Excluded ROIs document is invalid.",
-                }),
-            ),
+          // Removing obsolete exclusions must remain possible after changing an assay.
+          const added = input.document.excluded.filter(
+            (entry) =>
+              !input.expected.excluded.some(
+                (old) =>
+                  old.sample === entry.sample && old.pos === entry.pos && old.roi === entry.roi,
+              ),
           );
-          const dir = join(workspacePath, "analysis");
+          if (added.length > 0) {
+            const { published, current } = yield* sampleOwnership(workspace, true);
+            for (const { sample, pos } of added) {
+              if (
+                (published && !sampleOwnsPosition(published.samples, sample, pos)) ||
+                (current && !sampleOwnsPosition(current.samples, sample, pos))
+              ) {
+                return yield* Effect.fail(
+                  failure(
+                    "Position " +
+                      pos +
+                      " does not belong exclusively to " +
+                      sample +
+                      ". Check the sample and Position in Metadata.",
+                  ),
+                );
+              }
+              const prior = published?.sample_names?.[sample];
+              if (current && typeof prior === "string" && current.names.get(sample) !== prior)
+                return yield* Effect.fail(
+                  failure(
+                    "The sample name has changed since analysis. Check Metadata before excluding ROIs.",
+                  ),
+                );
+            }
+          }
           yield* Effect.tryPromise({
-            try: async () => {
-              await mkdir(dir, { recursive: true });
-              await writeFile(
-                join(dir, "excluded-rois.json"),
-                `${JSON.stringify(decoded, null, 2)}\n`,
-                "utf8",
-              );
-            },
-            catch: (cause) =>
-              new AnalysisUnavailable({ workspacePath, reason: readableReason(cause) }),
+            try: () => saveExclusions(workspace, input.document, input.expected),
+            catch: (cause) => failure(readableReason(cause)),
           });
-          return decoded;
+          return input.document;
         }),
 
       listTasks: () =>

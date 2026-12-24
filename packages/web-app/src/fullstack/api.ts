@@ -130,12 +130,18 @@ export class FullstackApi extends Context.Service<
     readonly analysisManifest: (
       workspacePath: string,
     ) => Effect.Effect<AnalysisManifest, AnalysisUnavailable | NativeUnavailable>;
+    readonly readTraceTable: (
+      workspacePath: string,
+      run: string,
+      path: string,
+    ) => Effect.Effect<string, AnalysisUnavailable | NativeUnavailable>;
     readonly readExcludedRois: (
       workspacePath: string,
     ) => Effect.Effect<ExcludedRoisDocument, AnalysisUnavailable | NativeUnavailable>;
     readonly saveExcludedRois: (
       workspacePath: string,
       document: ExcludedRoisDocument,
+      expected?: ExcludedRoisDocument,
     ) => Effect.Effect<ExcludedRoisDocument, AnalysisUnavailable | NativeUnavailable>;
     readonly listTasks: () => Effect.Effect<
       ReadonlyArray<TaskSummary>,

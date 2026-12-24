@@ -22,7 +22,7 @@ export const AnnotationSelectionSchema = Schema.Struct({
 });
 export const AnnotationSnapshotSchema = Schema.Struct({
   classificationLabelId: Schema.NullOr(Schema.String),
-  mask: Schema.Unknown,
+  mask: Schema.Uint8ArrayFromBase64,
 });
 export const PendingAnnotationNavigation = Schema.Union([
   Schema.Struct({

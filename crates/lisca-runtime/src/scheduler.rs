@@ -334,6 +334,7 @@ struct TaskRecord {
     created_at_ms: u64,
     updated_at_ms: u64,
     terminal_recorded: bool,
+    on_terminal: Option<Box<dyn FnOnce(TaskStatusV1) + Send>>,
 }
 
 struct StepRecord {
@@ -502,6 +503,7 @@ impl TaskScheduler {
                 created_at_ms: now,
                 updated_at_ms: now,
                 terminal_recorded: false,
+                on_terminal: None,
             },
         );
         state.task_order.push(task_id.clone());
@@ -543,6 +545,30 @@ impl TaskScheduler {
                 entity: "task",
                 id: task_id.to_string(),
             })
+    }
+
+    /// Release a per-attempt resource before terminal state becomes visible
+    /// or the next writer is admitted. A very short task may already be done.
+    /// The callback runs under the scheduler lock and must never reenter it.
+    pub(crate) fn on_terminal(
+        &self,
+        task_id: &str,
+        callback: impl FnOnce(TaskStatusV1) + Send + 'static,
+    ) -> Result<(), SchedulerError> {
+        let mut state = self.lock()?;
+        let task = state
+            .tasks
+            .get_mut(task_id)
+            .ok_or_else(|| SchedulerError::NotFound {
+                entity: "task",
+                id: task_id.to_string(),
+            })?;
+        if task.terminal_recorded {
+            callback(task_status(task));
+        } else {
+            task.on_terminal = Some(Box::new(callback));
+        }
+        Ok(())
     }
 
     pub fn step(&self, step_id: &str) -> Result<StepDetailV1, SchedulerError> {
@@ -1050,6 +1076,9 @@ impl TaskScheduler {
         }
         if let Some(task) = state.tasks.get_mut(task_id) {
             task.terminal_recorded = true;
+            if let Some(callback) = task.on_terminal.take() {
+                callback(task_status(task));
+            }
             if task.mutating {
                 task.admitted = false;
             }

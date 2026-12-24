@@ -20,25 +20,20 @@ use crate::ui::{self, Paint};
 #[derive(Default)]
 pub struct AnalysisState {
     pub progress: Option<AnalysisProgressV1>,
-    pub results: Option<AnalysisProgressV1>,
-    pub manifest: Vec<AnalysisFileV1>,
     pub task: Option<TaskDetailV1>,
     pub latest_loaded: bool,
-    pub manifest_loaded: bool,
     pub starting: bool,
     pub request_id: Option<String>,
     pub error: Option<String>,
     pub cancel_error: Option<String>,
-    pub manifest_error: Option<String>,
 
     pub start_token: u64,
     pub cancel_token: u64,
     pub latest_token: u64,
-    pub results_token: u64,
-    pub manifest_token: u64,
     pub export_token: Option<u64>,
     pub export_error: Option<String>,
     pub export_path: Option<std::path::PathBuf>,
+    pub(crate) displayed_publication: Option<Publication>,
     plot: PlotState,
 }
 
@@ -122,9 +117,40 @@ struct PlotImage {
 }
 
 pub struct PlotPreview {
+    publication: Publication,
     width: u32,
     height: u32,
     rgba: Vec<u8>,
+}
+
+// An open gallery may outlive another window's rerun. Check both ends of a
+// read, including the case where a whole run finishes between PDF pages.
+// None inside a Publication identifies an unmarked legacy workspace.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Publication(Option<String>);
+
+impl Publication {
+    fn read(workspace: &Path) -> Result<Self, NativeError> {
+        let generation =
+            lisca::analysis::published_generation(workspace).map_err(NativeError::io)?;
+        if lisca::analysis::analysis_incomplete(workspace).map_err(NativeError::io)? {
+            return Err(NativeError::conflict(
+                "Analysis is incomplete. Reload results after a successful run.",
+            ));
+        }
+        Ok(Self(generation))
+    }
+
+    fn changed() -> NativeError {
+        NativeError::conflict("Analysis results changed in another window. Reload results.")
+    }
+
+    fn verify(&self, workspace: &Path) -> Result<(), NativeError> {
+        if Self::read(workspace)? != *self {
+            return Err(Self::changed());
+        }
+        Ok(())
+    }
 }
 
 /// Read an existing PNG result on the background worker and ship only its
@@ -133,6 +159,7 @@ pub fn decode_plot(workspace: &str, path: &str) -> Result<PlotPreview, NativeErr
     let workspace = Path::new(workspace)
         .canonicalize()
         .map_err(|error| NativeError::io(format!("Open workspace: {error}")))?;
+    let publication = Publication::read(&workspace)?;
     let results = workspace
         .join("results")
         .canonicalize()
@@ -157,6 +184,9 @@ pub fn decode_plot(workspace: &str, path: &str) -> Result<PlotPreview, NativeErr
     {
         return Err(NativeError::invalid_input("Expected a PNG result."));
     }
+    if !lisca::analysis::published_file(&workspace, &path).map_err(NativeError::io)? {
+        return Err(Publication::changed());
+    }
     let file = std::fs::File::open(path)
         .map_err(|error| NativeError::io(format!("Open plot: {error}")))?;
     let mut reader = image::ImageReader::with_format(BufReader::new(file), image::ImageFormat::Png);
@@ -169,8 +199,10 @@ pub fn decode_plot(workspace: &str, path: &str) -> Result<PlotPreview, NativeErr
         .decode()
         .map_err(|error| NativeError::io(format!("Decode plot: {error}")))?
         .into_rgba8();
+    publication.verify(&workspace)?;
     let (width, height) = rgba.dimensions();
     Ok(PlotPreview {
+        publication,
         width,
         height,
         rgba: rgba.into_raw(),
@@ -179,7 +211,17 @@ pub fn decode_plot(workspace: &str, path: &str) -> Result<PlotPreview, NativeErr
 
 impl AnalysisState {
     pub fn reset(&mut self) {
+        // A rerun may replace a plot at exactly the same path. Fence the old
+        // viewport callbacks as well as file, preview and save-dialog replies.
+        let next_generation = self.plot.generation.wrapping_add(1);
         *self = Self::default();
+        self.plot.generation = next_generation;
+    }
+
+    pub(crate) fn invalidate_results(&mut self, error: NativeError) {
+        self.reset();
+        self.latest_loaded = true;
+        self.error = Some(error.message().to_owned());
     }
 
     pub fn active(&self) -> bool {
@@ -187,13 +229,20 @@ impl AnalysisState {
             || self
                 .progress
                 .as_ref()
-                .map(|progress| {
-                    matches!(
-                        progress.status,
-                        AnalysisStatusV1::Queued | AnalysisStatusV1::Running
-                    )
-                })
-                .unwrap_or(false)
+                .map_or(self.request_id.is_some(), |p| !p.status.is_terminal())
+    }
+
+    // Both live completion and a workspace reopened without a live task
+    // carry their own manifest. A separate disk scan can revive older files
+    // after a failed or cancelled run.
+    pub fn manifest(&self) -> &[AnalysisFileV1] {
+        if self.starting || self.error.is_some() {
+            return &[];
+        }
+        self.progress
+            .as_ref()
+            .filter(|p| p.status == AnalysisStatusV1::Completed && p.error.is_none())
+            .map_or(&[], |p| p.result_files.as_slice())
     }
 
     pub fn accept_start(&mut self, token: u64, progress: AnalysisProgressV1) -> bool {
@@ -201,6 +250,7 @@ impl AnalysisState {
             return false;
         }
         self.starting = false;
+        self.latest_loaded = true;
         self.error = None;
         self.request_id = Some(progress.request_id.clone());
         self.progress = Some(progress);
@@ -220,68 +270,69 @@ impl AnalysisState {
         if self.request_id.as_deref() != Some(progress.request_id.as_str()) {
             return false;
         }
-        let changed = self.progress.as_ref() != Some(&progress);
+        let changed = self.error.take().is_some() || self.progress.as_ref() != Some(&progress);
         self.progress = Some(progress);
         changed
     }
 
+    pub(crate) fn accept_poll_error(&mut self, error: NativeError) -> bool {
+        if error.code() == lisca_native::NativeErrorCode::NotFound {
+            self.reset();
+        } else if error.code() == lisca_native::NativeErrorCode::Io
+            && self
+                .task
+                .as_ref()
+                .is_some_and(|detail| detail.task.status.is_terminal())
+        {
+            self.progress = None;
+            self.request_id = None;
+            self.latest_loaded = true;
+        }
+        let message = error.to_string();
+        let changed = !self.active() || self.error.as_ref() != Some(&message);
+        self.error = Some(message);
+        changed
+    }
+
+    fn result_load_failed(&self) -> bool {
+        !self.active() && self.latest_loaded && self.progress.is_none() && self.error.is_some()
+    }
+
     pub fn accept_cancelled(&mut self, token: u64, progress: Option<AnalysisProgressV1>) -> bool {
-        if token != self.cancel_token {
+        if token != self.cancel_token || !self.active() {
             return false;
         }
         self.cancel_error = None;
         if let Some(progress) = progress {
-            self.progress = Some(progress);
+            return self.accept_progress(progress);
         }
         true
     }
 
     pub fn accept_cancel_error(&mut self, token: u64, message: String) -> bool {
-        if token != self.cancel_token {
+        if token != self.cancel_token || !self.active() {
             return false;
         }
         self.cancel_error = Some(message);
         true
     }
 
-    pub fn accept_latest(&mut self, token: u64, progress: Option<AnalysisProgressV1>) -> bool {
+    pub fn accept_latest(
+        &mut self,
+        token: u64,
+        result: Result<Option<AnalysisProgressV1>, NativeError>,
+    ) -> bool {
         if token != self.latest_token {
             return false;
         }
         self.latest_loaded = true;
-        if self.progress.is_none() {
-            if let Some(progress) = &progress {
-                self.request_id = Some(progress.request_id.clone());
+        match result {
+            Ok(progress) => {
+                self.request_id = progress.as_ref().map(|p| p.request_id.clone());
+                self.progress = progress;
             }
-            self.progress = progress;
+            Err(error) => self.error = Some(error.to_string()),
         }
-        true
-    }
-
-    pub fn accept_results(&mut self, token: u64, results: Option<AnalysisProgressV1>) -> bool {
-        if token != self.results_token {
-            return false;
-        }
-        self.results = results;
-        true
-    }
-
-    pub fn accept_manifest(&mut self, token: u64, manifest: Vec<AnalysisFileV1>) -> bool {
-        if token != self.manifest_token {
-            return false;
-        }
-        self.manifest_error = None;
-        self.manifest_loaded = true;
-        self.manifest = manifest;
-        true
-    }
-
-    pub fn accept_manifest_error(&mut self, token: u64, message: String) -> bool {
-        if token != self.manifest_token {
-            return false;
-        }
-        self.manifest_loaded = true;
-        self.manifest_error = Some(message);
         true
     }
 
@@ -292,19 +343,19 @@ impl AnalysisState {
     }
 
     pub fn can_start(&self, workspace: bool) -> bool {
-        workspace && !self.active() && !self.starting
+        workspace && !self.active()
     }
 
     fn sections(&self) -> impl Iterator<Item = PlotSection> + '_ {
         PlotSection::ORDER.into_iter().filter(|section| {
-            self.manifest
+            self.manifest()
                 .iter()
                 .any(|file| PlotSection::for_file(file) == Some(*section))
         })
     }
 
     fn plotted_files(&self, section: PlotSection) -> impl Iterator<Item = &AnalysisFileV1> {
-        self.manifest
+        self.manifest()
             .iter()
             .filter(move |file| PlotSection::for_file(file) == Some(section))
     }
@@ -358,10 +409,22 @@ impl AnalysisState {
         preview.token = None;
         match result {
             Ok(plot) => {
+                if self
+                    .displayed_publication
+                    .as_ref()
+                    .is_some_and(|p| p != &plot.publication)
+                {
+                    self.invalidate_results(Publication::changed());
+                    return true;
+                }
+                self.displayed_publication = Some(plot.publication);
                 let image = Pixels::new();
                 image.set(plot.width, plot.height, plot.rgba);
                 preview.pixels = Some(image);
                 preview.size = Some((plot.width, plot.height));
+            }
+            Err(error) if error.code() == lisca_native::NativeErrorCode::Conflict => {
+                self.invalidate_results(error);
             }
             Err(error) => preview.error = Some(error.to_string()),
         }
@@ -408,21 +471,13 @@ fn analysis_stage(stage: AnalysisStageV1) -> &'static str {
 }
 
 fn results_document(s: &AnalysisState, p: Paint) -> El {
-    if let Some(section) = s.plot.section {
-        return col()
-            .key("analysis-page")
-            .w_full()
-            .h_full()
-            .min_h(0.0)
-            .px(24.0)
-            .py(32.0)
-            .scroll(ScrollSpec::default())
-            .child(plot_view(s, p, section));
-    }
     let message = |title: &str, detail: &str, action| {
         ui::stage_message(p, "analysis-page", title, detail, action)
     };
     if s.active() {
+        if let Some(error) = &s.error {
+            return message("Retrying progress check…", error, None);
+        }
         let detail = s.progress.as_ref().filter(|_| !s.starting).map_or_else(
             || "Starting analysis…".to_string(),
             |progress| {
@@ -435,18 +490,39 @@ fn results_document(s: &AnalysisState, p: Paint) -> El {
         );
         return message("Analysis in progress", &detail, None);
     }
-    if let Some(error) = &s.manifest_error {
-        return message("Could not load results", error, None);
-    }
-    if !s.manifest_loaded {
-        return message("Loading results…", "", None);
-    }
     if let Some(error) = s
         .error
         .as_ref()
         .or_else(|| s.progress.as_ref()?.error.as_ref())
     {
+        if s.result_load_failed() {
+            return message("Could not load results", error, None);
+        }
         return message("Analysis failed", error, Some(crate::Route::Annotate));
+    }
+    if s.progress
+        .as_ref()
+        .is_some_and(|p| p.status == AnalysisStatusV1::Error)
+    {
+        return message(
+            "Analysis did not finish",
+            "Check Tasks for failed or cancelled steps.",
+            Some(crate::Route::Annotate),
+        );
+    }
+    if !s.latest_loaded {
+        return message("Loading results…", "", None);
+    }
+    if let Some(section) = s.plot.section {
+        return col()
+            .key("analysis-page")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .px(24.0)
+            .py(32.0)
+            .scroll(ScrollSpec::default())
+            .child(plot_view(s, p, section));
     }
     message(
         "No plots yet",
@@ -515,6 +591,14 @@ fn plot_title(name: &str) -> String {
         "area" => "Mask area".into(),
         "area_shared_y" => "Mask area (shared y)".into(),
         "auc" => "Area under the curve".into(),
+        "mrna_lifetime" => "Functional mRNA half-life (h)".into(),
+        "onset_time" => "Reporter onset (h)".into(),
+        "expression_rate" => "Initial rate (a.u./min)".into(),
+        "protein_lifetime" => "Protein half-life (not estimated by default)".into(),
+        "expression_rate_vs_onset_time" => "Initial rate vs reporter onset (h)".into(),
+        "expression_rate_vs_mrna_lifetime" => {
+            "Initial rate vs functional mRNA half-life (h)".into()
+        }
         _ => stem.replace('_', " "),
     }
 }
@@ -587,7 +671,7 @@ fn actions(s: &AnalysisState, p: Paint, assay_type: Option<&str>, expert: bool) 
         rail = rail.child(
             ui::rail_section(p, "analysis-summary", "Analysis")
                 .child(ui::field_row(p, "Assay", assay_type.unwrap_or("—")))
-                .child(ui::field_row(p, "Files", s.manifest.len().to_string())),
+                .child(ui::field_row(p, "Files", s.manifest().len().to_string())),
         );
     }
     let mut views = ui::rail_section(p, "analysis-view", "View");
@@ -609,20 +693,38 @@ fn actions(s: &AnalysisState, p: Paint, assay_type: Option<&str>, expert: bool) 
     }
     if has_views {
         rail = rail.child(views);
+        // The native runtime marks historical files as existing workspace
+        // results. Surface that distinction before saving a report.
+        if let Some(message) = s.progress.as_ref().and_then(|p| p.message.as_deref()) {
+            rail = rail.child(ui::status(p, "analysis-result-status", message));
+        }
     }
     let exporting = s.export_token.is_some();
-    let mut action = ui::rail_section(p, "analysis-actions", "Action").child(ui::press_if(
-        has_views && !exporting && !s.active(),
-        ui::button(
-            p,
-            "analysis-save-pdf",
-            if exporting { "Saving…" } else { "Save PDF" },
-            true,
-            true,
-        )
-        .w_full(),
-        |s, tx| s.save_result_pdf(tx),
-    ));
+    // A peer can finish after a successful load or a terminal error. Leave
+    // refresh available in either case without polling an idle workspace.
+    let can_reload = s.latest_loaded && !s.active() && !exporting;
+    let mut action = ui::rail_section(p, "analysis-actions", "Action");
+    if has_views || !can_reload {
+        action = action.child(ui::press_if(
+            has_views && s.displayed_publication.is_some() && !exporting && !s.active(),
+            ui::button(
+                p,
+                "analysis-save-pdf",
+                if exporting { "Saving…" } else { "Save PDF" },
+                true,
+                true,
+            )
+            .w_full(),
+            |s, tx| s.save_result_pdf(tx),
+        ));
+    }
+    if can_reload {
+        action = action.child(
+            ui::button(p, "analysis-reload", "Reload results", true, !has_views)
+                .w_full()
+                .on_press(|s: &mut crate::Desktop| s.refresh_analysis_results()),
+        );
+    }
     if let Some(error) = s.export_error.as_ref() {
         action = action.child(ui::error(p, "analysis-export-error", error.clone()));
     } else if let Some(path) = s.export_path.as_ref() {
@@ -661,6 +763,22 @@ mod tests {
     }
 
     #[test]
+    fn fit_plot_titles_describe_the_reported_quantity_without_changing_file_names() {
+        for (name, title) in [
+            ("mrna_lifetime.png", "Functional mRNA half-life (h)"),
+            (
+                "expression_rate_vs_mrna_lifetime.png",
+                "Initial rate vs functional mRNA half-life (h)",
+            ),
+            ("onset_time.png", "Reporter onset (h)"),
+            ("expression_rate.png", "Initial rate (a.u./min)"),
+        ] {
+            assert_eq!(plot_title(name), title);
+        }
+        assert_eq!(plot_title("other_plot.png"), "other plot");
+    }
+
+    #[test]
     fn a_stale_start_or_progress_is_ignored() {
         let mut state = AnalysisState::default();
         state.start_token = 4;
@@ -683,11 +801,35 @@ mod tests {
             state.progress.as_ref().and_then(|p| p.error.as_deref()),
             Some("missing ROI")
         );
-        assert!(state.manifest.is_empty());
+        assert!(state.manifest().is_empty());
     }
 
     #[test]
-    fn retry_and_task_state_are_typed() {
+    fn cancellation_without_an_error_message_does_not_restore_stale_files() {
+        let mut state = AnalysisState::default();
+        let mut run = progress("live", AnalysisStatusV1::Running, 50.0);
+        run.result_files.push(AnalysisFileV1 {
+            csv: String::new(),
+            file_name: "traces.png".into(),
+            kind: "plot".into(),
+            path: "results/traces.png".into(),
+        });
+        state.start_token = 1;
+        assert!(state.accept_start(1, run.clone()));
+        assert!(pdf::pages(&state).is_empty());
+        state.cancel_token = 2;
+        run.status = AnalysisStatusV1::Error;
+        assert!(state.accept_cancelled(2, Some(run.clone())));
+        assert!(!state.active());
+        assert!(pdf::pages(&state).is_empty());
+        assert!(state.preview_request(3, false).is_none());
+        run.status = AnalysisStatusV1::Completed;
+        assert!(!state.accept_cancelled(2, Some(run)));
+        assert!(pdf::pages(&state).is_empty());
+    }
+
+    #[test]
+    fn a_temporary_read_error_does_not_detach_a_running_task() {
         let mut state = AnalysisState::default();
         let task = TaskDetailV1 {
             steps: Vec::new(),
@@ -698,7 +840,7 @@ mod tests {
                 kind: "analysis/transfection".to_string(),
                 mutating: true,
                 progress: TaskProgressV1::default(),
-                status: TaskStatusV1::Failed,
+                status: TaskStatusV1::Running,
                 task_id: "t".to_string(),
                 updated_at_ms: 1,
                 work_progress: None,
@@ -708,6 +850,13 @@ mod tests {
         };
         assert!(state.accept_task(Some(task.clone())));
         assert!(!state.accept_task(Some(task)));
+        let run = progress("live", AnalysisStatusV1::Running, 50.0);
+        assert!(state.accept_start(0, run.clone()));
+        assert!(state.accept_poll_error(NativeError::io("temporary polling error")));
+        assert!(state.active());
+        assert!(!state.result_load_failed());
+        assert!(state.accept_progress(run));
+        assert!(state.error.is_none());
     }
 
     #[test]
@@ -722,17 +871,20 @@ mod tests {
     #[test]
     fn a_missing_manifest_is_shown_as_missing() {
         let mut state = AnalysisState::default();
-        state.manifest_token = 2;
-        assert!(state.accept_manifest(2, Vec::new()));
-        assert!(state.manifest.is_empty());
+        state.latest_token = 2;
+        assert!(state.accept_latest(2, Ok(None)));
+        assert!(state.manifest().is_empty());
         let file = AnalysisFileV1 {
             csv: "a,b\n1,2\n".to_string(),
             file_name: "traces.csv".to_string(),
             kind: "csv".to_string(),
             path: "analysis/traces.csv".to_string(),
         };
-        assert!(state.accept_manifest(2, vec![file]));
-        assert_eq!(state.manifest.len(), 1);
+        let mut completed = progress("existing", AnalysisStatusV1::Completed, 100.0);
+        completed.result_files.push(file);
+        state.latest_token = 3;
+        assert!(state.accept_latest(3, Ok(Some(completed))));
+        assert_eq!(state.manifest().len(), 1);
     }
 
     #[test]
@@ -754,7 +906,8 @@ mod tests {
     #[test]
     fn changing_the_plot_section_rejects_an_earlier_preview_reply() {
         let mut s = AnalysisState::default();
-        s.manifest = ["results/traces.png", "results/auc.png"]
+        let mut completed = progress("existing", AnalysisStatusV1::Completed, 100.0);
+        completed.result_files = ["results/traces.png", "results/auc.png"]
             .into_iter()
             .map(|path| AnalysisFileV1 {
                 csv: String::new(),
@@ -767,6 +920,7 @@ mod tests {
                 path: path.into(),
             })
             .collect();
+        s.progress = Some(completed.clone());
         assert_eq!(
             s.preview_request(1, false).as_deref(),
             Some("results/traces.png")
@@ -778,6 +932,7 @@ mod tests {
         );
         let preview = || {
             Ok(PlotPreview {
+                publication: Publication(None),
                 width: 1,
                 height: 1,
                 rgba: vec![1, 2, 3, 255],
@@ -787,6 +942,23 @@ mod tests {
         assert!(s.plot.images["results/auc.png"].size.is_none());
         assert!(s.accept_preview(2, preview()));
         assert_eq!(s.plot.images["results/auc.png"].size, Some((1, 1)));
+
+        // A later successful run can reuse the same paths. Neither loaded
+        // pixels nor a late preview from the first run belongs to it.
+        let last_generation = s.plot.generation;
+        s.reset();
+        assert_ne!(s.plot.generation, last_generation);
+        assert!(s.plot.images.is_empty());
+        s.start_token = 3;
+        completed.request_id = "rerun".into();
+        assert!(s.accept_start(3, completed));
+        assert_eq!(
+            s.preview_request(4, false).as_deref(),
+            Some("results/traces.png")
+        );
+        assert!(!s.accept_preview(1, preview()));
+        assert!(s.accept_preview(4, preview()));
+        assert_eq!(pdf::pages(&s).len(), 2);
     }
 
     fn _step() -> StepDetailV1 {

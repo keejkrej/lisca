@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -20,6 +29,7 @@ function fixture() {
     JSON.stringify({
       name: "@napi-rs/cli",
       type: "module",
+      main: "./index.js",
       bin: { napi: "./dist/cli.js", "napi-raw": "./cli.mjs" },
     }),
   );
@@ -73,6 +83,85 @@ test("fails loudly when @napi-rs/cli is not installed", () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a rebuild publishes only the current native binary and declarations", (t) => {
+  const { root, cliDir } = fixture();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pkg = join(root, "packages", "native");
+  const scripts = join(pkg, "scripts");
+  const crate = join(root, "crates", "lisca-napi");
+  mkdirSync(scripts, { recursive: true });
+  mkdirSync(crate, { recursive: true });
+  writeFileSync(join(crate, "Cargo.toml"), "");
+  for (const name of ["build.mjs", "napi-cli.mjs", "verify-artifact.mjs", "artifact.mjs"]) {
+    copyFileSync(new URL(name, import.meta.url), join(scripts, name));
+  }
+  // Only the success marker substitutes for a valid host binary. A broken
+  // addon goes through Node's real loader and must leave the working pair alone.
+  writeFileSync(join(scripts, "macho.mjs"), "export function assertStringTableAligned() {}");
+  writeFileSync(
+    join(pkg, "resolve-library.cjs"),
+    `
+      exports.resolveLibraryPath = () => { throw Error("expected an explicit staging path"); };
+      exports.loadNativeModule = (path) => {
+        if (require("node:fs").readFileSync(path, "utf8") === "new") return {interfaceVersion: () => 2};
+        return require(path);
+      };
+    `,
+  );
+  writeFileSync(
+    join(cliDir, "index.js"),
+    `export { parseTriple } from ${JSON.stringify(import.meta.resolve("@napi-rs/cli"))};`,
+  );
+  writeFileSync(
+    join(cliDir, "dist", "cli.js"),
+    `
+      import { writeFileSync } from "node:fs";
+      import { join } from "node:path";
+      const dir = process.argv[process.argv.indexOf("--output-dir") + 1];
+      const platform = process.platform + "-" + process.arch;
+      const mode = process.env.TEST_BUILD;
+      const target = process.env.TEST_FOREIGN || platform + "-gnu";
+      if (mode !== "no-addon") {
+        writeFileSync(join(dir, "lisca_napi." + target + ".node"), mode);
+      }
+      if (mode !== "no-dts") writeFileSync(join(dir, "binding.d.ts"), mode);
+    `,
+  );
+  const run = (mode, env = {}) =>
+    spawnSync(process.execPath, [join(scripts, "build.mjs")], {
+      cwd: pkg,
+      env: { ...process.env, CARGO_BUILD_TARGET: "", TEST_BUILD: mode, ...env },
+      encoding: "utf8",
+    });
+  const addon = join(pkg, `lisca_napi.${process.platform}-${process.arch}.node`);
+  const declarations = join(pkg, "binding.d.ts");
+  writeFileSync(addon, "old");
+  writeFileSync(declarations, "old");
+  const first = run("new");
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(readFileSync(addon, "utf8"), "new");
+  assert.equal(readFileSync(declarations, "utf8"), "new");
+
+  for (const incomplete of ["no-addon", "no-dts", "unloadable"]) {
+    const result = run(incomplete);
+    assert.notEqual(result.status, 0, incomplete);
+    if (incomplete === "unloadable") assert.match(result.stderr, /ERR_DLOPEN_FAILED/);
+    assert.equal(readFileSync(addon, "utf8"), "new");
+    assert.equal(readFileSync(declarations, "utf8"), "new");
+  }
+
+  // A foreign target keeps its ABI-specific name without passing through
+  // the host loader. The old host addon remains usable.
+  const [target, name] =
+    process.platform === "win32"
+      ? ["aarch64-unknown-linux-gnu", "linux-arm64-gnu"]
+      : ["x86_64-pc-windows-msvc", "win32-x64-msvc"];
+  const cross = run("foreign", { CARGO_BUILD_TARGET: target, TEST_FOREIGN: name });
+  assert.equal(cross.status, 0, cross.stderr);
+  assert.equal(readFileSync(join(pkg, `lisca_napi.${name}.node`), "utf8"), "foreign");
+  assert.equal(readFileSync(addon, "utf8"), "new");
 });
 
 test("macOS release builds skip rustc's in-place strip", () => {

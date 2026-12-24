@@ -236,6 +236,7 @@ fn build_sample_mapping_from_parts_resolved(
     if mapping.is_empty() {
         return Err("assay.json defines no samples".to_string());
     }
+    checked_sample_folders(&mapping)?;
     Ok(mapping)
 }
 
@@ -313,6 +314,26 @@ pub fn sample_pack_dirnames(mapping: &SampleMapping) -> BTreeMap<usize, String> 
             (index, dirname)
         })
         .collect()
+}
+
+/// The pinned assay writers disambiguate one level of collisions. A literal
+/// name like "0_A_B" can still clash with the generated prefix for "A B".
+pub(crate) fn checked_sample_folders(
+    mapping: &SampleMapping,
+) -> Result<BTreeMap<usize, String>, String> {
+    let folders = sample_pack_dirnames(mapping);
+    let mut seen = HashSet::new();
+    for folder in folders.values() {
+        let key = if cfg!(any(windows, target_os = "macos")) {
+            folder.to_lowercase()
+        } else {
+            folder.clone()
+        };
+        if !seen.insert(key) {
+            return Err(format!("Multiple samples would write to results/{folder}. Rename a sample before analyzing."));
+        }
+    }
+    Ok(folders)
 }
 
 pub fn parse_interval_minutes(amount: Option<f64>, unit: Option<&str>) -> Option<f64> {

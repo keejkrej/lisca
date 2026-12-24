@@ -240,7 +240,7 @@ describe.skipIf(!nativeAvailable)("native @lisca/native product integration", ()
     expect(onDisk.name).toBe("Native saved");
   });
 
-  it("publishes a real bbox and runs the real crop runtime", async () => {
+  it("saves and clears Align drift before running the real crop runtime", async () => {
     const grid = {
       enabled: true,
       shape: "rect",
@@ -253,20 +253,39 @@ describe.skipIf(!nativeAvailable)("native @lisca/native product integration", ()
       patternHeight: 1,
       opacity: 0.35,
     };
-    const saved = await handler(
-      new Request("http://localhost/api/align/save", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          workspacePath: workspace,
-          pos: 0,
-          csv: "roi,x,y,w,h\n0,0,0,1,1\n",
-          overwrite: true,
-          alignState: { grid, excludedPatterns: [] },
+    const drift = {
+      referenceTime: 0,
+      interpolation: "linear",
+      keyframes: [{ time: 0, dx: 0, dy: 0 }],
+    };
+    const saveAndReadDrift = async (value: typeof drift | null) => {
+      const saved = await handler(
+        new Request("http://localhost/api/align/save", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            workspacePath: workspace,
+            pos: 0,
+            csv: "roi,x,y,w,h\n0,0,0,1,1\n",
+            overwrite: true,
+            alignState: { grid, excludedPatterns: [], drift: value },
+          }),
         }),
-      }),
-    );
-    expect(saved.status).toBe(200);
+      );
+      expect(saved.status).toBe(200);
+
+      const state = await handler(
+        new Request(
+          `http://localhost/api/align/state?workspace=${encodeURIComponent(workspace)}&pos=0`,
+        ),
+      );
+      expect(state.status).toBe(200);
+      const loaded = (await state.json()) as { readonly pos: number; readonly drift?: unknown };
+      expect(loaded.pos).toBe(0);
+      return loaded.drift;
+    };
+    expect(await saveAndReadDrift(drift)).toEqual(drift);
+    expect(await saveAndReadDrift(null)).toBeUndefined();
 
     const positions = await handler(
       new Request(
@@ -274,14 +293,6 @@ describe.skipIf(!nativeAvailable)("native @lisca/native product integration", ()
       ),
     );
     expect(await positions.json()).toEqual([0]);
-
-    const state = await handler(
-      new Request(
-        `http://localhost/api/align/state?workspace=${encodeURIComponent(workspace)}&pos=0`,
-      ),
-    );
-    expect(state.status).toBe(200);
-    expect(((await state.json()) as { readonly pos: number }).pos).toBe(0);
 
     const inspected = await handler(
       new Request("http://localhost/api/crop/inspect", {

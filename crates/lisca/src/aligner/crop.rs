@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeSet, VecDeque},
     fs,
     fs::File,
-    io::{self, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering as AtomicOrdering},
@@ -34,6 +34,79 @@ const FD_HEADROOM: u64 = 256;
 const MIN_FD_BUDGET: u64 = 64;
 const UNBOUNDED_FD_BUDGET: u64 = 1 << 20;
 const CROP_WORKERS_ENV: &str = "LISCA_CROP_WORKERS";
+
+// Keep a stable file across releases of the lock. Unlinking it would let
+// another window open a different inode while the first still holds a lock.
+fn crop_analysis_lock(workspace: &Path) -> Result<File, String> {
+    open_lock_file(&workspace.join(".lisca-crop-analysis.lock"))
+}
+
+fn open_lock_file(path: &Path) -> Result<File, String> {
+    let open_error = |error| map_io_error(&format!("opening {}", path.display()), error);
+    match File::create_new(path) {
+        Ok(file) => Ok(file),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let metadata = path.symlink_metadata().map_err(open_error)?;
+            if !metadata.is_file() || metadata.len() != 0 {
+                return Err(format!(
+                    "Expected an empty regular lock file at {}",
+                    path.display()
+                ));
+            }
+            File::options()
+                .read(true)
+                .write(true)
+                .open(path)
+                .map_err(open_error)
+        }
+        Err(error) => Err(open_error(error)),
+    }
+}
+
+fn lock_position(workspace: &Path, pos: u32) -> Result<File, String> {
+    let locks = workspace.join(".lisca-crop-locks");
+    fs::create_dir_all(&locks).map_err(|error| map_io_error("creating crop locks", error))?;
+    if !locks
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_dir())
+    {
+        return Err(format!("Expected a directory at {}", locks.display()));
+    }
+    let file = open_lock_file(&locks.join(lisca_workspace::pos_name(pos)))?;
+    file.try_lock().map_err(|error| match error {
+        fs::TryLockError::WouldBlock => {
+            format!("Pos{pos} is already being cropped in another window. Retry after it finishes.")
+        }
+        fs::TryLockError::Error(error) => map_io_error("locking the crop position", error),
+    })?;
+    Ok(file)
+}
+
+/// Hold this handle for the entire analysis, including mask and result writes.
+/// Separate application windows do not share the runtime's workspace permit.
+pub fn lock_analysis_workspace(workspace: &Path) -> Result<File, String> {
+    let file = crop_analysis_lock(workspace)?;
+    file.try_lock().map_err(|error| match error {
+        fs::TryLockError::WouldBlock => {
+            "Analysis or crop publication is already running in another window. Try again when it finishes.".to_string()
+        }
+        fs::TryLockError::Error(error) => map_io_error("locking the workspace for analysis", error),
+    })?;
+    Ok(file)
+}
+
+// Separate positions may publish concurrently. No analysis may bind masks to
+// the old pixels between the final dependency check and the directory swap.
+fn lock_crop_publish(workspace: &Path) -> Result<File, String> {
+    let file = crop_analysis_lock(workspace)?;
+    file.try_lock_shared().map_err(|error| match error {
+        fs::TryLockError::WouldBlock => {
+            "Cannot publish crops while analysis is running in another window. Retry after it finishes.".to_string()
+        }
+        fs::TryLockError::Error(error) => map_io_error("locking the workspace for crop", error),
+    })?;
+    Ok(file)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CropPositionOutput {
@@ -200,6 +273,7 @@ where
             }
         }
     }
+    preflight_crop_replacements(&request.workspace_path, &scan, &positions)?;
 
     let fd_budget = crop_fd_budget(None);
     let max_roi_count = position_bboxes
@@ -636,6 +710,168 @@ where
     Ok(())
 }
 
+fn contains_saved_files(path: &Path) -> io::Result<bool> {
+    let entries = match fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        // Clearing the last manual annotation leaves an empty RoiN folder.
+        if !entry.file_type()?.is_dir() || contains_saved_files(&entry.path())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn protected_crop(workspace: &Path, pos: u32) -> Result<Option<String>, String> {
+    for relative in [
+        format!("mask/Pos{pos}"),
+        format!("annotations/roi/Pos{pos}"),
+    ] {
+        if contains_saved_files(&workspace.join(&relative))
+            .map_err(|error| map_io_error(&format!("checking {relative}"), error))?
+        {
+            return Ok(Some(format!(
+                "Cannot change roi/Pos{pos} because saved masks or annotations in {relative} may no longer match. Keep this workspace and save the changed crops in a new workspace."
+            )));
+        }
+    }
+    if crate::analysis::excluded_rois::load(workspace)?
+        .excluded
+        .iter()
+        .any(|entry| entry.pos == pos)
+    {
+        return Ok(Some(format!(
+            "Cannot change roi/Pos{pos} because analysis/excluded-rois.json identifies cells by ROI number. Keep the saved exclusions and crop in a new workspace."
+        )));
+    }
+    let target = lisca_workspace::roi_pos_dir(workspace, pos);
+    if let Some(name) = ancillary_crop_file(&target)
+        .map_err(|error| map_io_error(&format!("checking {}", target.display()), error))?
+    {
+        return Ok(Some(format!(
+            "Cannot replace roi/Pos{pos} without removing roi/Pos{pos}/{name}. Preserve that file in this workspace and crop in a new workspace."
+        )));
+    }
+    Ok(None)
+}
+
+// Only files listed in the previous crop index belong to the crop writer.
+fn ancillary_crop_file(target: &Path) -> io::Result<Option<String>> {
+    let entries = match fs::read_dir(target) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let index = target.join(lisca_workspace::INDEX_JSON);
+    let mut generated = BTreeSet::new();
+    if index
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_file())
+    {
+        if let Ok(previous) = serde_json::from_slice::<RoiIndexFile>(&fs::read(index)?) {
+            generated.insert(lisca_workspace::INDEX_JSON.to_string());
+            for entry in previous.rois {
+                if entry.file_name == lisca_workspace::roi_tiff_name(entry.roi) {
+                    generated.insert(entry.file_name);
+                }
+            }
+        }
+    }
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !entry.file_type()?.is_file() || !generated.contains(&name) {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
+fn matching_file_size(path: &Path, size: u64) -> Result<bool, String> {
+    match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() => Ok(metadata.len() == size),
+        Ok(_) => Err(format!(
+            "Expected a regular crop file at {}",
+            path.display()
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(map_io_error(&format!("checking {}", path.display()), error)),
+    }
+}
+
+fn index_matches(target: &Path, expected: &[u8]) -> Result<bool, String> {
+    let path = target.join(lisca_workspace::INDEX_JSON);
+    if !matching_file_size(&path, expected.len() as u64)? {
+        return Ok(false);
+    }
+    let bytes = fs::read(&path)
+        .map_err(|error| map_io_error(&format!("reading {}", path.display()), error))?;
+    Ok(bytes == expected)
+}
+
+/// Reject detectable conflicts across the whole selection before any position
+/// starts. The index includes the grid and frame axes, but drift and source
+/// pixel changes still need comparison at publication.
+pub fn preflight_crop_replacements(
+    workspace_path: &str,
+    scan: &WorkspaceScan,
+    positions: &[u32],
+) -> Result<(), String> {
+    for &pos in positions {
+        let Some(conflict) = protected_crop(Path::new(workspace_path), pos)? else {
+            continue;
+        };
+        let bboxes = parse_bbox_csv(&bbox_csv_path(workspace_path, pos))?;
+        if !bboxes.is_empty()
+            && !index_matches(
+                &roi_pos_dir_path(workspace_path, pos),
+                &roi_index_bytes(pos, &bboxes, scan)?,
+            )?
+        {
+            return Err(conflict);
+        }
+    }
+    Ok(())
+}
+
+fn matching_stacks(
+    target: &Path,
+    staged: &Path,
+    bboxes: &[RoiBbox],
+    is_cancelled: &impl Fn() -> bool,
+) -> Result<bool, CropPositionError> {
+    let mut previous = vec![0; 64 * 1024];
+    let mut proposed = vec![0; previous.len()];
+    for bbox in bboxes {
+        let name = lisca_workspace::roi_tiff_name(bbox.roi);
+        let path = target.join(&name);
+        let context = |error| map_io_error(&format!("comparing {}", path.display()), error);
+        let mut new = File::open(staged.join(&name)).map_err(context)?;
+        let mut remaining = new.metadata().map_err(context)?.len();
+        if !matching_file_size(&path, remaining)? {
+            return Ok(false);
+        }
+        let mut old = File::open(&path).map_err(context)?;
+        while remaining > 0 {
+            if is_cancelled() {
+                return Err(CropPositionError::Cancelled);
+            }
+            let count = remaining.min(previous.len() as u64) as usize;
+            old.read_exact(&mut previous[..count]).map_err(context)?;
+            new.read_exact(&mut proposed[..count]).map_err(context)?;
+            if previous[..count] != proposed[..count] {
+                return Ok(false);
+            }
+            remaining -= count as u64;
+        }
+    }
+    Ok(true)
+}
+
 fn crop_position_atomic<F, P, L>(
     request: &CropRoiRequest,
     scan: &WorkspaceScan,
@@ -653,6 +889,8 @@ where
     if is_cancelled() {
         return Err(CropPositionError::Cancelled);
     }
+    let workspace = Path::new(&request.workspace_path);
+    let _position = lock_position(workspace, pos)?;
     let loaded = load_align_state(&request.workspace_path, pos)?;
     source.drift = loaded.and_then(|state| state.drift);
 
@@ -682,10 +920,41 @@ where
         source,
     )?;
 
-    write_roi_index(pos, roi_index_entries(bboxes), scan, &staging_dir)?;
+    let index = roi_index_bytes(pos, bboxes, scan)?;
+    let path = staging_dir.join(lisca_workspace::INDEX_JSON);
+    super::fs_retry::retry_io(|| fs::write(&path, &index))
+        .map_err(|error| map_io_error(&format!("writing {}", path.display()), error))?;
     if is_cancelled() {
         return Err(CropPositionError::Cancelled);
     }
+    let _publication = lock_crop_publish(workspace)?;
+    let latest = parse_bbox_csv(&bbox_csv_path(&request.workspace_path, pos))?;
+    let drift = load_align_state(&request.workspace_path, pos)?.and_then(|state| state.drift);
+    if roi_index_bytes(pos, &latest, scan)? != index
+        || scan
+            .times
+            .iter()
+            .copied()
+            .chain([0])
+            .any(|time| crop_shift(drift.as_ref(), time) != crop_shift(source.drift.as_ref(), time))
+    {
+        return Err(CropPositionError::Failed(format!(
+            "Pos{pos} alignment changed during cropping. Retry with the saved alignment."
+        )));
+    }
+    if index_matches(&target_dir, &index)?
+        && matching_stacks(&target_dir, &staging_dir, bboxes, is_cancelled)?
+    {
+        // Exact repeats keep the published stack and any ancillary files.
+        return Ok(());
+    }
+    if let Some(conflict) = protected_crop(workspace, pos)? {
+        return Err(CropPositionError::Failed(conflict));
+    }
+    if is_cancelled() {
+        return Err(CropPositionError::Cancelled);
+    }
+    crate::analysis::invalidate_analysis(workspace)?;
     publish_staged_directory(&staging_dir, &target_dir, request.overwrite)?;
     staging.disarm();
     Ok(())
@@ -1055,12 +1324,7 @@ fn roi_index_entries(bboxes: &[RoiBbox]) -> Vec<RoiIndexEntry> {
         .collect()
 }
 
-fn write_roi_index(
-    pos: u32,
-    entries: Vec<RoiIndexEntry>,
-    scan: &WorkspaceScan,
-    output_dir: &Path,
-) -> Result<(), String> {
+fn roi_index_bytes(pos: u32, bboxes: &[RoiBbox], scan: &WorkspaceScan) -> Result<Vec<u8>, String> {
     use crate::domain::RoiIndexFileAxisOrder;
 
     let time_indices = if scan.times.is_empty() {
@@ -1075,12 +1339,9 @@ fn write_roi_index(
         channel_count: scan.channels.len().max(1) as u32,
         z_count: scan.z_slices.len().max(1) as u32,
         time_indices,
-        rois: entries,
+        rois: roi_index_entries(bboxes),
     };
-    let bytes = serde_json::to_vec_pretty(&index).map_err(|error| error.to_string())?;
-    let path = output_dir.join(lisca_workspace::INDEX_JSON);
-    super::fs_retry::retry_io(|| fs::write(&path, &bytes))
-        .map_err(|error| map_io_error(&format!("writing {}", path.display()), error))
+    serde_json::to_vec_pretty(&index).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -1407,6 +1668,264 @@ mod tests {
             fs::read_to_string(published.join("sentinel")).expect("previous output retained"),
             "previous"
         );
+        assert!(staging_entries(&request).is_empty());
+    }
+
+    #[test]
+    #[cfg(feature = "app")]
+    fn saved_masks_block_shifted_same_id_crops_but_allow_exact_repeats() {
+        use crate::analysis::{
+            assays::transfection::{run_segment, SegmentOptions},
+            sample::{SampleAnalysis, SampleMapping},
+        };
+        let (root, request, scan) = fixture(1);
+        let workspace = Path::new(&request.workspace_path);
+        let bbox = workspace.join("bbox/Pos1.csv");
+        GrayImage::from_fn(64, 32, |x, y| {
+            Luma([if (10..22).contains(&x) && (10..22).contains(&y) {
+                200
+            } else {
+                20
+            }])
+        })
+        .save(root.path().join("source/Pos1/img_0_0_0.png"))
+        .unwrap();
+        fs::write(&bbox, "roi,x,y,w,h\n1,0,0,32,32\n").unwrap();
+        let crop = || crop_roi_position(&request, &scan, 1, || false);
+        crop().unwrap();
+        let mapping = SampleMapping(vec![SampleAnalysis {
+            name: "fixture".into(),
+            positions: vec![1],
+            signal: vec![0],
+            segmentation: 0,
+        }]);
+        run_segment(
+            workspace,
+            &mapping,
+            &SegmentOptions {
+                jobs: 1,
+                ..SegmentOptions::default()
+            },
+        )
+        .unwrap();
+        let mask = workspace.join("mask/Pos1/Roi1.tif");
+        let tiff = workspace.join("roi/Pos1/Roi1.tif");
+        let index = workspace.join("roi/Pos1/index.json");
+        let previous = [mask, tiff, index].map(|path| {
+            let bytes = fs::read(&path).unwrap();
+            (path, bytes)
+        });
+        let note = workspace.join("roi/Pos1/notes.txt");
+        fs::write(&note, "retain").unwrap();
+        crop().expect("exact repeat");
+
+        fs::write(&bbox, "roi,x,y,w,h\n1,32,0,32,32\n").unwrap();
+        let error = crop().expect_err("saved masks would describe another region");
+        assert!(matches!(error, CropPositionError::Failed(message)
+            if message.contains("mask/Pos1") && message.contains("new workspace")));
+        for (path, bytes) in previous {
+            assert_eq!(fs::read(path).unwrap(), bytes);
+        }
+        assert_eq!(fs::read_to_string(note).unwrap(), "retain");
+        assert!(staging_entries(&request).is_empty());
+    }
+
+    #[test]
+    fn saved_annotations_block_changed_pixels_even_with_the_same_index() {
+        let (root, request, scan) = fixture(1);
+        let workspace = Path::new(&request.workspace_path);
+        let crop = || crop_roi_position(&request, &scan, 1, || false);
+        crop().unwrap();
+        let tiff = workspace.join("roi/Pos1/Roi1.tif");
+        let old_pixels = fs::read(&tiff).unwrap();
+        let annotations = workspace.join("annotations/roi/Pos1/Roi1");
+        fs::create_dir_all(&annotations).unwrap();
+        let mask = annotations.join("C0_T0_Z0.png");
+        GrayImage::from_pixel(2, 2, Luma([255]))
+            .save(&mask)
+            .unwrap();
+        let old_mask = fs::read(&mask).unwrap();
+        let labels = annotations.join("C0_T0_Z0.json");
+        fs::write(&labels, r#"{"classificationLabelId":"Single"}"#).unwrap();
+        GrayImage::from_pixel(4, 4, Luma([99]))
+            .save(root.path().join("source/Pos1/img_0_0_0.png"))
+            .unwrap();
+        let error = crop().expect_err("saved annotations would describe different pixels");
+        assert!(matches!(error, CropPositionError::Failed(message)
+            if message.contains("annotations/roi/Pos1") && message.contains("new workspace")));
+        assert_eq!(fs::read(tiff).unwrap(), old_pixels);
+        assert_eq!(fs::read(mask).unwrap(), old_mask);
+        assert_eq!(
+            fs::read_to_string(labels).unwrap(),
+            r#"{"classificationLabelId":"Single"}"#
+        );
+        assert!(staging_entries(&request).is_empty());
+    }
+
+    #[test]
+    fn existing_orphan_masks_block_a_first_crop_even_without_overwrite() {
+        let (_root, mut request, scan) = fixture(1);
+        request.overwrite = false;
+        let workspace = Path::new(&request.workspace_path);
+        fs::create_dir_all(workspace.join("mask/Pos1")).unwrap();
+        let mask = workspace.join("mask/Pos1/Roi1.tif");
+        fs::write(&mask, "orphan mask").unwrap();
+        let error = crop_roi_position(&request, &scan, 1, || false).expect_err("orphaned mask");
+        assert!(
+            matches!(error, CropPositionError::Failed(message) if message.contains("mask/Pos1"))
+        );
+        assert!(!workspace.join("roi/Pos1").exists());
+        assert_eq!(fs::read_to_string(mask).unwrap(), "orphan mask");
+        assert!(staging_entries(&request).is_empty());
+    }
+
+    #[test]
+    fn preflight_preserves_other_positions_if_the_grid_changed_under_saved_masks() {
+        let (_root, request, scan) = fixture(2);
+        let workspace = Path::new(&request.workspace_path);
+        let crop = || crop_roi(request.clone(), &AtomicBool::new(false), |_| {});
+        crop().unwrap();
+        let index = workspace.join("roi/Pos1/index.json");
+        let first = fs::read(&index).unwrap();
+        for pos in [1, 2] {
+            fs::write(
+                workspace.join(format!("bbox/Pos{pos}.csv")),
+                "roi,x,y,w,h\n1,1,1,2,2\n",
+            )
+            .unwrap();
+        }
+        fs::create_dir_all(workspace.join("mask/Pos2")).unwrap();
+        fs::write(workspace.join("mask/Pos2/Roi1.tif"), "saved mask").unwrap();
+        assert!(crop()
+            .expect_err("shifted grid with identical pixels")
+            .contains("mask/Pos2"));
+        assert_eq!(fs::read(&index).unwrap(), first);
+        fs::create_dir_all(workspace.join("mask/Pos1")).unwrap();
+        fs::create_dir_all(workspace.join("annotations/roi/Pos1/Roi1")).unwrap();
+        fs::write(workspace.join("annotations/labels.json"), "[]").unwrap();
+        crop_roi_position(&request, &scan, 1, || false)
+            .expect("other positions and empty folders should not block an overwrite");
+        assert_ne!(fs::read(index).unwrap(), first);
+    }
+
+    #[test]
+    fn analysis_lock_blocks_crop_publication_across_hosts() {
+        let (_root, request, scan) = fixture(1);
+        let workspace = Path::new(&request.workspace_path);
+        let running = lock_analysis_workspace(workspace).unwrap();
+        let error = crop_roi_position(&request, &scan, 1, || false).expect_err("analysis active");
+        assert!(
+            matches!(error, CropPositionError::Failed(message) if message.contains("analysis"))
+        );
+        assert!(!workspace.join("roi/Pos1").exists());
+        assert!(staging_entries(&request).is_empty());
+        drop(running);
+        crop_roi_position(&request, &scan, 1, || false).expect("analysis finished");
+        let _first = lock_crop_publish(workspace).unwrap();
+        let _second = lock_crop_publish(workspace).expect("independent crop workers");
+        assert!(lock_analysis_workspace(workspace).is_err());
+    }
+
+    #[test]
+    fn two_windows_cannot_stage_the_same_position_at_once() {
+        let (_root, request, scan) = fixture(2);
+        let workspace = Path::new(&request.workspace_path);
+        let first = lock_position(workspace, 1).unwrap();
+        let crop = |pos| crop_roi_position(&request, &scan, pos, || false);
+        let error = crop(1).expect_err("position busy");
+        assert!(
+            matches!(error, CropPositionError::Failed(message) if message.contains("Pos1 is already"))
+        );
+        assert!(!workspace.join("roi/Pos1").exists());
+        crop(2).expect("a different position may still publish");
+        drop(first);
+        crop(1).expect("retry after the first window releases the position");
+    }
+
+    #[test]
+    fn crop_lock_never_truncates_or_follows_unrelated_files() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(".lisca-crop-analysis.lock");
+        fs::write(&path, "unrelated").unwrap();
+        assert!(lock_crop_publish(root.path()).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "unrelated");
+        #[cfg(unix)]
+        {
+            let other = tempfile::tempdir().unwrap();
+            let empty = root.path().join("unrelated");
+            fs::write(&empty, "").unwrap();
+            std::os::unix::fs::symlink(empty, other.path().join(".lisca-crop-analysis.lock"))
+                .unwrap();
+            assert!(lock_analysis_workspace(other.path()).is_err());
+        }
+    }
+
+    #[test]
+    fn only_a_changed_unmasked_crop_invalidates_existing_results() {
+        let (_root, request, scan) = fixture(1);
+        let workspace = Path::new(&request.workspace_path);
+        let crop = || crop_roi_position(&request, &scan, 1, || false).unwrap();
+        crop();
+        fs::create_dir_all(workspace.join("analysis/Pos1")).unwrap();
+        let output = workspace.join("analysis/Pos1/ch1.csv");
+        fs::write(&output, "old traces").unwrap();
+        crop();
+        assert!(!crate::analysis::analysis_incomplete(workspace).unwrap());
+        fs::write(workspace.join("bbox/Pos1.csv"), "roi,x,y,w,h\n1,1,1,2,2\n").unwrap();
+        crop();
+        assert!(crate::analysis::analysis_incomplete(workspace).unwrap());
+        assert_eq!(fs::read_to_string(output).unwrap(), "old traces");
+    }
+
+    #[test]
+    fn new_position_invalidates_existing_results_even_in_crop_only_builds() {
+        let (_root, request, scan) = fixture(2);
+        let workspace = Path::new(&request.workspace_path);
+        crop_roi_position(&request, &scan, 1, || false).unwrap();
+        fs::create_dir_all(workspace.join("analysis/Pos1")).unwrap();
+        fs::write(workspace.join("analysis/Pos1/ch1.csv"), "old traces").unwrap();
+        crop_roi_position(&request, &scan, 2, || false).unwrap();
+        assert!(crate::analysis::analysis_incomplete(workspace).unwrap());
+    }
+
+    #[test]
+    fn changes_preserve_exclusions_and_ancillary_files_per_position() {
+        for path in ["analysis/excluded-rois.json", "roi/Pos1/notes.txt"] {
+            let (_root, request, scan) = fixture(2);
+            let workspace = Path::new(&request.workspace_path);
+            let crop = |pos| crop_roi_position(&request, &scan, pos, || false);
+            crop(1).unwrap();
+            let saved = workspace.join(path);
+            fs::create_dir_all(saved.parent().unwrap()).unwrap();
+            let content = r#"{"version":1,"excluded":[{"sample":"A","pos":1,"roi":1}]}"#;
+            fs::write(&saved, content).unwrap();
+            crop(1).expect("exact repeated crop");
+            crop(2).expect("unrelated position");
+            fs::write(workspace.join("bbox/Pos1.csv"), "roi,x,y,w,h\n1,1,1,2,2\n").unwrap();
+            let error = crop(1).expect_err("saved material would be orphaned or deleted");
+            assert!(matches!(error, CropPositionError::Failed(message) if message.contains(path)));
+            assert_eq!(fs::read_to_string(saved).unwrap(), content);
+        }
+    }
+
+    #[test]
+    fn changing_alignment_while_cropping_does_not_publish_stale_pixels() {
+        let (_root, request, scan) = fixture(1);
+        let workspace = Path::new(&request.workspace_path);
+        let error = crop_roi_position_with_progress(
+            &request,
+            &scan,
+            1,
+            || false,
+            |_| {
+                fs::write(workspace.join("bbox/Pos1.csv"), "roi,x,y,w,h\n1,1,1,2,2\n").unwrap();
+            },
+        )
+        .expect_err("changed bbox");
+        assert!(
+            matches!(error, CropPositionError::Failed(message) if message.contains("alignment changed"))
+        );
+        assert!(!workspace.join("roi/Pos1").exists());
         assert!(staging_entries(&request).is_empty());
     }
 

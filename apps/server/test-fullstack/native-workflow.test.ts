@@ -12,7 +12,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
+import { FetchHttpClient } from "effect/http";
+import {
+  FullstackApi,
+  TRACE_PREVIEW_BYTES,
+  layerFullstackHttp,
+  type ExcludedRoisDocument,
+} from "../src/fullstack/shared";
 
 import {
   layerNativeApi,
@@ -140,8 +147,8 @@ describe.skipIf(!nativeAvailable)("complete controlled native crop + analysis", 
           workspace: { path: workspace },
           interval: { value: 10, unit: "minute" },
           samples: [
-            { name: "Pos1", positions: "0" },
-            { name: "Pos2", positions: "1" },
+            { name: "Sample A", positions: "0" },
+            { name: "Sample/A", positions: "1" },
           ],
           analysis: {
             skipSegment: true,
@@ -184,7 +191,7 @@ describe.skipIf(!nativeAvailable)("complete controlled native crop + analysis", 
           body: JSON.stringify({
             workspacePath: workspace,
             pos,
-            csv: "roi,x,y,w,h\n0,0,0,32,32\n",
+            csv: "roi,x,y,w,h\n0,0,0,16,32\n1,16,0,16,32\n",
             overwrite: true,
             alignState: { grid, excludedPatterns: [] },
           }),
@@ -239,6 +246,58 @@ describe.skipIf(!nativeAvailable)("complete controlled native crop + analysis", 
       await Bun.sleep(50);
     }
 
+    // Both names map to Sample_A. Save the first plot's disambiguated
+    // folder, then reopen the host so the check depends on real persistence.
+    const exclusions: ExcludedRoisDocument = {
+      version: 1,
+      excluded: [{ sample: "0_Sample_A", pos: 1, roi: 0 }],
+    };
+    const endpoint = "http://localhost/api/analysis/excluded-rois";
+    const empty: ExcludedRoisDocument = { version: 1, excluded: [] };
+    const wrongOwner: ExcludedRoisDocument = {
+      version: 1,
+      excluded: [{ sample: "0_Sample_A", pos: 2, roi: 0 }],
+    };
+    const updateExclusions = (document: ExcludedRoisDocument, expected: ExcludedRoisDocument) =>
+      handler(
+        request(endpoint, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ workspacePath: workspace, document, expected }),
+        }),
+      );
+    // No publication exists yet. The host must resolve stored indices through
+    // the original source catalog, including the two colliding folder names.
+    const rejected = await updateExclusions(wrongOwner, empty);
+    expect(rejected.status).toBe(422);
+    expect(await rejected.text()).toContain("does not belong exclusively");
+    expect(existsSync(join(workspace, "analysis", "excluded-rois.json"))).toBe(false);
+    const saved = await handler(
+      request(endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ workspacePath: workspace, document: exclusions }),
+      }),
+    );
+    expect(saved.status).toBe(200);
+    await dispose();
+    const reopened = await Effect.runPromise(makeHandler(layerNativeApi));
+    handler = (incoming) => reopened.handler(incoming);
+    dispose = reopened.dispose;
+    const other = mkdtempSync(join(root, "independent-"));
+    await Promise.all(
+      (
+        [
+          [workspace, exclusions],
+          [other, { version: 1, excluded: [] }],
+        ] as const
+      ).map(async ([path, expected]) => {
+        const read = await handler(request(`${endpoint}?workspace=${encodeURIComponent(path)}`));
+        expect(read.status).toBe(200);
+        expect(await read.json()).toEqual(expected);
+      }),
+    );
+
     const analysisRequestId = `workflow-analysis-${Date.now()}`;
     const analysis = await handler(
       request("http://localhost/api/analysis/start", {
@@ -273,6 +332,23 @@ describe.skipIf(!nativeAvailable)("complete controlled native crop + analysis", 
       console.log("ANALYSIS_FIXTURE_TERMINAL", status, stage, error ?? "");
     expect(status).toBe("completed");
 
+    const traceRois = (pos: number) => {
+      const [header, ...rows] = readFileSync(
+        join(workspace, "analysis", `Pos${pos}`, "ch1.csv"),
+        "utf8",
+      )
+        .trim()
+        .split(/\r?\n/);
+      const column = header!.split(",").indexOf("roi");
+      expect(column).toBeGreaterThanOrEqual(0);
+      return rows.map((row) => Number(row.split(",")[column])).toSorted();
+    };
+    expect(traceRois(1)).toEqual(Array(TIMES).fill(1));
+    expect(traceRois(2)).toEqual([...Array(TIMES).fill(0), ...Array(TIMES).fill(1)]);
+    for (const folder of ["0_Sample_A", "1_Sample_A"]) {
+      expect(existsSync(join(workspace, "results", folder, "traces.png"))).toBe(true);
+    }
+
     const manifest = await handler(
       request(`http://localhost/api/analysis/manifest?workspace=${encodeURIComponent(workspace)}`),
     );
@@ -295,10 +371,37 @@ describe.skipIf(!nativeAvailable)("complete controlled native crop + analysis", 
     const downloadUrl = new URL("http://localhost/api/files");
     downloadUrl.searchParams.set("workspace", workspace);
     downloadUrl.searchParams.set("path", result!.path);
+    downloadUrl.searchParams.set("run", analysisRequestId);
     const download = await handler(request(downloadUrl.toString()));
     expect(download.status).toBe(200);
+    expect(download.headers.get("cache-control")).toBe("no-store");
     const downloaded = new Uint8Array(await download.arrayBuffer());
     expect(downloaded).toEqual(new Uint8Array(readFileSync(result!.path)));
+    downloadUrl.searchParams.set("run", "previous-attempt");
+    expect((await handler(request(downloadUrl.toString()))).status).toBe(409);
+
+    const trace = join(workspace, "analysis", "Pos1", "ch1.csv");
+    const inspected = new URL(downloadUrl);
+    inspected.searchParams.set("path", trace);
+    inspected.searchParams.set("inspect", "trace");
+    expect((await handler(request(inspected.toString()))).status).toBe(409);
+    inspected.searchParams.delete("run");
+    expect((await handler(request(inspected.toString()))).status).toBe(409);
+    inspected.searchParams.set("run", analysisRequestId);
+    const original = readFileSync(trace);
+    const preview = await handler(request(inspected.toString()));
+    expect(preview.status).toBe(200);
+    expect(await preview.text()).toEqual(original.toString());
+    try {
+      writeFileSync(trace, new Uint8Array(TRACE_PREVIEW_BYTES + 1));
+      expect((await handler(request(inspected.toString()))).status).toBe(413);
+      inspected.searchParams.delete("inspect");
+      const full = await handler(request(inspected.toString()));
+      expect(full.status).toBe(200);
+      expect((await full.arrayBuffer()).byteLength).toBe(TRACE_PREVIEW_BYTES + 1);
+    } finally {
+      writeFileSync(trace, original);
+    }
 
     const outsideUrl = new URL("http://localhost/api/files");
     outsideUrl.searchParams.set("workspace", workspace);
@@ -311,6 +414,41 @@ describe.skipIf(!nativeAvailable)("complete controlled native crop + analysis", 
     const taskList = (await tasks.json()) as ReadonlyArray<{ readonly status: string }>;
     expect(taskList.some((task) => task.status === "completed")).toBe(true);
     expect(readdirSync(join(workspace, "results")).length).toBeGreaterThan(0);
+
+    const snapshot = await handler(
+      request(endpoint + "?workspace=" + encodeURIComponent(workspace)),
+    );
+    expect(await snapshot.json()).toEqual(exclusions);
+    const invalid = await updateExclusions(wrongOwner, exclusions);
+    expect(invalid.status).toBe(422);
+    expect(await invalid.text()).toContain("does not belong exclusively");
+    const concurrent = await updateExclusions(empty, empty);
+    expect(concurrent.status).toBe(422);
+    expect(await concurrent.text()).toContain("Reload");
+    expect(
+      JSON.parse(readFileSync(join(workspace, "analysis", "excluded-rois.json"), "utf8")),
+    ).toEqual(exclusions);
+    const host = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
+    try {
+      const http = layerFullstackHttp("http://127.0.0.1:" + host.port).pipe(
+        Layer.provide(FetchHttpClient.layer),
+      );
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const api = yield* FullstackApi;
+          const prior = yield* api.readExcludedRois(workspace);
+          const first = yield* api.saveExcludedRois(workspace, empty, prior);
+          expect(first).toEqual(empty);
+          const stale = yield* api.saveExcludedRois(workspace, exclusions, prior).pipe(Effect.flip);
+          expect(stale.reason).toContain("Reload");
+        }).pipe(Effect.provide(http)),
+      );
+    } finally {
+      host.stop(true);
+    }
+    expect(
+      JSON.parse(readFileSync(join(workspace, "analysis", "excluded-rois.json"), "utf8")),
+    ).toEqual(empty);
   }, 60000);
 });
 
