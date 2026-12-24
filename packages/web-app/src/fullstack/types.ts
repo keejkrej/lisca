@@ -421,8 +421,7 @@ export interface CropRequest {
   readonly workspacePath: string;
 }
 
-/** Optional bounded CSV reads for the selected trace. Downloads retain their full size. */
-export const TRACE_PREVIEW_BYTES = 4 * 1024 * 1024;
+export { TRACE_PREVIEW_BYTES } from "@lisca/client/trace-table";
 
 export interface AnalysisFile {
   readonly kind: string;

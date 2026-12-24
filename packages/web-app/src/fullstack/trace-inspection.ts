@@ -1,5 +1,7 @@
 import { inferResultAssayKind } from "@lisca/analysis";
-import { analysisFileUrl } from "./analysis-commands";
+import { TRACE_PREVIEW_LIMIT } from "@lisca/client/trace-table";
+import { Effect } from "effect";
+import { FullstackApi } from "./api";
 import {
   parseCropIndex,
   sampleOwnsPosition,
@@ -105,14 +107,11 @@ export const MAX_FRAMES = 4096;
 const MAX_ROWS = 150_000;
 const LIMIT =
   "This table exceeds the inspector limit. Open Result files in Expert mode for the full CSV.";
-const BYTE_LIMIT =
-  "This table exceeds the 4 MiB inspector limit. Open Result files in Expert mode for the full CSV.";
 const INVALID =
   "The published table is incomplete or inconsistent. Open Result files in Expert mode to check the original CSV.";
-const CHANGED = "Analysis changed. Refresh the results before inspecting this frame.";
 
 function* lines(text: string) {
-  if (text.length > TRACE_PREVIEW_BYTES) throw new Error(BYTE_LIMIT);
+  if (text.length > TRACE_PREVIEW_BYTES) throw new Error(TRACE_PREVIEW_LIMIT);
   let start = 0;
   let count = 0;
   while (start < text.length) {
@@ -206,57 +205,35 @@ export function parseTraceFit(
   return match ?? { status: "missing" };
 }
 
-async function readTable(workspace: string, run: string, path: string, signal: AbortSignal) {
-  const response = await fetch(analysisFileUrl(workspace, path, run) + "&inspect=trace", {
-    signal,
-    cache: "no-store",
-    redirect: "error",
-  });
-  if (response.status === 409) throw new Error(CHANGED);
-  if (response.status === 413) throw new Error(BYTE_LIMIT);
-  if (response.status !== 200 || !response.body)
-    throw new Error("Could not read the published CSV. Refresh the results.");
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let bytes = 0;
-  let text = "";
-  try {
-    if (Number(response.headers.get("content-length")) > TRACE_PREVIEW_BYTES)
-      throw new Error(BYTE_LIMIT);
-    while (true) {
-      // Read successively so a host that ignores the cap cannot grow the buffer.
-      // eslint-disable-next-line no-await-in-loop
-      const { done, value } = await reader.read();
-      if (done) return text + decoder.decode();
-      bytes += value.byteLength;
-      if (bytes > TRACE_PREVIEW_BYTES) throw new Error(BYTE_LIMIT);
-      text += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined);
-  }
-}
+const parseError = (cause: unknown) =>
+  cause instanceof Error ? cause.message : "The published trace could not be read.";
 
-export async function readTrace(
-  selected: {
-    readonly workspace: string;
-    readonly run: string;
-    readonly roi: number;
-    readonly channel: number;
-    readonly path: string;
-    readonly fit: string | null;
-    readonly multi: boolean;
-    readonly times: readonly number[];
-  },
-  signal: AbortSignal,
-): Promise<TraceResult> {
+export function readTrace(selected: {
+  readonly workspace: string;
+  readonly run: string;
+  readonly roi: number;
+  readonly channel: number;
+  readonly path: string;
+  readonly fit: string | null;
+  readonly multi: boolean;
+  readonly times: readonly number[];
+}) {
   const { workspace, run, roi, channel, path, fit, multi, times } = selected;
-  const points = parseMeasurements(await readTable(workspace, run, path, signal), roi, times);
-  signal.throwIfAborted();
-  const outcome =
-    fit === null
-      ? { status: "missing" as const }
-      : parseTraceFit(await readTable(workspace, run, fit, signal), roi, channel, multi);
-  signal.throwIfAborted();
-  return { points, fit: outcome };
+  return Effect.gen(function* () {
+    const api = yield* FullstackApi;
+    const table = (file: string) =>
+      api.readTraceTable(workspace, run, file).pipe(Effect.mapError((error) => error.reason));
+    const measurements = yield* table(path);
+    const points = yield* Effect.try({
+      try: () => parseMeasurements(measurements, roi, times),
+      catch: parseError,
+    });
+    if (fit === null) return { points, fit: { status: "missing" as const } };
+    const fits = yield* table(fit);
+    const outcome = yield* Effect.try({
+      try: () => parseTraceFit(fits, roi, channel, multi),
+      catch: parseError,
+    });
+    return { points, fit: outcome };
+  });
 }

@@ -1,3 +1,4 @@
+import { readTraceTable } from "@lisca/client/trace-table";
 import { Context, Effect, Layer, Schema } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
@@ -1205,6 +1206,10 @@ export const layerFullstackHttp = (
         analysisLatest,
         analysisResults,
         analysisManifest,
+        readTraceTable: (workspacePath, run, path) =>
+          readTraceTable(http, `${API_PREFIX}/files`, workspacePath, run, path).pipe(
+            Effect.mapError((reason) => new AnalysisUnavailable({ workspacePath, reason })),
+          ),
         readExcludedRois,
         saveExcludedRois,
         listTasks,

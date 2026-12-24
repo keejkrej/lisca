@@ -1131,6 +1131,11 @@ const makeLayer = (
           return raw as AnalysisManifest;
         }),
 
+      // Inspector subscriptions start after hydration. The browser reads through
+      // the host's workspace- and publication-checked files endpoint.
+      readTraceTable: () =>
+        Effect.fail(new NativeUnavailable({ reason: "Trace inspection requires the browser." })),
+
       readExcludedRois,
 
       saveExcludedRois: (workspacePath, document, expected = { version: 1, excluded: [] }) =>

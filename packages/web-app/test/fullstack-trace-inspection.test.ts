@@ -1,12 +1,13 @@
 import { Router } from "@effect/ui";
 import { ssr } from "@effect/ui/html/testing";
 import { TestHost } from "@effect/ui/testing";
-import { Effect, Layer } from "effect";
+import { type Context, Effect, Layer } from "effect";
+import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { FullstackApi } from "../src/fullstack/api";
-import { FullstackApp, FullstackRoute } from "../src/fullstack/index";
+import { FullstackApp, FullstackRoute, layerFullstackHttp } from "../src/fullstack/index";
 import {
   fakeFullstackApi,
   sampleFrame,
@@ -16,13 +17,8 @@ import {
   parseMeasurements,
   parseTraceFit,
   publishedTraces,
-  readTrace,
 } from "../src/fullstack/trace-inspection";
-import {
-  TRACE_PREVIEW_BYTES,
-  type AnalysisProgress,
-  type RoiFrameIndex,
-} from "../src/fullstack/types";
+import { type AnalysisProgress, type RoiFrameIndex } from "../src/fullstack/types";
 
 const traces = "roi,t,area,background,sum,corrected\n";
 const fits =
@@ -125,39 +121,24 @@ describe("published trace joins", () => {
     ])
       expect(() => parseTraceFit(invalid, 0, 1, false)).toThrow();
   });
-  it("bounds both declared lengths and streamed bodies before parsing", async () => {
-    const request = vi.spyOn(globalThis, "fetch");
-    const selection = {
-      workspace: root,
-      run: "current",
-      roi: 0,
-      channel: 1,
-      path: file("ch1.csv", "traces").path,
-      fit: null,
-      multi: false,
-      times: [0, 6],
-    };
-    const responses = [
-      new Response(table, { headers: { "content-length": String(TRACE_PREVIEW_BYTES + 1) } }),
-      new Response(new Uint8Array(TRACE_PREVIEW_BYTES + 1)),
-      new Response("", { status: 413 }),
-    ];
-    for (const response of responses) request.mockResolvedValueOnce(response);
-    await Promise.all(
-      responses.map(() =>
-        expect(readTrace(selection, new AbortController().signal)).rejects.toThrow(
-          "4 MiB inspector limit",
-        ),
-      ),
-    );
-  });
 });
 
 const analysisUrl = "/analysis?workspace=" + encodeURIComponent(root);
+const httpTraceReader = () =>
+  Effect.runPromise(
+    FullstackApi.pipe(
+      Effect.map((api) => api.readTraceTable),
+      Effect.provide(
+        layerFullstackHttp("https://example.test").pipe(Layer.provide(FetchHttpClient.layer)),
+      ),
+    ),
+  );
+
 const fixtureLayer = (
   url: string,
   latest: () => AnalysisProgress,
   requests: RoiFrameIndex[] = [],
+  readTraceTable?: Context.Service.Shape<typeof FullstackApi>["readTraceTable"],
 ) =>
   Layer.mergeAll(
     Layer.effect(
@@ -166,6 +147,7 @@ const fixtureLayer = (
         Effect.map((api) =>
           FullstackApi.of({
             ...api,
+            readTraceTable: readTraceTable ?? api.readTraceTable,
             analysisLatest: () => Effect.succeed(latest()),
             scanRoiWorkspace: () =>
               Effect.succeed({
@@ -225,10 +207,9 @@ const openInspector = Effect.gen(function* () {
 
 describe("selected trace SSR and hydration", () => {
   it("uses published paths and opens the exact source frame, signal channel and Z plane", async () => {
-    const reads = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
-      const params = new URL(String(url), "http://localhost").searchParams;
-      return new Response(params.get("path")?.endsWith("fit.csv") ? fit : table);
-    });
+    const reads = vi.fn((_workspace: string, _run: string, path: string) =>
+      Effect.succeed(path.endsWith("fit.csv") ? fit : table),
+    );
     const target = await Effect.runPromise(
       Effect.gen(function* () {
         const doc = yield* openInspector;
@@ -254,18 +235,12 @@ describe("selected trace SSR and hydration", () => {
         yield* settleReads;
         expect(corrected()).toBeUndefined();
         expect(doc.querySelector('[data-testid="open-annotate"]')).toBeNull();
-        expect(reads.mock.calls.map(([url]) => String(url))).toEqual(
-          ["ch1.csv", "fit.csv"].map(
-            (name) =>
-              "/api/files?workspace=" +
-              encodeURIComponent(root) +
-              "&path=" +
-              encodeURIComponent(root + "/analysis/Pos1/" + name) +
-              "&run=current&inspect=trace",
-          ),
-        );
+        expect(reads.mock.calls).toEqual([
+          [root, "current", root + "/analysis/Pos1/ch1.csv"],
+          [root, "current", root + "/analysis/Pos1/fit.csv"],
+        ]);
         return link;
-      }).pipe(Effect.scoped, Effect.provide(fixtureLayer(analysisUrl, published))),
+      }).pipe(Effect.scoped, Effect.provide(fixtureLayer(analysisUrl, published, [], reads))),
     );
     const requests: RoiFrameIndex[] = [];
     await Effect.runPromise(
@@ -311,7 +286,8 @@ describe("selected trace SSR and hydration", () => {
         expect(reads).not.toHaveBeenCalled();
         doc.querySelector<HTMLButtonElement>('[aria-label="Signal channel 3"]')!.click();
         yield* settleReads;
-        expect(reads.mock.calls[0]?.[0]).toContain("ch3.csv");
+        expect(String(reads.mock.calls[0]?.[0])).toContain("https://example.test/api/files?");
+        expect(String(reads.mock.calls[0]?.[0])).toContain("ch3.csv");
         expect(doc.querySelector('[data-testid="trace-fit"]')?.textContent).toContain("Fit failed");
         expect(doc.querySelector('[data-testid="trace-corrected"]')?.textContent).toBe("-2");
         doc.querySelector<HTMLButtonElement>('[aria-label="Signal channel 1"]')!.click();
@@ -319,7 +295,12 @@ describe("selected trace SSR and hydration", () => {
         expect(doc.body.textContent).toContain("Analysis changed");
         expect(doc.querySelector('[data-testid="trace-corrected"]')).toBeNull();
         expect(doc.querySelector('[data-testid="open-annotate"]')).toBeNull();
-      }).pipe(Effect.scoped, Effect.provide(fixtureLayer(analysisUrl, () => published(true)))),
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          fixtureLayer(analysisUrl, () => published(true), [], await httpTraceReader()),
+        ),
+      ),
     );
   });
 
@@ -352,7 +333,10 @@ describe("selected trace SSR and hydration", () => {
         expect(doc.querySelector('[data-testid="trace-measurement"]')).toBeNull();
         expect(doc.querySelector('[data-testid="open-annotate"]')).toBeNull();
         expect(reads).toHaveBeenCalledTimes(3);
-      }).pipe(Effect.scoped, Effect.provide(fixtureLayer(analysisUrl, () => latest))),
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(fixtureLayer(analysisUrl, () => latest, [], await httpTraceReader())),
+      ),
     );
   });
 });

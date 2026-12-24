@@ -367,6 +367,8 @@ export const fakeFullstackApi = (options?: {
           workspacePath,
           files: analysisFiles,
         } satisfies AnalysisManifest),
+      readTraceTable: () =>
+        Effect.fail(new NativeUnavailable({ reason: "No trace table supplied by this fixture." })),
       readExcludedRois: () => Effect.succeed(excludedRoisDoc),
       saveExcludedRois: (_path, document) => {
         excludedRoisDoc = document;

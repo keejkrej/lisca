@@ -6,6 +6,10 @@
   ],
   "type": "module",
   "exports": {
+    "./trace-table": {
+      "types": "./src/trace-table.ts",
+      "import": "./src/trace-table.ts"
+    },
     "./app-assay-json": {
       "types": "./src/app/app-assay-json.ts",
       "import": "./src/app/app-assay-json.ts"

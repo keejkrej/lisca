@@ -160,12 +160,7 @@ const TraceInspector = Html.component({
     return [
       Subscription.make("trace-by-channel", channel, () =>
         Stream.fromEffect(
-          Effect.tryPromise({
-            try: (signal) =>
-              readTrace({ ...props, channel, path, multi: props.channels.length > 1 }, signal),
-            catch: (cause) =>
-              cause instanceof Error ? cause.message : "The published trace could not be read.",
-          }).pipe(
+          readTrace({ ...props, channel, path, multi: props.channels.length > 1 }).pipe(
             Effect.match({
               onSuccess: (result) => TraceMessage.LoadedTrace({ channel, result }),
               onFailure: (reason) => TraceMessage.FailedTrace({ channel, reason }),
