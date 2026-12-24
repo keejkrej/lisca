@@ -1,6 +1,6 @@
 # Transfection kinetics
 
-**What it measures:** fluorescence from a reporter after mRNA delivery, over time. For each ROI with a usable rise, the fit reports onset time, expression rate, mRNA half-life, and baseline intensity. The default fit **does not estimate protein half-life**.
+LiSCA measures reporter fluorescence over time. For each ROI with a successful fit, it reports reporter onset, initial rate, functional mRNA half-life and baseline intensity. The default fit **does not estimate protein half-life**.
 
 **Input:** a phase-contrast channel (for segmentation) and a fluorescence channel (the reporter), imaged at a fixed interval (default 10 min). For the experimental single-cell array workflow, see Reiser et al. (2021).
 
@@ -57,12 +57,12 @@ An onset can fall between frames, but that is a **model estimate**, not a new ob
 | -------------------- | --------------------------------------------------------------- |
 | `onset_time`         | \(t_0\), minutes since acquisition start                        |
 | `expression_rate`    | \(r\), initial slope, in corrected intensity units per minute   |
-| `mrna_lifetime`      | \(\ln(2)/\delta\), the fitted mRNA **half-life**, in minutes      |
+| `mrna_lifetime`      | \(\ln(2)/\delta\), functional mRNA **half-life**, in minutes    |
 | `protein_lifetime`   | `0` on a successful default fit: not measured, not a half-life  |
 | `baseline_intensity` | \(b\), constant offset of the corrected trace                    |
 | `success`            | Whether the fit was accepted; failed rows have blank parameters |
 
-For a first-order rate \(k\), half-life \(t_{1/2}=\ln(2)/k\) differs from mean lifetime \(1/k\). Older positive `protein_lifetime` values are half-lives from the legacy fit.
+**Parameters** and **Parameters comparison** show onset and half-life in hours. The axis labelled “mRNA lifetime” shows the functional half-life \(\ln(2)/\delta\), which differs from the mean lifetime \(1/\delta\). Older positive `protein_lifetime` values are half-lives from the legacy fit.
 
 **AUC is computed from the observed trace, not from the fit.** For corrected observations \(F_i\) at times \(t_i\) in minutes, LiSCA uses the trapezoidal sum
 

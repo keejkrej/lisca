@@ -92,6 +92,12 @@ TypeScript is strict, with two-space indentation, extensionless imports, kebab-c
 
 TypeScript tests use Vitest and are named `*.test.ts` or `*.test.tsx`, usually in a package `test/` directory. Bun fullstack tests use `bun test` under `apps/server/test-fullstack`. Rust integration tests belong in `crates/<crate>/tests/`. Python tests use `python/tests/test_*.py`. Add a focused regression test with a behavior change. Run the affected package first, for example `pnpm run --filter @lisca/client test`, then `pnpm run check` before review.
 
+### Headless workflow QA
+
+Read the [workflow contract](docs/agents/workflow.md) and [QA runbook](docs/agents/qa.md) before changing an operator journey. Run QA on demand in the checkout to test. Use `scripts/qa/run smoke` for the desktop, Docker and private fixture checks. Use `scripts/qa/run full` for the extended local suite. Run `scripts/qa/run nd2` for the mounted transfection acquisition and `scripts/qa/run czi` for the private static binding acquisition. Work from disposable fixture copies. Never commit private inputs, screenshots or logs.
+
+Check `~/.local/state/lisca-qa/latest-{smoke,full,nd2,czi}/report.json` and the failed stage log. Compare two runs with `python3 scripts/qa/report.py compare PRIOR.json CURRENT.json`. Replay the failing stage on the recorded revision with the same fixture version before fixing it, then repeat the suite. Report the workflow ID, revision and any skipped checks.
+
 ## Commits and pull requests
 
 Recent commits use short imperative summaries such as `Polish shell chrome and fix canvas theme live updates.` Keep each commit to one coherent change. Pull requests explain the user-visible outcome, name the affected apps and packages, link the GitHub issue, and report the validation you ran. Include screenshots for visual UI changes. Call out contract, schema, model, or migration impacts.

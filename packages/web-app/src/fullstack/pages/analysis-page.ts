@@ -2,7 +2,6 @@ import { Component, Subscription } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import {
   collectResultPlots,
-  EMPTY_EXCLUDED_ROIS,
   groupResultPlots,
   inferResultAssayKind,
   isRoiExcluded,
@@ -17,12 +16,12 @@ import {
   visibleResultPlotSections,
   withRoiExcluded,
   withRoiIncluded,
-  type ExcludedRoisDocument,
   type ResultAssayKind,
   type ResultPlot,
   type ResultPlotSection,
 } from "@lisca/analysis";
 import { Button } from "@lisca/ui/button";
+import { Field, FieldLabel } from "@lisca/ui/field";
 import { Input } from "@lisca/ui/input";
 import { PanelSection, RailControlStack, RailSectionStack } from "@lisca/ui/patterns";
 import { AppShell, dockToolLabel, keyboardShortcutsSubscription } from "@lisca/ui/shell";
@@ -32,12 +31,7 @@ import { AsyncResult } from "effect/reactivity";
 
 import { AnalysisMessage } from "../analysis-messages";
 import { ExportResultsPdf, SaveExcludedRois, analysisFileUrl } from "../analysis-commands";
-import {
-  ReadAnalysisLatest,
-  ReadAnalysisManifest,
-  ReadAnalysisResults,
-  ReadExcludedRois,
-} from "../analysis-queries";
+import { ReadAnalysisLatest, ReadExcludedRois } from "../analysis-queries";
 import { ReadRoiWorkspace } from "../annotate-queries";
 import { FullstackApi } from "../api";
 import { ProductExpertMode, ProductShell } from "../components/product-shell";
@@ -49,51 +43,80 @@ import {
 } from "../components/stage-message";
 import { idleAnalysisRail, AnalysisSummary } from "../components/idle-stage-shell";
 import { ReadAssayDocument } from "../queries";
+import { measuredTrace } from "../trace-inspector";
 import {
   type AnalysisFile,
-  type AnalysisManifest,
+  parseCropIndex,
+  sampleOwnsPosition,
   type AnalysisProgress,
   type RoiWorkspaceScan,
 } from "../types";
 
 const AnalysisModelSchema = Schema.Struct({
   progress: Schema.NullOr(Schema.Unknown),
+  polled: Schema.Boolean,
+  pollError: Schema.String,
   notice: Schema.String,
   resultSection: Schema.NullOr(Schema.Literals(RESULT_PLOT_SECTIONS)),
   exportingPdf: Schema.Boolean,
-  excludedRois: Schema.Unknown,
+  savingExclusions: Schema.Boolean,
   inspectorSample: Schema.String,
-  inspectorPos: Schema.Number,
-  inspectorRoi: Schema.Number,
+  inspectorPos: Schema.String,
+  inspectorRoi: Schema.String,
   unclippedY: Schema.Boolean,
 });
-
-const currentExcludedRois = (model: unknown, queried: unknown): ExcludedRoisDocument => {
-  const fromModel = parseExcludedRois(model);
-  return fromModel.excluded.length > 0 ? fromModel : parseExcludedRois(queried);
-};
 
 const isTerminal = (status: string) =>
   ["completed", "error", "cancelled", "dismissed"].includes(status);
 
-const availableFiles = (
-  manifest: AsyncResult.AsyncResult<unknown, unknown>,
-  results: AsyncResult.AsyncResult<unknown, unknown>,
-  progress: AnalysisProgress | null,
-): readonly AnalysisFile[] => {
-  if (progress?.status === "completed" && progress.resultFiles.length > 0) {
-    return progress.resultFiles;
-  }
-  const files = (Option.getOrNull(AsyncResult.value(manifest)) as AnalysisManifest | null)?.files;
-  return files && files.length > 0
-    ? files
-    : ((Option.getOrNull(AsyncResult.value(results)) as AnalysisProgress | null)?.resultFiles ??
-        []);
+type AnalysisQueries = {
+  readonly latest: AsyncResult.AsyncResult<unknown, { readonly reason: string }>;
 };
 
-const ResultFileLink = <M>(h: Html.H<M>, workspacePath: string, path: string) =>
+// Latest also represents historical projects with a synthetic completed run.
+// A null response means no published result, even if an old manifest was cached.
+const analysisState = (
+  model: typeof AnalysisModelSchema.Type,
+  { latest }: AnalysisQueries,
+): { progress: AnalysisProgress | null; files: readonly AnalysisFile[]; error: string } => {
+  const error =
+    model.pollError ||
+    (!model.polled && AsyncResult.isFailure(latest)
+      ? (Option.getOrNull(AsyncResult.error(latest))?.reason ?? "Could not read analysis progress.")
+      : "");
+  if (error || (!model.polled && !AsyncResult.isSuccess(latest))) {
+    return { progress: null, files: [], error };
+  }
+  const progress = (
+    model.polled ? model.progress : Option.getOrNull(AsyncResult.value(latest))
+  ) as AnalysisProgress | null;
+  return { progress, files: progress?.status === "completed" ? progress.resultFiles : [], error };
+};
+
+const inspectorEntry = (model: typeof AnalysisModelSchema.Type) => {
+  const pos = parseCropIndex(model.inspectorPos);
+  const roi = parseCropIndex(model.inspectorRoi);
+  return pos === null || roi === null ? undefined : { sample: model.inspectorSample, pos, roi };
+};
+
+const inspectorCrop = (
+  query: AsyncResult.AsyncResult<unknown, unknown>,
+  pos: number,
+  roi: number,
+) => {
+  if (!AsyncResult.isSuccess(query)) return undefined;
+  const positions = (query.value as RoiWorkspaceScan).positions.filter(
+    (position) => position.pos === pos,
+  );
+  if (positions.length !== 1) return undefined;
+  const position = positions[0]!;
+  const boxes = position.rois.filter((box) => box.roi === roi);
+  return boxes.length === 1 ? { position, box: boxes[0]! } : undefined;
+};
+
+const ResultFileLink = <M>(h: Html.H<M>, workspacePath: string, path: string, requestId?: string) =>
   h.a
-    .attr("href", analysisFileUrl(workspacePath, path))
+    .attr("href", analysisFileUrl(workspacePath, path, requestId))
     .attr("target", "_blank")
     .attr("rel", "noopener");
 
@@ -103,6 +126,7 @@ function AnalysisPlotGallery<M>(
   section: ResultPlotSection,
   plots: ResultPlot[],
   assay: ResultAssayKind,
+  requestId: string | undefined,
   onSelectSample?: ((sample: string) => M) | undefined,
 ) {
   const groups = groupResultPlots(plots);
@@ -139,12 +163,12 @@ function AnalysisPlotGallery<M>(
                         h.figcaption
                           .class("truncate text-xs font-medium leading-4 text-muted-foreground")
                           .children(group.labels[index] ?? ""),
-                        ResultFileLink(h, workspacePath, plot.path).children(
+                        ResultFileLink(h, workspacePath, plot.path, requestId).children(
                           h.img
                             .attr("alt", plot.title)
                             .attr("decoding", "async")
                             .attr("loading", groupIndex === 0 ? "eager" : "lazy")
-                            .attr("src", analysisFileUrl(workspacePath, plot.path))
+                            .attr("src", analysisFileUrl(workspacePath, plot.path, requestId))
                             .class("h-auto w-full bg-white object-contain"),
                         ),
                         onSelectSample === undefined
@@ -171,18 +195,18 @@ const AnalysisResultsNoDeps = Html.component({
   reads: { expertMode: { owner: ProductExpertMode, optional: true } },
   model: AnalysisModelSchema,
   message: AnalysisMessage,
-  restore: (model) => ({ ...model, exportingPdf: false }),
+  restore: (model) => ({
+    ...model,
+    progress: null,
+    polled: false,
+    pollError: "",
+    notice: "",
+    exportingPdf: false,
+    savingExclusions: false,
+  }),
   queries: {
     latest: {
       query: ReadAnalysisLatest,
-      args: ({ props }) => ({ workspacePath: props.workspacePath }),
-    },
-    results: {
-      query: ReadAnalysisResults,
-      args: ({ props }) => ({ workspacePath: props.workspacePath }),
-    },
-    manifest: {
-      query: ReadAnalysisManifest,
       args: ({ props }) => ({ workspacePath: props.workspacePath }),
     },
     excludedRois: {
@@ -197,78 +221,81 @@ const AnalysisResultsNoDeps = Html.component({
 }).make({
   init: () => ({
     progress: null,
+    polled: false,
+    pollError: "",
     notice: "",
     resultSection: null,
     exportingPdf: false,
-    excludedRois: EMPTY_EXCLUDED_ROIS,
+    savingExclusions: false,
     inspectorSample: "",
-    inspectorPos: 0,
-    inspectorRoi: 0,
+    inspectorPos: "0",
+    inspectorRoi: "0",
     unclippedY: false,
   }),
   update: {
-    Progressed: ($, { progress }) => $.evolve({ progress }),
-    ProgressFailed: ($, { reason }) => $.evolve({ notice: reason }),
+    Progressed: ($, { progress }) => $.evolve({ progress, polled: true, pollError: "" }),
+    ProgressFailed: ($, { reason }) => $.evolve({ pollError: reason }),
     ResultSectionSelected: ($, { section }) => $.evolve({ resultSection: section }),
     ExportPdfRequested: ($) => {
-      const plots = collectResultPlots([
-        ...availableFiles(
-          $.queries.manifest,
-          $.queries.results,
-          $.model.progress as AnalysisProgress | null,
-        ),
-      ]);
+      const { progress, files } = analysisState($.model, $.queries);
+      const plots = collectResultPlots([...files]);
       return $.model.exportingPdf || plots.length === 0
         ? $.model
         : $.evolve({ exportingPdf: true, notice: "Preparing results.pdf…" }).run(
-            ExportResultsPdf.make({ workspacePath: $.props.workspacePath, plots }),
+            ExportResultsPdf.make({
+              workspacePath: $.props.workspacePath,
+              requestId: progress?.requestId,
+              plots,
+            }),
           );
     },
     ExportPdfFinished: ($, { notice }) => $.evolve({ exportingPdf: false, notice }),
-    ExcludedRoisLoaded: ($, { document }) =>
-      $.evolve({ excludedRois: parseExcludedRois(document), notice: "Excluded ROIs saved." }),
-    ExcludedRoisFailed: ($, { reason }) => $.evolve({ notice: reason }),
+    ExcludedRoisLoaded: ($) =>
+      $.evolve({ savingExclusions: false, notice: "Excluded ROIs saved." }),
+    ExcludedRoisFailed: ($, { reason }) => $.evolve({ savingExclusions: false, notice: reason }),
     InspectorSampleSelected: ($, { sample }) => $.evolve({ inspectorSample: sample }),
-    InspectorPosChanged: ($, { pos }) =>
-      $.evolve({ inspectorPos: Number.isFinite(pos) ? Math.max(0, Math.trunc(pos)) : 0 }),
-    InspectorRoiChanged: ($, { roi }) =>
-      $.evolve({ inspectorRoi: Number.isFinite(roi) ? Math.max(0, Math.trunc(roi)) : 0 }),
+    InspectorPosChanged: ($, { pos }) => $.evolve({ inspectorPos: pos }),
+    InspectorRoiChanged: ($, { roi }) => $.evolve({ inspectorRoi: roi }),
     ToggleInspectorRoiExclusion: ($) => {
-      const doc = currentExcludedRois(
-        $.model.excludedRois,
-        Option.getOrNull(AsyncResult.value($.queries.excludedRois)),
-      );
-      const fallbackSample =
-        [
-          ...availableFiles(
-            $.queries.manifest,
-            $.queries.results,
-            $.model.progress as AnalysisProgress | null,
-          ),
-        ]
-          .map((file) => sampleFolderFromResultPath(file.path))
-          .find((sample) => sample !== undefined) ?? "";
-      const entry = {
-        sample: $.model.inspectorSample === "" ? fallbackSample : $.model.inspectorSample,
-        pos: $.model.inspectorPos,
-        roi: $.model.inspectorRoi,
-      };
-      if (entry.sample === "") return $.evolve({ notice: "Pick a sample first." });
-      const next = isRoiExcluded(doc, entry)
-        ? withRoiIncluded(doc, entry)
-        : withRoiExcluded(doc, entry);
-      return $.evolve({ excludedRois: next }).run(
-        SaveExcludedRois.make({ workspacePath: $.props.workspacePath, document: next }),
+      if ($.model.savingExclusions || !AsyncResult.isSuccess($.queries.excludedRois))
+        return $.model;
+      const doc = parseExcludedRois($.queries.excludedRois.value);
+      const entry = inspectorEntry($.model);
+      if (!entry) return $.evolve({ notice: "Choose an existing Position and ROI first." });
+      const { progress, files } = analysisState($.model, $.queries);
+      if (!files.some((file) => sampleFolderFromResultPath(file.path) === entry.sample))
+        return $.evolve({ notice: "Pick a sample first." });
+      const excluded = isRoiExcluded(doc, entry);
+      if (!excluded && inspectorCrop($.queries.roiScan, entry.pos, entry.roi) === undefined)
+        return $.evolve({ notice: "Choose an existing Position and ROI first." });
+      if (
+        !excluded &&
+        progress?.samplePositions &&
+        !sampleOwnsPosition(progress.samplePositions, entry.sample, entry.pos)
+      )
+        return $.evolve({
+          notice: "This Position does not belong exclusively to the selected sample.",
+        });
+      const next = excluded ? withRoiIncluded(doc, entry) : withRoiExcluded(doc, entry);
+      return $.evolve({ savingExclusions: true, notice: "Saving excluded ROIs…" }).run(
+        SaveExcludedRois.make({
+          workspacePath: $.props.workspacePath,
+          document: next,
+          expected: $.queries.excludedRois.value,
+        }),
       );
     },
     IncludeRoiRequested: ($, { sample, pos, roi }) => {
-      const doc = currentExcludedRois(
-        $.model.excludedRois,
-        Option.getOrNull(AsyncResult.value($.queries.excludedRois)),
-      );
+      if ($.model.savingExclusions || !AsyncResult.isSuccess($.queries.excludedRois))
+        return $.model;
+      const doc = parseExcludedRois($.queries.excludedRois.value);
       const next = withRoiIncluded(doc, { sample, pos, roi });
-      return $.evolve({ excludedRois: next }).run(
-        SaveExcludedRois.make({ workspacePath: $.props.workspacePath, document: next }),
+      return $.evolve({ savingExclusions: true, notice: "Saving excluded ROIs…" }).run(
+        SaveExcludedRois.make({
+          workspacePath: $.props.workspacePath,
+          document: next,
+          expected: $.queries.excludedRois.value,
+        }),
       );
     },
     UnclippedYToggled: ($) => $.evolve({ unclippedY: !$.model.unclippedY }),
@@ -280,11 +307,13 @@ const AnalysisResultsNoDeps = Html.component({
         Effect.gen(function* () {
           const api = yield* FullstackApi;
           return Stream.tick("1500 millis").pipe(
-            Stream.mapEffect(() => api.analysisLatest(workspacePath)),
-            Stream.filter((progress): progress is AnalysisProgress => progress !== null),
-            Stream.map((progress) => AnalysisMessage.Progressed({ progress })),
-            Stream.catch((error) =>
-              Stream.make(AnalysisMessage.ProgressFailed({ reason: error.reason })),
+            Stream.mapEffect(() =>
+              api.analysisLatest(workspacePath).pipe(
+                Effect.match({
+                  onSuccess: (progress) => AnalysisMessage.Progressed({ progress }),
+                  onFailure: (error) => AnalysisMessage.ProgressFailed({ reason: error.reason }),
+                }),
+              ),
             ),
           );
         }),
@@ -292,13 +321,7 @@ const AnalysisResultsNoDeps = Html.component({
     ),
     keyboardShortcutsSubscription(
       visibleResultPlotSections(
-        collectResultPlots([
-          ...availableFiles(
-            $.queries.manifest,
-            $.queries.results,
-            $.model.progress as AnalysisProgress | null,
-          ),
-        ]),
+        collectResultPlots([...analysisState($.model, $.queries).files]),
       ).map((section, index) => ({
         id: `analysis-view-${section}`,
         key: String(index + 1),
@@ -308,13 +331,7 @@ const AnalysisResultsNoDeps = Html.component({
     ),
   ],
   view: (h, model) => {
-    const latest = AsyncResult.match(h.queries.latest, {
-      onInitial: () => null as AnalysisProgress | null,
-      onFailure: () => null as AnalysisProgress | null,
-      onSuccess: ({ value }) => value as AnalysisProgress | null,
-    });
-    const progress = (model.progress as AnalysisProgress | null) ?? latest;
-    const files = availableFiles(h.queries.manifest, h.queries.results, progress);
+    const { progress, files, error } = analysisState(model, h.queries);
     const running = progress !== null && !isTerminal(progress.status);
     const fileRefs = [...files];
     const assay = inferResultAssayKind(fileRefs);
@@ -322,12 +339,11 @@ const AnalysisResultsNoDeps = Html.component({
     const plots = model.unclippedY
       ? allPlots.filter((plot) => !isSharedYPlot(plot.fileName))
       : allPlots;
-    const queriedExcluded = AsyncResult.match(h.queries.excludedRois, {
-      onInitial: () => null as ExcludedRoisDocument | null,
-      onFailure: () => null as ExcludedRoisDocument | null,
-      onSuccess: ({ value }) => parseExcludedRois(value),
-    });
-    const excludedDoc = currentExcludedRois(model.excludedRois, queriedExcluded);
+    const exclusions = h.queries.excludedRois;
+    const excludedDoc = AsyncResult.isSuccess(exclusions)
+      ? parseExcludedRois(exclusions.value)
+      : null;
+    const canEditExclusions = excludedDoc !== null && !model.savingExclusions;
     const samples = [
       ...new Set(
         fileRefs
@@ -335,21 +351,52 @@ const AnalysisResultsNoDeps = Html.component({
           .filter((sample): sample is string => sample !== undefined),
       ),
     ];
-    const inspectorSample =
-      model.inspectorSample === "" ? (samples[0] ?? "") : model.inspectorSample;
-    const scan = AsyncResult.match(h.queries.roiScan, {
-      onInitial: () => null as RoiWorkspaceScan | null,
-      onFailure: () => null as RoiWorkspaceScan | null,
-      onSuccess: ({ value }) => value as RoiWorkspaceScan,
-    });
-    const inspectorBox = scan?.positions
-      .find((position) => position.pos === model.inspectorPos)
-      ?.rois.find((box) => box.roi === model.inspectorRoi);
-    const inspectorExcluded = isRoiExcluded(excludedDoc, {
-      sample: inspectorSample,
-      pos: model.inspectorPos,
-      roi: model.inspectorRoi,
-    });
+    const selectedCrop = inspectorEntry(model);
+    const crop =
+      selectedCrop && inspectorCrop(h.queries.roiScan, selectedCrop.pos, selectedCrop.roi);
+    const inspectorBox = crop?.box;
+    const wrongSample =
+      selectedCrop !== undefined &&
+      progress?.samplePositions !== undefined &&
+      !sampleOwnsPosition(progress.samplePositions, selectedCrop.sample, selectedCrop.pos);
+    const inspectorExcluded =
+      excludedDoc !== null &&
+      selectedCrop !== undefined &&
+      isRoiExcluded(excludedDoc, selectedCrop);
+    const exclusionsList =
+      excludedDoc === null
+        ? h.p
+            .class("text-xs text-muted-foreground")
+            .children(
+              AsyncResult.isFailure(exclusions)
+                ? (Option.getOrNull(AsyncResult.error(exclusions))?.reason ??
+                    "Could not read excluded ROIs.")
+                : "Loading excluded ROIs…",
+            )
+        : excludedDoc.excluded.length === 0
+          ? h.p.class("text-xs text-muted-foreground").children("No ROIs excluded.")
+          : h.ul.class("flex flex-col gap-1").children(
+              excludedDoc.excluded.map((entry) =>
+                h.li
+                  .key(`${entry.sample}|${entry.pos}|${entry.roi}`)
+                  .class("flex items-center justify-between gap-2")
+                  .children(
+                    h.span
+                      .class("text-xs")
+                      .children(`${entry.sample} · Pos${entry.pos} · ROI ${entry.roi}`),
+                    Button(h, {
+                      size: "sm",
+                      variant: "ghost",
+                      disabled: !canEditExclusions,
+                      onPress: AnalysisMessage.IncludeRoiRequested({
+                        sample: entry.sample,
+                        pos: entry.pos,
+                        roi: entry.roi,
+                      }),
+                    }).children("Include"),
+                  ),
+              ),
+            );
     const sections = visibleResultPlotSections(plots);
     const selectedSection =
       model.resultSection !== null && sections.includes(model.resultSection)
@@ -357,7 +404,7 @@ const AnalysisResultsNoDeps = Html.component({
         : sections[0];
     const expert = h.reads.expertMode?.enabled ?? false;
     const runStatus =
-      progress !== null && (running || progress.status === "error")
+      progress !== null && progress.status !== "completed"
         ? h.div
             .class("flex flex-col items-center gap-2 text-sm")
             .children(
@@ -374,9 +421,7 @@ const AnalysisResultsNoDeps = Html.component({
                 : undefined,
             )
         : undefined;
-    const waiting = [h.queries.manifest, h.queries.results, h.queries.latest].some(
-      (q) => q._tag === "Initial",
-    );
+    const waiting = !model.polled && AsyncResult.isInitial(h.queries.latest);
 
     return ProductShell(h, {
       active: "analysis",
@@ -419,6 +464,12 @@ const AnalysisResultsNoDeps = Html.component({
               type: "button",
               onPress: AnalysisMessage.ExportPdfRequested(),
             }).children(model.exportingPdf ? "Saving PDF…" : "Save PDF"),
+            error === ""
+              ? undefined
+              : h.p
+                  .attr("role", "alert")
+                  .class("text-xs text-destructive")
+                  .children(`${error} Retrying…`),
             model.notice === ""
               ? undefined
               : h.p
@@ -436,8 +487,16 @@ const AnalysisResultsNoDeps = Html.component({
           .attr("data-testid", "analysis-page")
           .children(
             runStatus,
+            !running && selectedSection === undefined && (excludedDoc?.excluded.length ?? 0) > 0
+              ? h.section
+                  .class("flex flex-col gap-2")
+                  .children(
+                    h.h2.class("text-base font-semibold").children("Excluded ROIs"),
+                    exclusionsList,
+                  )
+              : undefined,
             selectedSection === undefined
-              ? running
+              ? running || error !== ""
                 ? undefined
                 : waiting
                   ? StageMessage(h, { title: "Loading results…" })
@@ -453,11 +512,12 @@ const AnalysisResultsNoDeps = Html.component({
                   selectedSection,
                   plots.filter((plot) => plot.section === selectedSection),
                   assay,
+                  progress?.requestId,
                   selectedSection === "traces"
                     ? (sample) => AnalysisMessage.InspectorSampleSelected({ sample })
                     : undefined,
                 ),
-            selectedSection !== "traces" || !model.inspectorSample
+            selectedSection !== "traces" || !samples.includes(model.inspectorSample)
               ? undefined
               : h.section
                   .class("flex flex-col gap-3 rounded-lg border border-border bg-paper p-4 text-sm")
@@ -467,33 +527,42 @@ const AnalysisResultsNoDeps = Html.component({
                     h.p
                       .class("text-xs text-muted-foreground")
                       .children(
-                        "Pick a sample from a trace plot, enter its Position and ROI, check the crop in Annotate, then exclude it. Exclusions persist in analysis/excluded-rois.json and apply on the next analysis run.",
+                        "Enter the Position and ROI for this sample, then open the crop in Annotate to inspect the images. Excluding an ROI is optional and applies to the next analysis run.",
                       ),
                     h.div.class("flex flex-wrap items-end gap-2").children(
                       samples.map((sample) =>
                         Button(h, {
                           size: "sm",
-                          variant: sample === inspectorSample ? "selected" : "outline",
+                          variant: sample === model.inspectorSample ? "selected" : "outline",
                           onPress: AnalysisMessage.InspectorSampleSelected({ sample }),
                         })
                           .key(sample)
                           .children(sample),
                       ),
-                      Input(h, {
-                        ariaLabel: "Position",
-                        value: String(model.inspectorPos),
-                        onInput: (value) =>
-                          AnalysisMessage.InspectorPosChanged({ pos: Number(value) || 0 }),
-                      }),
-                      Input(h, {
-                        ariaLabel: "ROI",
-                        value: String(model.inspectorRoi),
-                        onInput: (value) =>
-                          AnalysisMessage.InspectorRoiChanged({ roi: Number(value) || 0 }),
-                      }),
+                      Field(h, { class: "w-24 gap-1" }).children(
+                        FieldLabel(h, { for: "inspector-position" }).children("Position"),
+                        Input(h, {
+                          id: "inspector-position",
+                          ariaLabel: "Position",
+                          value: model.inspectorPos,
+                          onInput: (pos) => AnalysisMessage.InspectorPosChanged({ pos }),
+                        }),
+                      ),
+                      Field(h, { class: "w-24 gap-1" }).children(
+                        FieldLabel(h, { for: "inspector-roi" }).children("ROI"),
+                        Input(h, {
+                          id: "inspector-roi",
+                          ariaLabel: "ROI",
+                          value: model.inspectorRoi,
+                          onInput: (roi) => AnalysisMessage.InspectorRoiChanged({ roi }),
+                        }),
+                      ),
                       Button(h, {
                         size: "sm",
-                        variant: inspectorExcluded ? "outline" : "default",
+                        variant: "outline",
+                        disabled:
+                          !canEditExclusions ||
+                          (!inspectorExcluded && (inspectorBox === undefined || wrongSample)),
                         onPress: AnalysisMessage.ToggleInspectorRoiExclusion(),
                       })
                         .attr("data-testid", "toggle-roi-exclusion")
@@ -516,39 +585,41 @@ const AnalysisResultsNoDeps = Html.component({
                           .children(
                             `ROI crop: ${inspectorBox.fileName} · box ${inspectorBox.x},${inspectorBox.y} ${inspectorBox.w}x${inspectorBox.h}`,
                           ),
-                    h.a
-                      .attr(
-                        "href",
-                        `/annotate?workspace=${encodeURIComponent(h.props.workspacePath)}&pos=${model.inspectorPos}&roi=${model.inspectorRoi}`,
-                      )
-                      .attr("data-testid", "open-annotate")
-                      .class("text-xs underline underline-offset-2")
-                      .children(
-                        `Open Pos${model.inspectorPos} · ROI ${model.inspectorRoi} in Annotate`,
-                      ),
-                    excludedDoc.excluded.length === 0
-                      ? h.p.class("text-xs text-muted-foreground").children("No ROIs excluded.")
-                      : h.ul.class("flex flex-col gap-1").children(
-                          excludedDoc.excluded.map((entry) =>
-                            h.li
-                              .key(`${entry.sample}|${entry.pos}|${entry.roi}`)
-                              .class("flex items-center justify-between gap-2")
+                    wrongSample && inspectorBox
+                      ? h.p
+                          .class("text-xs text-destructive")
+                          .attr("role", "alert")
+                          .children(
+                            "This Position does not belong exclusively to the selected sample. Choose a matching sample and Position.",
+                          )
+                      : undefined,
+                    !selectedCrop || !crop || wrongSample
+                      ? undefined
+                      : !progress?.samplePositions
+                        ? h.p
+                            .class("text-xs text-muted-foreground")
+                            .children(
+                              "These results do not identify the sample for this crop. In Annotate, choose the Position and ROI manually.",
+                            )
+                        : h.props.assayType === "transfection" && assay === "transfection"
+                          ? measuredTrace(
+                              h,
+                              h.props.workspacePath,
+                              progress,
+                              selectedCrop,
+                              crop.position,
+                            )
+                          : h.a
+                              .attr(
+                                "href",
+                                `/annotate?workspace=${encodeURIComponent(h.props.workspacePath)}&pos=${selectedCrop.pos}&roi=${selectedCrop.roi}`,
+                              )
+                              .attr("data-testid", "open-annotate")
+                              .class("text-sm font-medium underline underline-offset-2")
                               .children(
-                                h.span
-                                  .class("text-xs")
-                                  .children(`${entry.sample} · Pos${entry.pos} · ROI ${entry.roi}`),
-                                Button(h, {
-                                  size: "sm",
-                                  variant: "ghost",
-                                  onPress: AnalysisMessage.IncludeRoiRequested({
-                                    sample: entry.sample,
-                                    pos: entry.pos,
-                                    roi: entry.roi,
-                                  }),
-                                }).children("Include"),
+                                `Open Pos${selectedCrop.pos} · ROI ${selectedCrop.roi} in Annotate`,
                               ),
-                          ),
-                        ),
+                    exclusionsList,
                   ),
             !expert || files.length === 0
               ? undefined
@@ -564,7 +635,12 @@ const AnalysisResultsNoDeps = Html.component({
                           h.li
                             .key(file.path)
                             .children(
-                              ResultFileLink(h, h.props.workspacePath, file.path)
+                              ResultFileLink(
+                                h,
+                                h.props.workspacePath,
+                                file.path,
+                                progress?.requestId,
+                              )
                                 .attr("data-result-kind", file.kind)
                                 .class("underline underline-offset-2")
                                 .children(file.fileName),
@@ -581,8 +657,6 @@ const AnalysisResultsNoDeps = Html.component({
 const AnalysisResults = AnalysisResultsNoDeps.pipe(
   Component.provide([
     ReadAnalysisLatest.layer,
-    ReadAnalysisResults.layer,
-    ReadAnalysisManifest.layer,
     ReadExcludedRois.layer,
     ReadRoiWorkspace.layer,
     SaveExcludedRois.layer,

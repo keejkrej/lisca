@@ -19,7 +19,7 @@ const WORKSPACE_REGIONS = [
   },
   {
     label: "Right rail",
-    body: "Holds controls and actions for the current stage (Save, Detect, Crop, Analyze).",
+    body: "Use Save and Crop in Align, then Analyze in Annotate.",
   },
   {
     label: "Top bar",
@@ -60,9 +60,7 @@ export function UsageGuideDialog<M>(
                 .children("How LiSCA works"),
               h.p
                 .class("text-sm text-muted-foreground")
-                .children(
-                  "Where controls live in the workspace, how the five stages connect, and where to click when you get stuck.",
-                ),
+                .children("Follow a region of interest (ROI) from its images to a trace and back."),
             ),
           Button(h, {
             ariaLabel: "Close usage guide",

@@ -292,11 +292,23 @@ impl NativeRuntime {
                 agent_name.map(str::to_string),
                 target.label,
                 target.kind,
-                target.permit_request_id,
+                target.permit_request_id.clone(),
                 &target.task_id,
             )
             .map_err(RetryError::Control)?;
-        match self.inner.scheduler.retry_step(step_id) {
+        let retried = match (target.kind, target.permit_request_id) {
+            (OperationKind::Analysis, Some(request_id)) => {
+                self.inner
+                    .analysis
+                    .retry(&self.inner.scheduler, &request_id, step_id)
+            }
+            _ => self
+                .inner
+                .scheduler
+                .retry_step(step_id)
+                .map_err(RuntimeError::from_scheduler),
+        };
+        match retried {
             Ok(detail) => {
                 self.hold_retry_control(permit, &target.task_id);
                 Ok(detail)
@@ -310,7 +322,7 @@ impl NativeRuntime {
                 } else {
                     self.finish_control(permit);
                 }
-                Err(RetryError::Runtime(RuntimeError::from_scheduler(error)))
+                Err(RetryError::Runtime(error))
             }
         }
     }
@@ -439,9 +451,13 @@ impl NativeRuntime {
 
         self.ensure_planning_allowed(&workspace_path, &request_id)?;
         let source = request.source.clone();
+        let crop_workspace = workspace_path.clone();
+        let crop_positions = positions.clone();
         let scanned = self
             .run_blocking("crop planning", move || {
-                aligner::scan_source(crop_source_to_protocol(source))
+                let scan = aligner::scan_source(crop_source_to_protocol(source))?;
+                aligner::preflight_crop_replacements(&crop_workspace, &scan, &crop_positions)?;
+                Ok(scan)
             })
             .await;
         self.ensure_planning_allowed(&workspace_path, &request_id)?;

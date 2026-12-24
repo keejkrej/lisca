@@ -42,19 +42,19 @@ const FIELD_MEDIA: Record<
 export const ASSAY_VISUALS: Record<SelectableAssayId, AssayVisualSpec> = {
   [ASSAY_TYPE.TRANSFECTION]: {
     microscopySrc: "/assets/onboarding/assay-transfection-microscopy.webp",
-    microscopyAlt: "Single patterned cell expressing eGFP with cell mask outline",
-    microscopyCaption: "Single-cell eGFP fluorescence & mask",
+    microscopyAlt: "eGFP fluorescence in a patterned region with the mask outlined",
+    microscopyCaption: "Reporter fluorescence and mask",
     plotSrc: "/assets/onboarding/assay-transfection-plot.webp",
-    plotAlt: "Single-cell eGFP expression trace fitted for onset time t0 and translation rate",
-    plotCaption: "Fitted onset time (t₀) & expression rate",
+    plotAlt: "Two eGFP traces with different fitted onset times and initial slopes",
+    plotCaption: "Reporter onset (t₀) and initial rate",
   },
   [ASSAY_TYPE.LNP_BINDING]: {
     microscopySrc: "/assets/onboarding/assay-lnp-binding-microscopy.webp",
-    microscopyAlt: "Single patterned cell with fluorescent lipid nanoparticle puncta",
-    microscopyCaption: "Bound fluorescent LNP puncta per cell",
+    microscopyAlt: "Fluorescent lipid nanoparticle spots in a patterned region",
+    microscopyCaption: "Fluorescent spots in one ROI",
     plotSrc: "/assets/onboarding/assay-lnp-binding-plot.webp",
-    plotAlt: "Single-cell LNP spot count and mean spot intensity kinetics over 120 minutes",
-    plotCaption: "Spot count & mean spot intensity kinetics",
+    plotAlt: "Example of spot counts and mean spot brightness over 120 minutes",
+    plotCaption: "Manuscript example · count and mean raw intensity at spot centres",
   },
   [ASSAY_TYPE.KILLING_DEATH_REPORTER]: {
     microscopySrc: "/assets/onboarding/assay-killing-death-reporter-microscopy.webp",
@@ -88,7 +88,7 @@ function captionBadge<M>(h: Html.H<M>, text: string, placeholder = false) {
 }
 
 /**
- * Real microscopy hero image for Research Field cards (`LNP delivery` vs `Cell killing`).
+ * Real microscopy hero image for Research Field cards.
  */
 export function FieldGraphic<M>(h: Html.H<M>, fieldId: ResearchFieldId, className = "h-32 w-full") {
   const media = FIELD_MEDIA[fieldId];
@@ -250,9 +250,7 @@ export function PaperWorkflowFigure<M>(h: Html.H<M>) {
         ),
       h.figcaption
         .class("border-t border-border px-3.5 py-2 font-mono text-[10px] text-muted-foreground")
-        .children(
-          "Figure 1A · Micropattern array fabrication, cell seeding, time-lapse acquisition, and per-cell ROI stacks.",
-        ),
+        .children("Each retained pattern gives one image stack across frames and channels."),
     );
 }
 
@@ -270,7 +268,7 @@ export function PaperPipelineFigure<M>(h: Html.H<M>) {
             .attr("src", "/assets/onboarding/paper-pipeline.webp")
             .attr(
               "alt",
-              "LiSCA analysis pipeline from aligned micropattern stacks to cropped single-cell ROIs and quantitative tables",
+              "Aligned images, two cropped regions and a table of measurements per region",
             )
             .attr("loading", "eager")
             .class("h-auto max-h-28 w-full object-contain"),
@@ -278,7 +276,7 @@ export function PaperPipelineFigure<M>(h: Html.H<M>) {
       h.figcaption
         .class("border-t border-border px-3 py-1.5 font-mono text-[10px] text-muted-foreground")
         .children(
-          "From time-lapse array to cropped per-cell ROI stacks, single-cell features, and analysis tables.",
+          "In a segmented reporter trace, mask area and corrected fluorescence at one frame give one point in feature space. The fit uses the time series to estimate onset and initial rate.",
         ),
     );
 }

@@ -40,6 +40,9 @@ plots to Annotate. Align and Annotate use the current assay throughout.
 
 The same fixture shows [Align with a saved grid](./assets/rune-align-grid.png)
 and [Annotate before cropping](./assets/rune-annotate-before-crop.png) in Rune.
+In the web app, the [trace inspector](./assets/trace-inspector.png) shows the
+measured signal even when a fit fails. Select a point, then use the link to
+open its source frame in Annotate.
 
 The Rune window tests in `apps/desktop/rune/src/tests.rs` and the hydration and
 placeholder tests in `packages/web-app/test` cover these transitions. Check both

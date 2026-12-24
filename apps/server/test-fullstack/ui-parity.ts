@@ -383,6 +383,13 @@ async function readWebScenes(profile: string, url: string, signal: AbortSignal) 
       inspector,
       `(async () => {
       while (!globalThis.liscaFullstackHydrated) await new Promise((resolve) => requestAnimationFrame(resolve));
+      const find = ${findWebControl.toString()};
+      const tour = '[data-testid="onboarding-page"]';
+      while (!document.querySelector(tour)) await new Promise((resolve) => requestAnimationFrame(resolve));
+      find(tour + ' button', 'Skip').click();
+      while (document.querySelector(tour)) await new Promise((resolve) => requestAnimationFrame(resolve));
+      if (location.pathname !== '/assay') throw new Error('Skip did not open the Assay chooser');
+      find('${selectedAssay}');
       await document.fonts.ready;
     })()`,
     );

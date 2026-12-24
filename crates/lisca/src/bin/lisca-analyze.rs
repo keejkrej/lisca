@@ -15,11 +15,12 @@
 //!
 //! Requires the `app` feature (default). Config is `assay.json` only.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use lisca::analysis::assays::binding;
 use lisca::analysis::assays::killing::{
@@ -32,7 +33,10 @@ use lisca::analysis::assays::transfection::{
     skip_segment, SegmentBackend, SegmentOptions,
 };
 use lisca::analysis::excluded_rois::apply_to_workspace;
-use lisca::analysis::sample::{load_mapping_for_workspace, resolve_assay_path};
+use lisca::analysis::sample::{
+    build_sample_mapping, load_mapping_for_workspace, resolve_assay_path, SampleMapping,
+};
+use lisca::analysis::{self, OutputSnapshot};
 use lisca::domain::{AssayJsonFile, AssayType};
 
 fn main() {
@@ -144,6 +148,7 @@ Examples:
 fn cmd_segment(args: &[String]) -> Result<(), String> {
     reject_removed_jobs_flag(args)?;
     let workspace = require_workspace(args)?;
+    let _workspace_lock = lisca::aligner::lock_analysis_workspace(&workspace)?;
     let assay = flag_path(args, "--assay");
     let mapping = load_mapping_for_workspace(&workspace, assay.as_deref())?;
     let backend = match flag_value(args, "--backend") {
@@ -168,12 +173,15 @@ fn cmd_segment(args: &[String]) -> Result<(), String> {
         options.jobs,
         options.force
     );
-    timed("segment", || run_segment(&workspace, &mapping, &options))
+    run_analysis_with_mask_overwrite(&workspace, "segment", None, options.force, || {
+        run_segment(&workspace, &mapping, &options)
+    })
 }
 
 fn cmd_traces(args: &[String]) -> Result<(), String> {
     reject_removed_jobs_flag(args)?;
     let workspace = require_workspace(args)?;
+    let _workspace_lock = lisca::aligner::lock_analysis_workspace(&workspace)?;
     let assay = flag_path(args, "--assay");
     let mapping = load_mapping_for_workspace(&workspace, assay.as_deref())?;
     let jobs = default_traces_jobs();
@@ -186,7 +194,7 @@ fn cmd_traces(args: &[String]) -> Result<(), String> {
         resolve_assay_path(&workspace, assay.as_deref()).display(),
         jobs
     );
-    timed("traces", || {
+    run_analysis(&workspace, "traces", None, || {
         run_traces_with_mode(&workspace, &mapping, jobs, full_frame)
     })
 }
@@ -206,10 +214,11 @@ fn apply_cli_exclusions(workspace: &Path, args: &[String]) -> Result<(), String>
 
 fn cmd_auc(args: &[String]) -> Result<(), String> {
     let workspace = require_workspace(args)?;
+    let _workspace_lock = lisca::aligner::lock_analysis_workspace(&workspace)?;
     let interval = resolve_interval(&workspace, args)?;
     eprintln!("auc workspace={} interval={interval}", workspace.display());
-    apply_cli_exclusions(&workspace, args)?;
-    timed("auc", || {
+    run_analysis(&workspace, "auc", None, || {
+        apply_cli_exclusions(&workspace, args)?;
         run_auc(&workspace, interval)?;
         Ok(())
     })
@@ -219,14 +228,15 @@ fn cmd_fit(args: &[String]) -> Result<(), String> {
     reject_removed_jobs_flag(args)?;
     reject_removed_onset_flag(args)?;
     let workspace = require_workspace(args)?;
+    let _workspace_lock = lisca::aligner::lock_analysis_workspace(&workspace)?;
     let interval = resolve_interval(&workspace, args)?;
     let jobs = default_fit_jobs();
     eprintln!(
         "fit workspace={} interval={interval} jobs={jobs}",
         workspace.display()
     );
-    apply_cli_exclusions(&workspace, args)?;
-    timed("fit", || {
+    run_analysis(&workspace, "fit", None, || {
+        apply_cli_exclusions(&workspace, args)?;
         run_fit(&workspace, interval, jobs)?;
         Ok(())
     })
@@ -234,6 +244,7 @@ fn cmd_fit(args: &[String]) -> Result<(), String> {
 
 fn cmd_plot_traces(args: &[String]) -> Result<(), String> {
     let workspace = require_workspace_or_analysis_dir(args)?;
+    let _workspace_lock = lisca::aligner::lock_analysis_workspace(&workspace)?;
     let assay = flag_path(args, "--assay");
     let mapping = load_mapping_for_workspace(&workspace, assay.as_deref())?;
     let interval = resolve_interval(&workspace, args)?;
@@ -248,8 +259,8 @@ fn cmd_plot_traces(args: &[String]) -> Result<(), String> {
             .map(|value| value.to_string())
             .unwrap_or_else(|| "auto".to_string())
     );
-    apply_cli_exclusions(&workspace, args)?;
-    timed("plot-traces", || {
+    run_analysis(&workspace, "plot-traces", None, || {
+        apply_cli_exclusions(&workspace, args)?;
         publish_sample_traces_xlsx(&workspace, &mapping)?;
         run_plot_traces(&workspace, &mapping, interval, columns)
     })
@@ -257,12 +268,13 @@ fn cmd_plot_traces(args: &[String]) -> Result<(), String> {
 
 fn cmd_plot_auc(args: &[String]) -> Result<(), String> {
     let workspace = require_workspace_or_results_parent(args, "auc.csv")?;
+    let _workspace_lock = lisca::aligner::lock_analysis_workspace(&workspace)?;
     migrate_workspace(&workspace)?;
     let assay = flag_path(args, "--assay");
     let mapping = load_mapping_for_workspace(&workspace, assay.as_deref())?;
     eprintln!("plot-auc workspace={}", workspace.display());
-    apply_cli_exclusions(&workspace, args)?;
-    timed("plot-auc", || {
+    run_analysis(&workspace, "plot-auc", None, || {
+        apply_cli_exclusions(&workspace, args)?;
         publish_sample_tables_xlsx(&workspace, &mapping, "auc")?;
         run_plot_auc(&workspace, &mapping)
     })
@@ -270,6 +282,7 @@ fn cmd_plot_auc(args: &[String]) -> Result<(), String> {
 
 fn cmd_plot_fit(args: &[String]) -> Result<(), String> {
     let workspace = require_workspace_or_results_parent(args, "fit.csv")?;
+    let _workspace_lock = lisca::aligner::lock_analysis_workspace(&workspace)?;
     migrate_workspace(&workspace)?;
     let assay = flag_path(args, "--assay");
     let mapping = load_mapping_for_workspace(&workspace, assay.as_deref())?;
@@ -285,8 +298,8 @@ fn cmd_plot_fit(args: &[String]) -> Result<(), String> {
             .map(|value| value.to_string())
             .unwrap_or_else(|| "auto".to_string())
     );
-    apply_cli_exclusions(&workspace, args)?;
-    timed("plot-fit", || {
+    run_analysis(&workspace, "plot-fit", None, || {
+        apply_cli_exclusions(&workspace, args)?;
         publish_sample_tables_xlsx(&workspace, &mapping, "fit")?;
         run_plot_fit(&workspace, &mapping, interval, columns)
     })
@@ -296,7 +309,8 @@ fn cmd_pipeline(args: &[String]) -> Result<(), String> {
     reject_removed_jobs_flag(args)?;
     reject_removed_onset_flag(args)?;
     let workspace = require_workspace(args)?;
-    let assay = load_assay_json(&workspace)?;
+    let _workspace_lock = lisca::aligner::lock_analysis_workspace(&workspace)?;
+    let mut assay = load_assay_json(&workspace)?;
     let interval = interval_minutes(&assay)?;
     let full_frame = skip_segment(&assay);
     eprintln!(
@@ -304,13 +318,44 @@ fn cmd_pipeline(args: &[String]) -> Result<(), String> {
         workspace.display(),
         assay.type_
     );
-    timed("pipeline", || {
-        run_sync_with_mode(&workspace, &assay, full_frame)
-    })
+    // The transfection sidecar reads sample numbers as physical PosN IDs.
+    // Use the same resolved IDs for computation and publication, without
+    // rewriting the stored source indices in assay.json.
+    let mapping = build_sample_mapping(&assay)?;
+    // The trace writer skips missing positions, but later stages would still
+    // consume their old CSVs. Check every resolved crop before any writes.
+    if assay.type_ == AssayType::Transfection {
+        for position in mapping.positions() {
+            let directory = lisca_workspace::roi_pos_dir(&workspace, position);
+            if !directory.is_dir() {
+                return Err(format!(
+                    "Missing crop directory {}. Crop Pos{position} before running analysis.",
+                    directory.display()
+                ));
+            }
+        }
+    }
+    for (row, sample) in assay.samples.0.iter_mut().zip(&mapping) {
+        row.positions = sample
+            .positions
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+    }
+    assay.position_index_version = None;
+    run_analysis_with_mask_overwrite(
+        &workspace,
+        "pipeline",
+        Some((assay.type_, mapping)),
+        false,
+        || run_sync_with_mode(&workspace, &assay, full_frame),
+    )
 }
 
 fn cmd_killing_death_reporter(args: &[String]) -> Result<(), String> {
     let workspace = workspace_path_only(args, "killing-death-reporter")?;
+    let _workspace_lock = lisca::aligner::lock_analysis_workspace(&workspace)?;
     let assay = load_assay_json(&workspace)?;
     if assay.type_ != AssayType::KillingDeathReporter {
         return Err(format!(
@@ -318,13 +363,14 @@ fn cmd_killing_death_reporter(args: &[String]) -> Result<(), String> {
             assay.type_
         ));
     }
-    timed("killing-death-reporter", || {
+    run_analysis(&workspace, "killing-death-reporter", Some(&assay), || {
         killing::run_sync(&workspace, &assay)
     })
 }
 
 fn cmd_killing_engagement(args: &[String]) -> Result<(), String> {
     let workspace = workspace_path_only(args, "killing-engagement")?;
+    let _workspace_lock = lisca::aligner::lock_analysis_workspace(&workspace)?;
     let assay = load_assay_json(&workspace)?;
     if assay.type_ != AssayType::KillingEngagement {
         return Err(format!(
@@ -332,13 +378,14 @@ fn cmd_killing_engagement(args: &[String]) -> Result<(), String> {
             assay.type_
         ));
     }
-    timed("killing-engagement", || {
+    run_analysis(&workspace, "killing-engagement", Some(&assay), || {
         killing_engagement::run_sync(&workspace, &assay)
     })
 }
 
 fn cmd_lnp_binding(args: &[String]) -> Result<(), String> {
     let workspace = workspace_path_only(args, "lnp-binding")?;
+    let _workspace_lock = lisca::aligner::lock_analysis_workspace(&workspace)?;
     let assay = load_assay_json(&workspace)?;
     if assay.type_ != AssayType::LnpBinding {
         return Err(format!(
@@ -346,7 +393,9 @@ fn cmd_lnp_binding(args: &[String]) -> Result<(), String> {
             assay.type_
         ));
     }
-    timed("lnp-binding", || binding::run_sync(&workspace, &assay))
+    run_analysis(&workspace, "lnp-binding", Some(&assay), || {
+        binding::run_sync(&workspace, &assay)
+    })
 }
 
 /// One workspace directory and no flags. A dashed argument is an error before
@@ -363,9 +412,106 @@ fn workspace_path_only(args: &[String], command: &str) -> Result<PathBuf, String
     Ok(path)
 }
 
-fn timed(label: &str, work: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+// Segmentation can replace mask TIFFs without changing a single result CSV
+// or PNG. Include those inputs when deciding whether old traces still apply.
+fn mask_snapshot(workspace: &Path) -> std::io::Result<BTreeMap<PathBuf, (SystemTime, u64)>> {
+    let mut files = BTreeMap::new();
+    let directory = lisca_workspace::mask_dir(workspace);
+    if !directory.try_exists()? {
+        return Ok(files);
+    }
+    for pos in fs::read_dir(directory)? {
+        let pos = pos?;
+        if !pos.file_type()?.is_dir() || !pos.file_name().to_string_lossy().starts_with("Pos") {
+            continue;
+        }
+        for entry in fs::read_dir(pos.path())? {
+            let entry = entry?;
+            let metadata = entry.metadata()?;
+            if metadata.is_file() {
+                files.insert(entry.path(), (metadata.modified()?, metadata.len()));
+            }
+        }
+    }
+    Ok(files)
+}
+
+// The command owns the same workspace lock as the app through publication.
+// Standalone stages can update only part of an app run, whereas a complete
+// assay can publish its own generation when no app-only exclusions apply.
+fn run_analysis(
+    workspace: &Path,
+    label: &str,
+    complete_assay: Option<&AssayJsonFile>,
+    work: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let resolved = complete_assay
+        .map(|assay| build_sample_mapping(assay).map(|mapping| (assay.type_, mapping)))
+        .transpose()?;
+    run_analysis_with_mask_overwrite(workspace, label, resolved, false, work)
+}
+
+fn run_analysis_with_mask_overwrite(
+    workspace: &Path,
+    label: &str,
+    complete_assay: Option<(AssayType, SampleMapping)>,
+    force_masks: bool,
+    work: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     let started = Instant::now();
-    work()?;
+    let pending = analysis::analysis_incomplete(workspace)?;
+    let mapping = complete_assay.as_ref().map(|(_, mapping)| mapping);
+    let app_run = analysis::published_generation(workspace)?.is_some();
+    let legacy_results = !app_run
+        && !pending
+        && label == "segment"
+        && !analysis::workspace_analysis_manifest(workspace)?.is_empty();
+    if mapping.is_none() && !app_run && !pending && !legacy_results {
+        // Keep the existing standalone, stage-by-stage workflow.
+        work()?;
+    } else {
+        let exclusions = mapping
+            .map(|mapping| analysis::excluded_rois::load_for_mapping(workspace, mapping))
+            .transpose()?
+            .is_some_and(|doc| !doc.excluded.is_empty());
+        let before = OutputSnapshot::capture(workspace)?;
+        if let Some((assay_type, mapping)) = &complete_assay {
+            before.validate_inputs(workspace, mapping, *assay_type)?;
+        }
+        let masks = || {
+            matches!(label, "segment" | "pipeline")
+                .then(|| mask_snapshot(workspace))
+                .transpose()
+                .map_err(|error| format!("Cannot inspect segmentation masks: {error}"))
+        };
+        let previous_masks = masks()?;
+        let owner = analysis::analysis_update_owner(workspace)?;
+        analysis::begin_analysis_update(workspace)?;
+        let result = work();
+        // A forced rewrite can replace pixels without changing the file size
+        // or the timestamp on a coarse filesystem. Keep such runs pending.
+        if !force_masks
+            && before == OutputSnapshot::capture(workspace)?
+            && previous_masks == masks()?
+        {
+            if let Some(owner) = owner {
+                analysis::claim_analysis_update(workspace, Some(&owner), false)?;
+            } else if !pending {
+                analysis::finish_analysis_update(workspace)?;
+            }
+        } else if let (Ok(()), Some(mapping), false) = (&result, mapping, exclusions) {
+            before.publish(workspace, mapping, &uuid::Uuid::new_v4().to_string())?;
+            analysis::finish_analysis_update(workspace)?;
+        } else {
+            let reason = if exclusions {
+                "The standalone pipeline does not apply the app's saved ROI exclusions."
+            } else {
+                "This command changed only part of the analysis."
+            };
+            eprintln!("{reason} Files remain on disk. Run the full analysis in the LiSCA app to publish current results.");
+        }
+        result?;
+    }
     eprintln!("{label} done in {:.2}s", started.elapsed().as_secs_f64());
     Ok(())
 }
@@ -721,6 +867,153 @@ mod tests {
     }
 
     #[test]
+    fn standalone_segment_respects_a_crop_publication_lock() {
+        let workspace = tempfile::tempdir().unwrap();
+        let lock =
+            std::fs::File::create_new(workspace.path().join(".lisca-crop-analysis.lock")).unwrap();
+        lock.try_lock_shared().unwrap();
+        let args = [workspace.path().display().to_string()];
+        let error = cmd_segment(&args).unwrap_err();
+        assert!(error.contains("crop publication"), "{error}");
+        assert!(!workspace.path().join("mask").exists());
+    }
+
+    #[test]
+    fn standalone_segmentation_invalidates_traces_only_when_it_writes_a_mask() {
+        for app_run in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let workspace = root.path();
+            write_assay(workspace, "transfection", "2.75");
+            write_two_channel_position(workspace);
+            fs::create_dir_all(workspace.join("mask/Pos1")).unwrap();
+            let mask = workspace.join("mask/Pos1/Roi0.tif");
+            write_pages(&mask, &[vec![255; 4], vec![255; 4]]);
+            let before = fs::read(&mask).unwrap();
+            let snapshot = OutputSnapshot::capture(workspace).unwrap();
+            fs::create_dir_all(workspace.join("analysis/Pos1")).unwrap();
+            let traces = workspace.join("analysis/Pos1/ch1.csv");
+            fs::write(&traces, "previous traces").unwrap();
+            if app_run {
+                let mapping = load_mapping_for_workspace(workspace, None).unwrap();
+                snapshot
+                    .publish(workspace, &mapping, &uuid::Uuid::new_v4().to_string())
+                    .unwrap();
+            }
+            let mut args = vec![
+                workspace.display().to_string(),
+                "--gaussian-sigma=0.25".into(),
+            ];
+            cmd_segment(&args).unwrap();
+            assert_eq!(fs::read(&mask).unwrap(), before);
+            assert!(analysis::published_file(workspace, &traces).unwrap());
+            args.push("--force".into());
+            cmd_segment(&args).unwrap();
+            assert_ne!(fs::read(mask).unwrap(), before);
+            assert!(!analysis::published_file(workspace, &traces).unwrap());
+            assert_eq!(fs::read_to_string(traces).unwrap(), "previous traces");
+        }
+    }
+
+    #[test]
+    fn forced_segmentation_cannot_republish_traces_on_a_coarse_timestamp() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path();
+        let _lock = lisca::aligner::lock_analysis_workspace(workspace).unwrap();
+        fs::create_dir_all(workspace.join("analysis/Pos1")).unwrap();
+        fs::write(workspace.join("analysis/Pos1/ch1.csv"), "previous traces").unwrap();
+        fs::create_dir_all(workspace.join("mask/Pos1")).unwrap();
+        let mask = workspace.join("mask/Pos1/Roi1.tif");
+        fs::write(&mask, [0, 0, 1, 1]).unwrap();
+        let original_time = mask.metadata().unwrap().modified().unwrap();
+        run_analysis_with_mask_overwrite(workspace, "segment", None, true, || {
+            fs::write(&mask, [1, 1, 0, 0]).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&mask)
+                .unwrap()
+                .set_modified(original_time)
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert!(analysis::analysis_incomplete(workspace).unwrap());
+    }
+
+    #[test]
+    fn cli_publication_preserves_no_ops_and_hides_partial_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path();
+        let _lock = lisca::aligner::lock_analysis_workspace(workspace).unwrap();
+        let assay = serde_json::from_str(&assay_json("transfection", "2.75")).unwrap();
+        let csv = workspace.join("analysis/Pos1/ch1.csv");
+        fs::create_dir_all(csv.parent().unwrap()).unwrap();
+        let complete = |content: &str| {
+            run_analysis(workspace, "pipeline", Some(&assay), || {
+                fs::write(&csv, content).map_err(|error| error.to_string())
+            })
+        };
+        let exclusions = workspace.join("analysis/excluded-rois.json");
+        fs::write(&exclusions, r#"{"version":1,"excluded":[]}"#).unwrap();
+        complete("first").unwrap();
+        let first = analysis::published_generation(workspace).unwrap().unwrap();
+        assert!(analysis::published_file(workspace, &csv).unwrap());
+        run_analysis(workspace, "traces", None, || Ok(())).unwrap();
+        assert!(run_analysis(workspace, "traces", None, || Err("early".into())).is_err());
+        assert_eq!(
+            analysis::published_generation(workspace).unwrap(),
+            Some(first.clone())
+        );
+        assert!(analysis::published_file(workspace, &csv).unwrap());
+        run_analysis(workspace, "traces", None, || {
+            fs::write(&csv, "partial write").unwrap();
+            Err("failed after write".into())
+        })
+        .unwrap_err();
+        assert!(!analysis::published_file(workspace, &csv).unwrap());
+        assert_eq!(fs::read_to_string(&csv).unwrap(), "partial write");
+        let interrupted = uuid::Uuid::new_v4().to_string();
+        analysis::claim_analysis_update(workspace, Some(&interrupted), false).unwrap();
+        run_analysis(workspace, "segment", None, || Ok(())).unwrap();
+        assert!(analysis::analysis_incomplete(workspace).unwrap());
+        assert_eq!(
+            analysis::analysis_update_owner(workspace).unwrap(),
+            Some(interrupted)
+        );
+        complete("recovered").unwrap();
+        assert!(analysis::published_file(workspace, &csv).unwrap());
+        assert_ne!(
+            analysis::published_generation(workspace).unwrap(),
+            Some(first)
+        );
+        fs::write(
+            &exclusions,
+            r#"{"version":1,"excluded":[{"sample":"tcells","pos":1,"roi":1}]}"#,
+        )
+        .unwrap();
+        complete("standalone pipeline").unwrap();
+        assert!(!analysis::published_file(workspace, &csv).unwrap());
+        assert_eq!(fs::read_to_string(csv).unwrap(), "standalone pipeline");
+    }
+
+    #[test]
+    fn cli_rejects_stale_channels_before_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path();
+        let _lock = lisca::aligner::lock_analysis_workspace(workspace).unwrap();
+        let assay = serde_json::from_str(&assay_json("transfection", "2.75")).unwrap();
+        let stale = workspace.join("analysis/Pos1/ch5.csv");
+        fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        fs::write(&stale, "old channel").unwrap();
+        let error = run_analysis(workspace, "pipeline", Some(&assay), || {
+            panic!("must not run")
+        })
+        .unwrap_err();
+        assert!(error.contains("ch5.csv"));
+        assert_eq!(fs::read_to_string(stale).unwrap(), "old channel");
+        assert!(!analysis::analysis_incomplete(workspace).unwrap());
+    }
+
+    #[test]
     fn killing_engagement_writes_the_trace_png_and_the_summary_csv() {
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path();
@@ -729,6 +1022,8 @@ mod tests {
 
         cmd_killing_engagement(&[root.display().to_string()]).unwrap();
 
+        assert!(analysis::published_generation(root).unwrap().is_some());
+        assert!(!analysis::analysis_incomplete(root).unwrap());
         assert!(root.join("results/tcells/engagement_traces.png").is_file());
         assert!(root.join("analysis/Pos1/engagement_summary.csv").is_file());
     }

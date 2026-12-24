@@ -136,6 +136,7 @@ export class FullstackApi extends Context.Service<
     readonly saveExcludedRois: (
       workspacePath: string,
       document: ExcludedRoisDocument,
+      expected?: ExcludedRoisDocument,
     ) => Effect.Effect<ExcludedRoisDocument, AnalysisUnavailable | NativeUnavailable>;
     readonly listTasks: () => Effect.Effect<
       ReadonlyArray<TaskSummary>,

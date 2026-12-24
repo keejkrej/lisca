@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
-import { readProduct } from "./lisca-product.ts";
+import { artifactNames, readProduct, releaseLayout } from "./lisca-product.ts";
 import { nsisScript, parseArgs, stampWindowsExecutable } from "./package-lisca.ts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -41,6 +41,19 @@ describe("package-lisca arguments", () => {
 });
 
 describe("package-lisca dry run", () => {
+  const product = readProduct(root);
+  const macArch = process.platform === "darwin" && process.arch === "x64" ? "x86_64" : "aarch64";
+
+  it.each([
+    ["x64", "amd64", "linux-x86_64"],
+    ["arm64", "aarch64", "linux-aarch64"],
+  ])("plans Linux %s installer and updater names", (arch, label, updater) => {
+    expect(releaseLayout(product, "linux", arch).installer).toBe(
+      `apps/desktop/release/appimage/LiSCA_${product.version}_${label}.AppImage`,
+    );
+    expect(artifactNames(product, "linux", arch).updaterTarget).toBe(updater);
+  });
+
   it("prints valid artifact paths without credentials or a build", () => {
     const plan = dryRun(["--target", "macos"], {
       ...process.env,
@@ -55,21 +68,22 @@ describe("package-lisca dry run", () => {
     expect((plan.signing as Record<string, string>).updaterKey).toBe("absent");
   });
 
-  it("describes the release runner names even from another host", () => {
+  it("uses the local architecture on the host OS and the release runner on other targets", () => {
     const linux = dryRun(["--target", "linux"]);
+    const linuxArm = process.platform === "linux" && process.arch === "arm64";
     expect((linux.artifacts as Record<string, string>).installer).toBe(
-      "apps/desktop/release/appimage/LiSCA_0.6.1_amd64.AppImage",
+      `apps/desktop/release/appimage/LiSCA_${product.version}_${linuxArm ? "aarch64" : "amd64"}.AppImage`,
     );
-    expect(linux.updaterTarget).toBe("linux-x86_64");
+    expect(linux.updaterTarget).toBe(linuxArm ? "linux-aarch64" : "linux-x86_64");
 
     const windows = dryRun(["--target", "windows"]);
     expect((windows.artifacts as Record<string, string>).installer).toBe(
-      "apps/desktop/release/nsis/LiSCA_0.6.1_x64-setup.exe",
+      `apps/desktop/release/nsis/LiSCA_${product.version}_x64-setup.exe`,
     );
 
     const macos = dryRun(["--target", "macos"]);
     expect((macos.artifacts as Record<string, string>).installer).toBe(
-      "apps/desktop/release/dmg/LiSCA_0.6.1_aarch64.dmg",
+      `apps/desktop/release/dmg/LiSCA_${product.version}_${macArch}.dmg`,
     );
   });
 
@@ -84,7 +98,7 @@ describe("package-lisca dry run", () => {
     });
     expect(release.releaseArtifacts).toBe(true);
     expect((release.artifacts as Record<string, string>).updater).toBe(
-      "apps/desktop/release/macos/LiSCA_aarch64.app.tar.gz",
+      `apps/desktop/release/macos/LiSCA_${macArch}.app.tar.gz`,
     );
     expect((release.signing as Record<string, string>).updaterKey).toBe("absent");
   });

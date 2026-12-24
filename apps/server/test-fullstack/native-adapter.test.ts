@@ -1,5 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -124,5 +133,176 @@ describe("native FullstackApi adapter (fake addon)", () => {
     );
     expect(inspection.positions).toEqual([1, 2]);
     expect(inspection.labels).toEqual(["1", "2"]);
+  });
+
+  it("distinguishes missing exclusions from unreadable or invalid data", async () => {
+    const api = await Effect.runPromise(
+      FullstackApi.pipe(Effect.provide(layerNativeApiWith(makeBinding([])))),
+    );
+    await Promise.all(
+      [
+        "{",
+        '{"version":2,"excluded":[]}',
+        '{"version":1,"excluded":[{"sample":" ","pos":0,"roi":2}]}',
+        '{"version":1,"excluded":[{"sample":"A","pos":-1,"roi":2}]}',
+        '{"version":1,"excluded":[{"sample":"A","pos":0,"roi":4294967296}]}',
+      ].map(async (text) => {
+        const isolated = mkdtempSync(join(root, "exclusions-"));
+        const path = join(isolated, "analysis", "excluded-rois.json");
+        const empty = { version: 1, excluded: [] } as const;
+        expect(await Effect.runPromise(api.readExcludedRois(isolated))).toEqual(empty);
+        mkdirSync(join(isolated, "analysis"));
+        writeFileSync(path, text);
+        const error = await Effect.runPromise(api.readExcludedRois(isolated).pipe(Effect.flip));
+        expect(error).toMatchObject({ _tag: "AnalysisUnavailable" });
+        expect(error.reason).toContain("excluded-rois.json");
+        const rejected = await Effect.runPromise(
+          api.saveExcludedRois(isolated, empty).pipe(Effect.flip),
+        );
+        expect(rejected).toMatchObject({ _tag: "AnalysisUnavailable" });
+        expect(readFileSync(path, "utf8")).toBe(text);
+      }),
+    );
+  });
+
+  it("checks sample ownership from published positions and lets users remove stale records", async () => {
+    const isolated = mkdtempSync(join(root, "sample-positions-"));
+    const samples = { A: [1, 3], B: [2, 3] };
+    writeFileSync(
+      join(isolated, ".lisca-analysis-results.json"),
+      JSON.stringify({
+        generation: "5b14c068-6382-498d-85d5-837e91dfc2e0",
+        files: [],
+        samples,
+      }),
+    );
+    const api = await Effect.runPromise(
+      FullstackApi.pipe(
+        Effect.provide(
+          layerNativeApiWith({
+            ...makeBinding([]),
+            analysisLatest: () => ({ status: "completed", resultFiles: [] }),
+          }),
+        ),
+      ),
+    );
+    const latest = await Effect.runPromise(api.analysisLatest(isolated));
+    expect(latest?.samplePositions).toEqual(samples);
+    const alias = join(root, "linked-workspace");
+    symlinkSync(isolated, alias, "junction");
+    const viaAlias = await Effect.runPromise(api.analysisLatest(alias + "/."));
+    expect(viaAlias?.publishedWorkspace).toBe(realpathSync(isolated));
+    const empty = { version: 1, excluded: [] } as const;
+    await Promise.all(
+      [2, 3, 4].map(async (pos) => {
+        const wrong = { version: 1, excluded: [{ sample: "A", pos, roi: 3 }] } as const;
+        const error = await Effect.runPromise(
+          api.saveExcludedRois(isolated, wrong, empty).pipe(Effect.flip),
+        );
+        expect(error.reason).toContain("does not belong exclusively to");
+      }),
+    );
+    expect(await Effect.runPromise(api.readExcludedRois(isolated))).toEqual(empty);
+    const valid = { version: 1, excluded: [{ sample: "A", pos: 1, roi: 3 }] } as const;
+    await Effect.runPromise(api.saveExcludedRois(isolated, valid, empty));
+    const old = {
+      version: 1,
+      excluded: [...valid.excluded, { sample: "old", pos: 4, roi: 9 }],
+    } as const;
+    writeFileSync(join(isolated, "analysis", "excluded-rois.json"), JSON.stringify(old));
+    await Effect.runPromise(api.saveExcludedRois(isolated, valid, old));
+    expect(await Effect.runPromise(api.readExcludedRois(isolated))).toEqual(valid);
+  });
+
+  it("checks current sample owners and raw names after Metadata changes", async () => {
+    const isolated = mkdtempSync(join(root, "edited-assay-"));
+    writeFileSync(
+      join(isolated, ".lisca-analysis-results.json"),
+      JSON.stringify({
+        generation: "5b14c068-6382-498d-85d5-837e91dfc2e0",
+        files: [],
+        samples: { A_B: [1], C: [2] },
+        sample_names: { A_B: "A B", C: "C" },
+      }),
+    );
+    const current = (name: string, moved: boolean) =>
+      writeFileSync(
+        join(isolated, "assay.json"),
+        JSON.stringify({
+          ...JSON.parse(assayJson),
+          workspace: { path: isolated },
+          samples: [
+            { name, positions: moved ? "1" : "0" },
+            { name: "C", positions: moved ? "0" : "1" },
+          ],
+        }),
+      );
+    const api = await Effect.runPromise(
+      FullstackApi.pipe(Effect.provide(layerNativeApiWith(makeBinding([])))),
+    );
+    const initial = { version: 1, excluded: [] } as const;
+    const next = { version: 1, excluded: [{ sample: "A_B", pos: 1, roi: 3 }] } as const;
+    current("A B", true);
+    const moved = await Effect.runPromise(
+      api.saveExcludedRois(isolated, next, initial).pipe(Effect.flip),
+    );
+    expect(moved.reason).toContain("does not belong exclusively");
+    current("A/B", false);
+    const renamed = await Effect.runPromise(
+      api.saveExcludedRois(isolated, next, initial).pipe(Effect.flip),
+    );
+    expect(renamed.reason).toContain("changed");
+    expect(await Effect.runPromise(api.readExcludedRois(isolated))).toEqual(initial);
+    current("A B", false);
+    await Effect.runPromise(api.saveExcludedRois(isolated, next, initial));
+    current("A/B", true);
+    await Effect.runPromise(api.saveExcludedRois(isolated, initial, next));
+    expect(await Effect.runPromise(api.readExcludedRois(isolated))).toEqual(initial);
+  });
+
+  it("rejects stale and concurrent edits without silently losing an exclusion", async () => {
+    const isolated = mkdtempSync(join(root, "concurrent-exclusions-"));
+    const api = await Effect.runPromise(
+      FullstackApi.pipe(Effect.provide(layerNativeApiWith(makeBinding([])))),
+    );
+    const empty = { version: 1, excluded: [] } as const;
+    const docs = [1, 2].map(
+      (roi) => ({ version: 1, excluded: [{ sample: "A", pos: 0, roi }] }) as const,
+    );
+    const writes = await Promise.allSettled(
+      docs.map((doc) => Effect.runPromise(api.saveExcludedRois(isolated, doc, empty))),
+    );
+    const winner = writes.findIndex((v) => v.status === "fulfilled");
+    expect(writes.filter((v) => v.status === "fulfilled")).toHaveLength(1);
+    expect(await Effect.runPromise(api.readExcludedRois(isolated))).toEqual(docs[winner]);
+    const conflict = await Effect.runPromise(
+      api.saveExcludedRois(isolated, docs[1 - winner]!, empty).pipe(Effect.flip),
+    );
+    expect(conflict.reason).toContain("Reload");
+    expect(await Effect.runPromise(api.readExcludedRois(isolated))).toEqual(docs[winner]);
+    const merged = { version: 1, excluded: docs.flatMap((doc) => doc.excluded) } as const;
+    await Effect.runPromise(api.saveExcludedRois(isolated, merged, docs[winner]!));
+    expect(await Effect.runPromise(api.readExcludedRois(isolated))).toEqual(merged);
+    expect(readdirSync(join(isolated, "analysis"))).toEqual(["excluded-rois.json"]);
+  });
+
+  it("publishes complete exclusion changes and preserves the previous file on invalid input", async () => {
+    const isolated = mkdtempSync(join(root, "save-exclusions-"));
+    const api = await Effect.runPromise(
+      FullstackApi.pipe(Effect.provide(layerNativeApiWith(makeBinding([])))),
+    );
+    const saved = { version: 1, excluded: [{ sample: "A", pos: 0, roi: 3 }] } as const;
+    await Effect.runPromise(api.saveExcludedRois(isolated, saved));
+    const rejected = await Effect.runPromise(
+      api
+        .saveExcludedRois(isolated, { version: 1, excluded: [{ sample: "A", pos: 0, roi: -1 }] })
+        .pipe(Effect.flip),
+    );
+    expect(rejected).toMatchObject({ _tag: "AnalysisUnavailable" });
+    expect(await Effect.runPromise(api.readExcludedRois(isolated))).toEqual(saved);
+    const empty = { version: 1, excluded: [] } as const;
+    await Effect.runPromise(api.saveExcludedRois(isolated, empty, saved));
+    expect(await Effect.runPromise(api.readExcludedRois(isolated))).toEqual(empty);
+    expect(readdirSync(join(isolated, "analysis"))).toEqual(["excluded-rois.json"]);
   });
 });

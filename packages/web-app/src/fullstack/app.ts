@@ -7,7 +7,8 @@ import { IdleStageShell } from "./components/idle-stage-shell";
 import { ProductExpertMode } from "./components/product-shell";
 import { hostControls } from "./host-controls";
 import { AlignPage } from "./pages/align-page";
-import { AnnotatePage } from "./pages/annotate-page";
+import { AnnotatePage, UnavailableCrop } from "./pages/annotate-page";
+import { parseCropIndex, type MeasuredFrame } from "./types";
 import { AnalysisPage } from "./pages/analysis-page";
 import { MetadataPage } from "./pages/metadata-page";
 import { OnboardingPage } from "./pages/onboarding-page";
@@ -67,19 +68,42 @@ const FullstackAppRoot = Html.component({
           if (annotateRoute.search.workspace === undefined) {
             return IdleStageShell(h, "annotate");
           }
-          const parseOptionalIndex = (raw: string | undefined): number | undefined => {
-            if (raw === undefined || !/^\d+$/.test(raw.trim())) return undefined;
-            const value = Number(raw.trim());
-            return Number.isSafeInteger(value) ? value : undefined;
-          };
-          const initialPos = parseOptionalIndex(annotateRoute.search.pos);
-          const initialRoi = parseOptionalIndex(annotateRoute.search.roi);
+          const { workspace, pos, roi, channel, time, z, run, sample } = annotateRoute.search;
+          const initialPos = pos === undefined ? undefined : parseCropIndex(pos);
+          const initialRoi = roi === undefined ? undefined : parseCropIndex(roi);
+          if (initialPos === null || initialRoi === null) return UnavailableCrop(h, workspace);
+          let measuredFrame: MeasuredFrame | undefined;
+          if ([channel, time, z, run, sample].some((value) => value !== undefined)) {
+            const signal = parseCropIndex(channel ?? "");
+            const frame = parseCropIndex(time ?? "");
+            if (
+              initialPos === undefined ||
+              initialRoi === undefined ||
+              signal === null ||
+              frame === null ||
+              z !== "0" ||
+              !run?.trim() ||
+              !sample?.trim()
+            ) {
+              return UnavailableCrop(h, workspace);
+            }
+            measuredFrame = {
+              pos: initialPos,
+              roi: initialRoi,
+              channel: signal,
+              time: frame,
+              z: 0,
+              run,
+              sample,
+            };
+          }
           return AnnotatePage(h, {
-            key: `annotate:${annotateRoute.search.workspace}:${initialPos ?? ""}:${initialRoi ?? ""}`,
+            key: "annotate:" + JSON.stringify([workspace, initialPos, initialRoi, measuredFrame]),
             props: {
-              workspacePath: annotateRoute.search.workspace,
+              workspacePath: workspace,
               ...(initialPos === undefined ? {} : { initialPos }),
               ...(initialRoi === undefined ? {} : { initialRoi }),
+              ...(measuredFrame === undefined ? {} : { measuredFrame }),
             },
           });
         },

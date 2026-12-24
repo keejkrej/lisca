@@ -8,6 +8,7 @@ export {
   emptyMetadataForm,
   documentFromJson,
   formFromDocument,
+  assaySampleOwnership,
   formToJson,
   formWithAssayId,
   formWithDataSourcePath,

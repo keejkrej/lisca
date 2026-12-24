@@ -53,7 +53,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,id=lisca-cargo-registry 
 FROM debian:trixie-slim AS runtime
 
 ARG BUN_VERSION=1.3.14
-ARG TARGETARCH=amd64
+ARG TARGETARCH
 ARG PUBLIC_PORT=18767
 ARG FULLSTACK_PORT=18867
 

@@ -93,12 +93,79 @@ pub fn interval_minutes(assay_json: &AssayJsonFile) -> Result<f64, String> {
     }
 }
 
+// The pinned transfection sidecar uses a uniform filter of width 2r + 1
+// and a Gaussian truncated at 4 sigma. ndarray-ndimage panics if either
+// half-width exceeds an image axis. Its compact index also accepts bboxes
+// without x/y, so read only the fields the filters and mask lookup use.
+fn validate_segment_filters(
+    workspace: &Path,
+    positions: Vec<u32>,
+    options: &SegmentOptions,
+) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    struct Index {
+        position: u32,
+        rois: Vec<Roi>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Roi {
+        roi: u32,
+        #[serde(rename = "fileName")]
+        file_name: String,
+        bbox: Dimensions,
+    }
+    #[derive(serde::Deserialize)]
+    struct Dimensions {
+        w: u32,
+        h: u32,
+    }
+
+    if !options.gaussian_sigma.is_finite() || options.gaussian_sigma < 0.0 {
+        return Err("Segmentation Gaussian sigma must be finite and nonnegative.".into());
+    }
+    if options.variation_radius > u32::MAX / 2 {
+        return Err("Segmentation variation radius is too large for the filter width.".into());
+    }
+    let gaussian_radius = (4.0 * options.gaussian_sigma + 0.5).floor() as u64;
+    let minimum = gaussian_radius.max(u64::from(options.variation_radius));
+    for pos in positions {
+        let path = lisca_workspace::roi_index_path(workspace, pos);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            // The sidecar skips positions with no crop and reports missing indexes.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("Cannot read {}: {error}", path.display())),
+        };
+        let index: Index = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Invalid {}: {error}", path.display()))?;
+        for roi in index.rois {
+            let Dimensions { w, h } = roi.bbox;
+            if u64::from(w.min(h)) >= minimum {
+                continue;
+            }
+            if !options.force
+                && lisca_workspace::mask_pos_dir(workspace, index.position)
+                    .join(roi.file_name)
+                    .exists()
+            {
+                continue;
+            }
+            return Err(format!(
+                "Cannot segment Pos{pos}/Roi{} ({w} × {h} pixels). The selected filters require at least {minimum} pixels in both dimensions. Enlarge the ROI in Align and crop again in a new workspace.",
+                roi.roi
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn run_segment(
     workspace: &Path,
     mapping: &SampleMapping,
     options: &SegmentOptions,
 ) -> Result<(), String> {
     let SegmentBackend::Otsu = options.backend;
+    validate_segment_filters(workspace, mapping.positions(), options)?;
     let sidecar_options = lisca_transfection::SegmentOptions {
         variation_radius: options.variation_radius,
         gaussian_sigma: options.gaussian_sigma,
@@ -202,6 +269,10 @@ pub fn run_sync_with_mode(
     let sidecar_assay = serde_json::to_value(assay_json)
         .and_then(serde_json::from_value)
         .map_err(|error| format!("invalid transfection assay: {error}"))?;
+    if !full_frame {
+        let mapping = lisca_transfection::build_sample_mapping(&sidecar_assay)?;
+        validate_segment_filters(workspace, mapping.positions(), &SegmentOptions::default())?;
+    }
     lisca_transfection::run_pipeline_with_mode(workspace, &sidecar_assay, full_frame)
 }
 
@@ -209,6 +280,77 @@ pub fn run_sync_with_mode(
 mod tests {
     use super::*;
     use crate::analysis::sample::{SampleAnalysis, SampleMapping};
+    use std::fs;
+
+    fn small_roi(workspace: &Path, w: u32, h: u32) -> SampleMapping {
+        let pos = workspace.join("roi/Pos1");
+        fs::create_dir_all(&pos).unwrap();
+        let file = fs::File::create(pos.join("Roi1.tif")).unwrap();
+        tiff::encoder::TiffEncoder::new(file)
+            .unwrap()
+            .write_image::<tiff::encoder::colortype::Gray8>(w, h, &vec![20; (w * h) as usize])
+            .unwrap();
+        let index = serde_json::json!({
+            "position": 1, "axisOrder": "TCZYX", "timeCount": 1, "channelCount": 1, "zCount": 1,
+            "rois": [{"roi": 1, "fileName": "Roi1.tif", "bbox": {"w": w, "h": h}}]
+        });
+        fs::write(pos.join("index.json"), index.to_string()).unwrap();
+        SampleMapping(vec![SampleAnalysis {
+            name: "test".into(),
+            positions: vec![1],
+            signal: vec![0],
+            segmentation: 0,
+        }])
+    }
+
+    #[test]
+    fn segmentation_rejects_small_inputs_before_filtering_and_accepts_the_exact_limit() {
+        let options = SegmentOptions {
+            jobs: 1,
+            ..SegmentOptions::default()
+        };
+        for (w, h) in [(1, 10), (2, 2), (3, 4), (4, 3), (4, 4)] {
+            let root = tempfile::tempdir().unwrap();
+            let mapping = small_roi(root.path(), w, h);
+            let result = run_segment(root.path(), &mapping, &options);
+            let mask = root.path().join("mask/Pos1/Roi1.tif");
+            if w.min(h) == 4 {
+                result.expect("four pixels is supported");
+                assert!(mask.is_file());
+            } else {
+                let error = result.unwrap_err();
+                assert!(
+                    error.contains("Pos1/Roi1") && error.contains("at least 4"),
+                    "{error}"
+                );
+                assert!(!mask.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn segmentation_respects_custom_radii_and_preserves_a_reusable_small_mask() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path();
+        let mapping = small_roi(workspace, 2, 2);
+        let options = SegmentOptions {
+            jobs: 1,
+            ..SegmentOptions::default()
+        };
+        let mut custom = SegmentOptions {
+            gaussian_sigma: 0.5,
+            ..options.clone()
+        };
+        run_segment(workspace, &mapping, &custom).expect("both radii equal two");
+        let mask = workspace.join("mask/Pos1/Roi1.tif");
+        let original = fs::read(&mask).unwrap();
+        run_segment(workspace, &mapping, &options).expect("existing mask skips filtering");
+        custom.force = true;
+        custom.variation_radius = 3;
+        let error = run_segment(workspace, &mapping, &custom).unwrap_err();
+        assert!(error.contains("at least 3"), "{error}");
+        assert_eq!(fs::read(mask).unwrap(), original);
+    }
 
     #[test]
     fn segment_errors_on_empty_mapping() {

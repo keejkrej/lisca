@@ -109,18 +109,13 @@ pub enum Op {
     AnalysisLatest {
         path: String,
     },
-    AnalysisResults {
-        path: String,
-    },
-    AnalysisRunManifest {
-        path: String,
-    },
     AnalysisPlotPreview {
         workspace: String,
         path: String,
     },
     SaveResultPdf {
         workspace: String,
+        publication: crate::analysis::Publication,
         path: std::path::PathBuf,
         pages: Vec<crate::analysis::pdf::Page>,
     },
@@ -169,10 +164,8 @@ pub enum ReplyKind {
     AnalysisStarted(Result<rt::AnalysisProgressV1, NativeError>),
     AnalysisCancelled(Result<Option<rt::AnalysisProgressV1>, NativeError>),
     AnalysisLatest(Result<Option<rt::AnalysisProgressV1>, NativeError>),
-    AnalysisResults(Result<Option<rt::AnalysisProgressV1>, NativeError>),
-    AnalysisRunManifest(Result<Vec<rt::AnalysisFileV1>, NativeError>),
     AnalysisPlotPreview(Result<PlotPreview, NativeError>),
-    ResultPdf(Result<std::path::PathBuf, String>),
+    ResultPdf(Result<std::path::PathBuf, NativeError>),
     InferenceHealth(Result<rt::InferenceHealthV1, NativeError>),
     InferenceConfigured(Result<rt::InferenceHealthV1, NativeError>),
     InferenceReferences(Result<Vec<rt::ReferenceSetV1>, NativeError>),
@@ -421,18 +414,20 @@ fn execute(core: &NativeRuntime, generation: &AtomicU64, op: Op) -> ReplyKind {
             ReplyKind::AnalysisCancelled(core.cancel_analysis(&request_id))
         }
         Op::AnalysisLatest { path } => ReplyKind::AnalysisLatest(core.analysis_latest(&path)),
-        Op::AnalysisResults { path } => ReplyKind::AnalysisResults(core.analysis_results(&path)),
-        Op::AnalysisRunManifest { path } => {
-            ReplyKind::AnalysisRunManifest(core.analysis_run_manifest(&path))
-        }
         Op::AnalysisPlotPreview { workspace, path } => {
             ReplyKind::AnalysisPlotPreview(crate::analysis::decode_plot(&workspace, &path))
         }
         Op::SaveResultPdf {
             workspace,
+            publication,
             path,
             pages,
-        } => ReplyKind::ResultPdf(crate::analysis::pdf::save(&workspace, path, &pages)),
+        } => ReplyKind::ResultPdf(crate::analysis::pdf::save(
+            &workspace,
+            &publication,
+            path,
+            &pages,
+        )),
         Op::InferenceHealth => ReplyKind::InferenceHealth(core.inference_health()),
         Op::InferenceConfigure { config } => {
             ReplyKind::InferenceConfigured(core.configure_inference(config))

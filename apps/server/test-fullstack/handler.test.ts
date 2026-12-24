@@ -123,7 +123,7 @@ describe("native fullstack SSR page", () => {
     expect(response.status).toBe(200);
     const html = await response.text();
     expect(html).toContain("Research field");
-    expect(html).toContain("LNP transfection");
+    expect(html).toContain(">Transfection</span>");
     expect(html).toContain('aria-label="Open existing assay"');
     expect(html).toContain(">New</button>");
     expect(html).not.toContain("Add ?workspace=");
@@ -146,7 +146,7 @@ describe("native fullstack SSR page", () => {
     const html = await response.text();
     expect(html).toContain('data-testid="onboarding-page"');
     expect(html).toContain("What biology are you imaging?");
-    expect(html).toContain("LNP delivery");
+    expect(html).toContain("Transfection and binding");
     expect(html).toContain("Cell killing");
     expect(html).toContain("Onboarding preview");
     expect(html).toContain("/assets/onboarding/field-lnp-delivery.webp");
@@ -512,6 +512,41 @@ describe("fullstack analysis, tasks and file delivery", () => {
 
   afterAll(async () => {
     await server.dispose();
+  });
+
+  it("keeps live analysis progress separate from the on-disk results request", async () => {
+    const host = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request) => {
+        const url = new URL(request.url);
+        if (url.searchParams.get("workspace") !== sampleWorkspacePath)
+          return new Response(null, { status: 400 });
+        return Response.json({
+          requestId: url.pathname,
+          status: "completed",
+          stage: "completed",
+          progress: 100,
+          resultFiles: [],
+        });
+      },
+    });
+    try {
+      const layer = layerFullstackHttp(`http://127.0.0.1:${host.port}`).pipe(
+        Layer.provide(FetchHttpClient.layer),
+      );
+      const paths = await Effect.runPromise(
+        Effect.gen(function* () {
+          const api = yield* FullstackApi;
+          const latest = yield* api.analysisLatest(sampleWorkspacePath);
+          const results = yield* api.analysisResults(sampleWorkspacePath);
+          return [latest?.requestId, results?.requestId];
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(paths).toEqual(["/api/analysis/latest", "/api/analysis/results"]);
+    } finally {
+      host.stop(true);
+    }
   });
 
   it("starts analysis and serves its manifest", async () => {

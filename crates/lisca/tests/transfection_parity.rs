@@ -167,6 +167,72 @@ fn auc_stage_matches_reference_trapz() {
 }
 
 #[test]
+fn pipeline_resolves_folder_index_to_the_cropped_position() {
+    let temp = tempdir().unwrap();
+    let fixture = SyntheticWorkspace::build(temp.path());
+    let root = &fixture.root;
+    let assay_path = root.join("assay.json");
+    let mut assay = read_assay_json(root);
+    // The catalog contains only Pos1, selected by its zero-based index 0.
+    assay.data = serde_json::from_value(serde_json::json!({
+        "type": "folder", "path": root.join("roi"),
+        "template": { "subfolder": "Pos{p}", "filename": "roi_{t}" }
+    }))
+    .unwrap();
+    assay.position_index_version = Some(1);
+    assay.samples.0[0].positions = "0".into();
+    let original = serde_json::to_string(&assay).unwrap();
+    fs::write(&assay_path, &original).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_lisca-analyze"))
+        .arg("pipeline")
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (_, rows) = read_results_csv(&root.join("analysis/Pos1/ch1.csv"));
+    assert_eq!(rows.len(), fixture.expected_trace_rows().len());
+    assert!(!root.join("analysis/Pos0").exists());
+    assert_eq!(fs::read_to_string(assay_path).unwrap(), original);
+}
+
+#[test]
+fn pipeline_rejects_stale_traces_for_a_missing_selected_crop() {
+    let temp = tempdir().unwrap();
+    let fixture = SyntheticWorkspace::build(temp.path());
+    let root = &fixture.root;
+    let mut assay = read_assay_json(root);
+    let mapping = build_sample_mapping(&assay).unwrap();
+    run_traces(root, &mapping, 1).unwrap();
+    // Pos1 can still be measured. Only an old trace remains for Pos2.
+    fs::rename(root.join("analysis/Pos1"), root.join("analysis/Pos2")).unwrap();
+    let stale = root.join("analysis/Pos2/ch1.csv");
+    let original = fs::read(&stale).unwrap();
+    assay.samples.0[0].positions = "1,2".into();
+    fs::write(root.join("assay.json"), serde_json::to_vec(&assay).unwrap()).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_lisca-analyze"))
+        .arg("pipeline")
+        .arg(root)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("Pos2"), "{stderr}");
+    assert_eq!(fs::read(stale).unwrap(), original);
+    assert!(!root.join("analysis/Pos1/ch1.csv").exists());
+    assert!(!root.join("analysis/Pos2/auc.csv").exists());
+    assert!(lisca::analysis::published_generation(root)
+        .unwrap()
+        .is_none());
+    assert!(!lisca::analysis::analysis_incomplete(root).unwrap());
+}
+
+#[test]
 fn pipeline_ignores_retired_onset_setting() {
     let temp = tempdir().expect("tempdir");
     let fixture = SyntheticWorkspace::build(temp.path());

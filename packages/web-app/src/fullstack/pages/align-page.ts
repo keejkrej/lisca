@@ -43,7 +43,9 @@ import { Effect, Option, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 
 import {
+  activeCropId,
   CancelAlignCrop,
+  cropProgressMessage,
   DetectAlignGrid,
   InspectAlignCrop,
   SaveAlignBbox,
@@ -156,9 +158,9 @@ const StageModelSchema = Schema.Struct({
   cropUnaligned: Schema.NullOr(Schema.Array(Schema.Int)),
   cropConfirm: Schema.NullOr(Schema.Array(AlignCropTarget)),
   cropProgress: Schema.NullOr(CropProgressSchema),
+  startingCropId: Schema.NullOr(Schema.String),
   cropRequestId: Schema.NullOr(Schema.String),
   cropError: Schema.NullOr(Schema.String),
-  cropSeq: Schema.Number,
 });
 
 type StageModel = typeof StageModelSchema.Type;
@@ -273,9 +275,11 @@ const frameDisplay = (
 };
 
 const stageBusy = (model: StageModel) =>
-  model.saving || model.detecting || model.cropInspecting || model.cropRequestId !== null;
-const cropTerminal = (status: CropProgress["status"]) =>
-  status === "completed" || status === "error" || status === "cancelled";
+  model.saving ||
+  model.detecting ||
+  model.cropInspecting ||
+  model.startingCropId !== null ||
+  model.cropRequestId !== null;
 
 const axisNavigation = (
   values: readonly number[],
@@ -324,7 +328,16 @@ export const AlignStageNoDeps = Html.component({
   message: AlignMessage,
   events: AlignNavigationEvents,
   reads: { expertMode: { owner: ProductExpertMode, optional: true } },
-  restore: (model) => ({ ...model, frame: null }),
+  restore: (model) => ({
+    ...model,
+    frame: null,
+    detecting: false,
+    saving: false,
+    submitted: null,
+    leaveApproved: false,
+    cropInspecting: false,
+    startingCropId: null,
+  }),
 }).make({
   init: ($) => {
     const saved = $.props.savedState as SavedAlignState | null;
@@ -361,10 +374,10 @@ export const AlignStageNoDeps = Html.component({
       cropInspectionKey: null,
       cropUnaligned: null,
       cropConfirm: null,
-      cropProgress: ($.props.cropLatest as CropProgress | null) ?? null,
-      cropRequestId: null,
-      cropError: null,
-      cropSeq: 0,
+      cropProgress: $.props.cropLatest,
+      startingCropId: null,
+      cropRequestId: activeCropId($.props.cropLatest),
+      cropError: $.props.cropLatest?.error ?? null,
     };
   },
   update: {
@@ -546,6 +559,8 @@ export const AlignStageNoDeps = Html.component({
     SaveFailed: ($, { reason }) =>
       $.evolve({ saving: false, submitted: null, saveError: reason, status: reason }),
     CropInspectRequested: ($) => {
+      if (stageBusy($.model) || $.model.cropConfirm !== null || $.model.cropUnaligned !== null)
+        return $.model;
       const action = { kind: "crop" } as const;
       return alignmentDirty($.model)
         ? $.evolve({ pending: action })
@@ -582,7 +597,7 @@ export const AlignStageNoDeps = Html.component({
     CropInspectFailed: ($, { reason }) =>
       $.evolve({ cropInspecting: false, cropError: reason, status: reason }),
     CropStartRequested: ($, { decision }) => {
-      if ($.model.cropConfirm === null) return $.model;
+      if (stageBusy($.model) || $.model.cropConfirm === null) return $.model;
       if (
         $.props.cropScopeError !== null ||
         $.model.cropInspectionKey !== cropInspectionKey($.props)
@@ -615,10 +630,10 @@ export const AlignStageNoDeps = Html.component({
       // workspaces must not reuse a Position's request id from another run.
       const requestId = alignCropRequestId($.props.workspacePath, $.props.pos);
       return $.evolve({
-        cropSeq: $.model.cropSeq + 1,
         cropConfirm: null,
         cropError: null,
-        cropRequestId: requestId,
+        cropProgress: null,
+        startingCropId: requestId,
         status: "Starting crop…",
       }).run(
         StartAlignCrop.make({
@@ -630,26 +645,48 @@ export const AlignStageNoDeps = Html.component({
         }),
       );
     },
-    CropStarted: ($, { requestId }) =>
-      $.model.cropRequestId === null
+    // The host may attach our submission to another running request.
+    CropStarted: ($, { submittedId, requestId }) =>
+      $.model.startingCropId !== submittedId
         ? $.model
-        : $.evolve({ cropRequestId: requestId, status: "Crop queued." }),
-    CropStartFailed: ($, { reason }) =>
-      $.evolve({ cropRequestId: null, cropError: reason, status: reason }),
-    CropProgressed: ($, { progress }) =>
-      $.evolve({
+        : $.evolve({ startingCropId: null, cropRequestId: requestId, status: "Crop queued." }),
+    CropStartFailed: ($, { submittedId, reason }) =>
+      $.model.startingCropId !== submittedId
+        ? $.model
+        : $.evolve({ startingCropId: null, cropError: reason, status: reason }),
+    CropProgressed: ($, { progress }) => {
+      if (progress.requestId !== $.model.cropRequestId) return $.model;
+      return $.evolve({
         cropProgress: progress,
-        cropRequestId: cropTerminal(progress.status) ? null : $.model.cropRequestId,
-        status: progress.message ?? `Crop ${progress.status}.`,
-      }),
-    CropProgressFailed: ($, { reason }) =>
-      $.evolve({ cropError: reason, cropRequestId: null, status: reason }),
+        cropRequestId: activeCropId(progress),
+        cropError: progress.error ?? null,
+        status: progress.error ?? progress.message ?? `Crop ${progress.status}.`,
+      });
+    },
+    CropProgressFailed: ($, { requestId, reason }) =>
+      $.model.cropRequestId !== requestId
+        ? $.model
+        : $.evolve({ cropError: reason, status: reason }),
     CropCancelRequested: ($) =>
       $.model.cropRequestId === null
         ? $.evolve({ cropConfirm: null, cropUnaligned: null, status: "Crop cancelled." })
-        : $.run(CancelAlignCrop.make({ requestId: $.model.cropRequestId })),
-    CropCancelled: ($) =>
-      $.evolve({ cropRequestId: null, cropProgress: null, status: "Crop cancelled." }),
+        : $.run(
+            CancelAlignCrop.make({
+              workspacePath: $.props.workspacePath,
+              requestId: $.model.cropRequestId,
+            }),
+          ),
+    CropMissing: ($, { requestId }) => {
+      if ($.model.cropRequestId !== requestId) return $.model;
+      const reason =
+        "Crop progress is no longer available. Check the workspace before cropping again.";
+      return $.evolve({
+        cropRequestId: null,
+        cropProgress: null,
+        cropError: reason,
+        status: reason,
+      });
+    },
     RequestVariationExclude: ($) => {
       const frame = $.model.frame as LoadedFrame | null;
       if (frame === null) return $.evolve({ status: "Load a frame before log-std exclusion." });
@@ -777,24 +814,34 @@ export const AlignStageNoDeps = Html.component({
       $.model.cropRequestId === null
         ? []
         : [
-            Subscription.make("align-crop-progress", $.model.cropRequestId, (requestId) =>
-              Stream.unwrap(
-                Effect.gen(function* () {
-                  const api = yield* FullstackApi;
-                  return Stream.tick("400 millis").pipe(
-                    Stream.mapEffect(() => api.cropProgress(requestId)),
-                    Stream.filter((progress): progress is CropProgress => progress !== null),
-                    Stream.map((progress) => AlignMessage.CropProgressed({ progress })),
-                    Stream.catch((error) =>
-                      Stream.make(AlignMessage.CropProgressFailed({ reason: error.reason })),
-                    ),
-                    Stream.takeUntil(
-                      (message) =>
-                        message._tag === "CropProgressed" && cropTerminal(message.progress.status),
-                    ),
-                  );
-                }),
-              ),
+            Subscription.make(
+              "align-crop-progress",
+              [$.props.workspacePath, $.model.cropRequestId] as const,
+              ([workspacePath, requestId]) =>
+                Stream.unwrap(
+                  Effect.gen(function* () {
+                    const api = yield* FullstackApi;
+                    return Stream.tick("400 millis").pipe(
+                      // Give hydration time to adopt the server's initial progress.
+                      Stream.drop(1),
+                      Stream.mapEffect(() =>
+                        api.cropProgress(requestId).pipe(
+                          Effect.flatMap((progress) =>
+                            cropProgressMessage(workspacePath, requestId, progress),
+                          ),
+                          Effect.catch((error) =>
+                            Effect.succeed(
+                              AlignMessage.CropProgressFailed({
+                                requestId,
+                                reason: `Retrying crop progress. ${error.reason}`,
+                              }),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                ),
             ),
           ];
     const scan = $.props.scan as SourceInspection;
@@ -838,8 +885,7 @@ export const AlignStageNoDeps = Html.component({
       : { included: 0, excluded: 0 };
     const cropProgress = model.cropProgress as CropProgress | null;
     const busy = stageBusy(model);
-    const cropRunning =
-      cropProgress !== null && ["queued", "running"].includes(cropProgress.status);
+    const cropRunning = model.cropRequestId !== null;
     const cropPlan = model.cropConfirm;
     const cropTargets = cropPlan ?? [];
     const conflicts = cropTargets.filter((position) => position.roiExists);
@@ -1376,7 +1422,7 @@ const AlignWorkspaceNoDeps = Html.component({
     CropProgressed: ($) => $.model,
     CropProgressFailed: ($) => $.model,
     CropCancelRequested: ($) => $.model,
-    CropCancelled: ($) => $.model,
+    CropMissing: ($) => $.model,
     RequestVariationExclude: ($) => $.model,
     VariationPreviewReady: ($) => $.model,
     VariationPreviewFailed: ($) => $.model,
@@ -1390,6 +1436,17 @@ const AlignWorkspaceNoDeps = Html.component({
     TimeChanged: ($, { time }) => $.evolve({ time }),
     ZChanged: ($, { z }) => $.evolve({ z }),
   },
+  subscriptions: ({ props, queries }) => [
+    AsyncResult.isFailure(queries.cropLatest) &&
+      !queries.cropLatest.waiting &&
+      Subscription.make("align-retry-crop-status", props.workspacePath, (workspacePath) =>
+        Stream.tick("2 seconds").pipe(
+          Stream.drop(1),
+          Stream.mapEffect(() => ReadCropLatest.invalidate({ workspacePath })),
+          Stream.drain,
+        ),
+      ),
+  ],
   view: (h, model) => {
     const scan = h.props.scan as SourceInspection;
     const source = h.props.source as SourceDescriptor;
@@ -1414,18 +1471,23 @@ const AlignWorkspaceNoDeps = Html.component({
       onFailure: () => [] as ReadonlyArray<number>,
       onSuccess: ({ value }) => value,
     });
-    const cropLatest = AsyncResult.match(h.queries.cropLatest, {
-      onInitial: () => null as CropProgress | null,
-      onFailure: () => null as CropProgress | null,
-      onSuccess: ({ value }) => value,
-    });
-    if (!states.ready || states.error !== null) {
+    if (!states.ready || states.error !== null || AsyncResult.isInitial(h.queries.cropLatest)) {
       return AlignStatus(
         h,
         h.props.workspacePath,
         states.error ?? "Reading alignment…",
         states.error !== null,
       );
+    }
+
+    const cropLatest = AsyncResult.value(h.queries.cropLatest);
+    if (Option.isNone(cropLatest)) {
+      return AlignStatus(h, h.props.workspacePath, {
+        title: "Retrying crop status…",
+        detail:
+          Option.getOrNull(AsyncResult.error(h.queries.cropLatest))?.reason ??
+          "Could not check whether a crop is already running.",
+      });
     }
 
     return AlignStage(h, {
@@ -1443,7 +1505,7 @@ const AlignWorkspaceNoDeps = Html.component({
         templateGrid: model.templateGrid,
         savedInitially: savedPositions.includes(model.pos),
         cropScopeError: h.props.cropScopeError,
-        cropLatest,
+        cropLatest: cropLatest.value,
         initialContrastLocked: model.contrastLocked,
         initialContrast: model.contrast,
       },
